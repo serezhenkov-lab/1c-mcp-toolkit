@@ -115,17 +115,17 @@ class TransportProgressTests(unittest.IsolatedAsyncioTestCase):
     async def test_http_channel_stale_final_and_public_view(self):
         import httpx
         from unittest.mock import patch
-        from onec_mcp_toolkit_proxy import server, operation_api, test_client_operations
-        op = await self.q.add_operation('a', 'key', 'test_expect', {'session_id':'s'})
+        from onec_mcp_toolkit_proxy import server, operation_api
+        op = await self.q.add_operation('a', 'key', 'execute_code', {'code':'Результат = 42;'})
         await self.q.get_next_command('a',0)
         event = dict(id=op,success=False,lifecycle_event='progress',lifecycle_seq=4,progress=progress(1,200,'observing','action'))
-        with patch.object(server,'channel_command_queue',self.q), patch.object(operation_api,'channel_command_queue',self.q), patch.object(test_client_operations,'channel_command_queue',self.q):
+        with patch.object(server,'channel_command_queue',self.q), patch.object(operation_api,'channel_command_queue',self.q):
             async with httpx.AsyncClient(transport=httpx.ASGITransport(server.app),base_url='http://test') as client:
                 self.assertEqual((await client.post('/1c/result?channel=b',json=event)).status_code,404)
                 self.assertEqual((await client.post('/1c/result?channel=a',json=event)).status_code,200)
-                current = await test_client_operations.saved_operation('a',op)
-                self.assertEqual(current['execution'],'invoked')
-                self.assertEqual(current['data']['progress']['operation_id'],op)
+                current = await operation_api.operation_status('a',op)
+                self.assertEqual(current['success'],True)
+                self.assertEqual(current['progress']['sequence'],4)
                 self.assertFalse(self.q.get_command(op).result_event.is_set())
                 event['lifecycle_seq']=3
                 self.assertEqual((await client.post('/1c/result?channel=a',json=event)).status_code,409)

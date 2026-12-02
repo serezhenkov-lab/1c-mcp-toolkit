@@ -116,10 +116,6 @@ async def _execute_1c_command(tool: str, params: Dict[str, Any], channel: str = 
             GetScreenshotParams.model_validate(params)
         except ValidationError:
             return {'success': False, 'error': 'invalid_params: invalid screenshot target or selectors'}
-    from .test_client_contract import TEST_TOOLS
-    if tool in TEST_TOOLS:
-        from .test_client_operations import execute_test_operation
-        return await execute_test_operation(channel, tool, params)
     from .consumer_registry import consumer_registry, current_consumer, ConsumerChanged
     duration = float(timeout if timeout is not None else settings.timeout)
     async def bound_call():
@@ -525,7 +521,7 @@ async def execute_code_operation(ctx: Context, request_id: str, code: str,
     Requires OPERATION_JOURNAL_DIR. Reuse the SAME key and content after timeout;
     changed content is request_conflict. Timeout is not cancellation. Result TTL
     is 24 hours; expired keys are never reusable. Permissions remain in 1C.
-    Existing execute_code retains its legacy behavior. test_* is not enabled.
+    Existing execute_code retains its legacy behavior.
     """
     from .operation_api import execute_operation
     return await execute_operation(_get_channel_from_context(ctx), request_id, code,
@@ -1375,14 +1371,10 @@ async def get_screenshot(
     highlight_rects: Optional[Annotated[List[HighlightRectItem], Field(max_length=20)]] = None,
     link: Optional[str] = None,
     page_name: Optional[str] = None,
-    target: Optional[Literal['toolkit', 'test_client']] = None,
-    session_id: Optional[str] = None,
+    target: Optional[Literal['toolkit']] = None,
 ) -> Union[List[Union[ImageContent, TextContent]], ImageContent, Dict[str, Any]]:
     """
     Captures the main 1C window, including open dropdowns, menus and dialogs.
-    target=toolkit (or omitted) preserves the existing capture. target=test_client
-    requires session_id and verified client process/window identity;
-    it never substitutes an image of the Toolkit manager.
     To capture an already open dropdown, omit form_name.
     With form_name or link the capture starts only after the form has had time to render
     (~1.5 s wait, activation, ~0.7 s more).
@@ -1436,7 +1428,6 @@ async def get_screenshot(
     try:
         validated = GetScreenshotParams(
             target=target,
-            session_id=session_id,
             form_name=form_name,
             link=link,
             page_name=page_name,
@@ -1454,8 +1445,6 @@ async def get_screenshot(
     }
     if validated.target is not None:
         params['target'] = validated.target
-    if validated.session_id is not None:
-        params['session_id'] = validated.session_id
     if validated.form_name is not None:
         params["form_name"] = validated.form_name
     if validated.link is not None:
@@ -1498,9 +1487,6 @@ async def get_screenshot(
                     layers["overlay_failures"] = result["overlay_failures"]
                 if result.get("foreground_window") is not None:
                     layers["foreground_window"] = result["foreground_window"]
-                for key in ("capture_target", "target", "session_id", "image_anonymized"):
-                    if result.get(key) is not None:
-                        layers[key] = result[key]
                 parts.append(TextContent(type="text", text=json.dumps(layers)))
             if "base" in result:
                 parts.append(TextContent(type="text", text=json.dumps({"base": result["base"]}, ensure_ascii=False)))
@@ -1614,9 +1600,6 @@ async def _list_channel_tools():
     channel = _get_channel_from_context(mcp.get_context())
     owner = consumer_registry.consumers.get(channel)
     tools = await mcp.list_tools()
-    from .test_client_contract import TEST_TOOL_SCHEMAS
-    from mcp.types import Tool
-    tools.extend(Tool(**schema) for schema in TEST_TOOL_SCHEMAS)
     if owner and owner.retired and owner.mode == 'server_host':
         return []
     if owner and not owner.retired and owner.mode == 'server_host':
@@ -1628,15 +1611,6 @@ async def _list_channel_tools():
                 description = (tool.description or '').split('\n\nNOTE: Anonymization is enabled for this tool.')[0]
                 tool.description = description + '\nAnonymization tokens use [CATEGORY-GENERATION-NNNNN]. Pass tokens unchanged in subsequent requests. Request fresh data after a restart; tokens from another generation are rejected.'
     return tools
-
-
-@mcp._mcp_server.call_tool(validate_input=False)
-async def _call_channel_tool(name, arguments):
-    from .test_client_contract import TEST_TOOLS
-    if name in TEST_TOOLS:
-        result = await _execute_1c_command(name, arguments, _get_channel_from_context(mcp.get_context()))
-        return [TextContent(type='text', text=json.dumps(result, ensure_ascii=False))]
-    return await mcp.call_tool(name, arguments)
 
 
 def get_mcp_server() -> FastMCP:

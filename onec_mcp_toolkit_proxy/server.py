@@ -432,10 +432,6 @@ async def receive_result(request: Request) -> JSONResponse:
         "overlay_failures",
         "capture_complete",
         "foreground_window",
-        "capture_target",
-        "target",
-        "session_id",
-        "image_anonymized",
     )
     for key in optional_meta_fields:
         value = getattr(result, key, None)
@@ -578,10 +574,8 @@ async def mcp_debug(request: Request) -> JSONResponse:
 
 
 # Starlette application with routes
-from .test_client_api import test_client_routes
 
 routes = [
-    *test_client_routes,
     Route("/mcp", McpUnifiedApp(), methods=["GET", "POST", "DELETE"]),
     Route("/mcp/message", LegacySseMessageApp(), methods=["POST"]),
     Route("/1c/host/register", register_host, methods=["POST"]),

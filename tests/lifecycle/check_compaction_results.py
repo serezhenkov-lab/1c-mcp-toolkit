@@ -28,7 +28,9 @@ for name in ['normal','prepared','committed','old_removed','installed','legacy',
         assert b'MARKER_keep' in data and b'MARKER_unknown' in data,name
 for name in ('badmarker','badnext'):
     value=result(name)
-    assert value['error'] and not value['healthy'] and not value['checks'],name
+    assert 'operation_store_unavailable' in value['error'],name
+    # Initialization releases the owner on failure, so healthy may be absent.
+    assert not value.get('healthy', False) and not value['checks'],name
     assert (run/('journal-'+name)/'operations.jsonl.commit').exists()
 orphan=result('orphan')
 assert not orphan['error'] and all(x['passed'] for x in orphan['checks'])

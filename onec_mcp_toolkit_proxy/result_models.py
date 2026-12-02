@@ -69,7 +69,3 @@ class CommandResult(BaseModel):
     overlay_failures: Optional[Any] = None
     capture_complete: Optional[Any] = None
     foreground_window: Optional[Any] = None
-    capture_target: Optional[Any] = None
-    target: Optional[Literal['toolkit', 'test_client']] = None
-    session_id: Optional[str] = None
-    image_anonymized: Optional[bool] = None

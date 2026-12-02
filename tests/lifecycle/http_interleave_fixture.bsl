@@ -14,7 +14,7 @@
     ИначеЕсли Фаза = "verify_again" Тогда
         LifecycleСобытие("test", ТестЛимитОтчет.mutation_id, "running", 2);
     Иначе
-        Ответ = ВстроенныйКонвертLifecycle(Новый Структура("request_id", "mutation"), ТестЛимитОтчет.mutation_id);
+        Ответ = Новый Структура("status,data", "", Неопределено);
         Ответ.status = "succeeded"; Ответ.data = Новый Структура("text", "INTERLEAVED_RESULT_PRESERVED");
         LifecycleЗавершить("test", ТестЛимитОтчет.mutation_id, Новый Структура("success,data", Истина, Ответ));
     КонецЕсли;

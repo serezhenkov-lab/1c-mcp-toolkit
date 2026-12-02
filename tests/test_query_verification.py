@@ -1,10 +1,7 @@
 """New 10.3 integration checks; does not rerun the 10.2 examples."""
 import json
-from pathlib import Path
-import sys
 import unittest
 
-sys.path.insert(0, str(Path(__file__).resolve().parent / 'test_client'))
 from query_verification import verify_document_response
 from test_query_comparison import fixture, reference
 from onec_mcp_toolkit_proxy.query_comparison import normalize_query_result

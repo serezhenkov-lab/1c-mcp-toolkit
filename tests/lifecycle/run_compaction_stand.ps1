@@ -1,11 +1,11 @@
-param([string[]]$Cases = @('normal','prepared','committed','old_removed','installed','legacy','quota','growth'), [switch]$Negative, [string]$RunDirectory='.local/lifecycle-compaction')
+param([string[]]$Cases = @('normal','prepared','committed','old_removed','installed','legacy','quota','growth','idle','locked'), [switch]$Negative, [string]$RunDirectory='.local/lifecycle-compaction')
 $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path (Join-Path $PSScriptRoot '../..')).Path
 $run = Join-Path $root $RunDirectory
 $exe = 'C:/Program Files/1cv8/8.5.1.1529/bin/1cv8c.exe'
 function Invoke-Probe([string]$Action, [string]$Journal, [string]$Report) {
     @{action=$Action; journal=$Journal; report=$Report} | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $run 'case.json') -Encoding utf8
-    $proc = Start-Process -FilePath $exe -ArgumentList @('ENTERPRISE','/F',('"'+$run+'/db"'),'/N','ApiProbe','/TESTMANAGER','/Execute',('"'+$run+'/probe.epf"'),'/DisableStartupDialogs') -WindowStyle Hidden -PassThru
+    $proc = Start-Process -FilePath $exe -ArgumentList @('ENTERPRISE','/F',('"'+$run+'/db"'),'/N','ApiProbe','/Execute',('"'+$run+'/probe.epf"'),'/DisableStartupDialogs') -WindowStyle Hidden -PassThru
     $proc.Id | Add-Content -LiteralPath (Join-Path $run 'owned-pids.txt')
     if ((-not $proc.WaitForExit(60000)) -and (-not $proc.WaitForExit(60000))) {
         Stop-Process -Id $proc.Id

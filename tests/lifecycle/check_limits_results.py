@@ -23,8 +23,8 @@ r=read('keys9999');assert not r['error'] and r['count']==10000
 assert r['requests'][0]['id']==seeds['keys9999']['keep_id']
 assert r['requests'][1]['id'] and 'operation_quota_exceeded' in r['requests'][2]['error']
 r=read('active');assert not r['error'] and r['count']==100 and r['direct_state']=='queued'
-assert r['public_status']['error']['code']=='operation_quota_exceeded'
-summary={'result_boundaries':'passed','io_recovery':'unknown / same ID','active_status_blocked':True,'benchmarks':[]}
+assert r['refreshed_state']=='awaiting_approval'
+summary={'result_boundaries':'passed','io_recovery':'unknown / same ID','active_status':'awaiting_approval','benchmarks':[]}
 for name in ('keys1000','keys10000','near60','over60','near64'):
     r=read(name)
     assert r['requests'][0]['id']==seeds[name]['keep_id'],(name,r)
@@ -41,8 +41,7 @@ for name in ('keys1000','keys10000','near60','over60','near64'):
         admission_ms=[x['ms'] for x in r['requests'][1:]],http_samples=len(samples),
         http_timeouts=sum(x.get('error','').endswith('Timeout') for x in samples),
         http_503=sum(x.get('http')==503 for x in samples),
-        probe_parse_errors=sum(x.get('error')=='AttributeError' for x in samples),
-        status_responses=[{k:x.get(k) for k in ('phase','http','status','code','error','elapsed_ms')} for x in samples if x['endpoint']=='status']))
-summary['runtime_sha256']=hashlib.sha256((run.parents[1]/'1c/MCPToolkit/MCPToolkit/Forms/Форма/Ext/Form/Module.bsl').read_bytes()).hexdigest()
+        probe_parse_errors=sum(x.get('error')=='AttributeError' for x in samples)))
+summary['fixture_source_sha256']=hashlib.sha256((run/'epf/MCPToolkit/Forms/Форма/Ext/Form/Module.bsl').read_bytes()).hexdigest()
 (run/'checked-results.json').write_text(json.dumps(summary,ensure_ascii=False,indent=2),encoding='utf-8')
 print(json.dumps(summary,ensure_ascii=False,indent=2))

@@ -9206,15 +9206,6 @@
 КонецФункции
 
 Функция ПроверитьДоступностьИнструментаMCP(КонтекстРантайма, ИмяИнструмента) Экспорт
-
-	// Test-client transport is unavailable until the shared lifecycle is connected.
-	Если ИмяИнструмента = "test_session" Или ИмяИнструмента = "test_open"
-		Или ИмяИнструмента = "test_inspect" Или ИмяИнструмента = "test_input"
-		Или ИмяИнструмента = "test_action" Или ИмяИнструмента = "test_table"
-		Или ИмяИнструмента = "test_expect" Тогда
-		Возврат ОтказВызоваИнструментаMCP("client_context_unavailable",
-			"client_context_unavailable: test_* transport adapter is not configured", 200);
-	КонецЕсли;
 	ОтказВызова = ПроверитьИмяИнструментаMCP(ИмяИнструмента);
 	Если ОтказВызова <> Неопределено Тогда Возврат ОтказВызова; КонецЕсли;
 	Включен = Ложь;
@@ -13765,15 +13756,13 @@
 
 Функция СхемаGetScreenshot()
 	Свойства = Новый Структура;
-	ВариантыЦели = Новый Массив;
-	ВариантыЦели.Добавить("toolkit"); ВариантыЦели.Добавить("test_client");
-	Свойства.Вставить("target", Новый Структура("type,enum,description", "string", ВариантыЦели,
-		"Omitted/toolkit preserves capture; test_client requires session_id and verified client process/window identity."));
-	Свойства.Вставить("session_id", Новый Структура("type,minLength,maxLength", "string", 1, 128));
 
 	СвойствоFormName = Новый Структура;
 	СвойствоFormName.Вставить("type", "string");
 	СвойствоFormName.Вставить("description", "1C form name to open before capture (optional). If omitted, captures the current active 1C window. Mutually exclusive with link.");
+	Цели = Новый Массив;
+	Цели.Добавить("toolkit");
+	Свойства.Вставить("target", Новый Структура("type,enum,description", "string", Цели, "Capture the Toolkit window."));
 	Свойства.Вставить("form_name", СвойствоFormName);
 
 	СвойствоLink = Новый Структура;
@@ -17809,7 +17798,7 @@
 	Сведения = Новый Структура;
 	Сведения.Вставить("Вид", "ДополнительнаяОбработка");
 	Сведения.Вставить("Наименование", "MCP Toolkit");
-	Сведения.Вставить("Версия", "26.11.18.1828");
+	Сведения.Вставить("Версия", "26.12.2.1503");
 	Сведения.Вставить("ВерсияБСП", "2.1.0.0");
 	Сведения.Вставить("Информация", "Сервер MCP в независимом фоновом задании.");
 	Сведения.Вставить("БезопасныйРежим", Ложь);
@@ -20247,27 +20236,15 @@
 КонецПроцедуры
 // END GENERATED SERVER HOST OBJECT
 
-Функция ОшибкаЦелиСкриншота(АргументыСнимка)
-	Если ТипЗнч(АргументыСнимка) <> Тип("Структура") Тогда Возврат Неопределено; КонецЕсли;
-	ЦельСнимка = "toolkit";
-	АргументыСнимка.Свойство("target", ЦельСнимка);
-	Если ЦельСнимка = Неопределено Или ЦельСнимка = Null Тогда ЦельСнимка = "toolkit"; КонецЕсли;
-	Если ТипЗнч(ЦельСнимка) <> Тип("Строка") Тогда Возврат "invalid_params: invalid screenshot target"; КонецЕсли;
-	Если ЦельСнимка <> "toolkit" И ЦельСнимка <> "test_client" Тогда Возврат "invalid_params: invalid screenshot target"; КонецЕсли;
-	СеансСнимка = Неопределено;
-	АргументыСнимка.Свойство("session_id", СеансСнимка);
-	Если ЦельСнимка = "toolkit" Тогда
-		Если СеансСнимка <> Неопределено И СеансСнимка <> Null Тогда Возврат "invalid_params: session_id requires target=test_client"; КонецЕсли;
-		Возврат Неопределено;
+Функция ОшибкаЦелиСкриншота(Аргументы)
+	Если ТипЗнч(Аргументы) <> Тип("Структура") Тогда Возврат Неопределено; КонецЕсли;
+	Цель = Неопределено;
+	Сеанс = Неопределено;
+	Аргументы.Свойство("target", Цель);
+	Аргументы.Свойство("session_id", Сеанс);
+	Если (Цель <> Неопределено И Цель <> Null И Цель <> "toolkit")
+		Или (Сеанс <> Неопределено И Сеанс <> Null) Тогда
+		Возврат "invalid_params: only the Toolkit window is supported";
 	КонецЕсли;
-	Если ТипЗнч(СеансСнимка) <> Тип("Строка") Тогда Возврат "invalid_params: session_id is required for target=test_client"; КонецЕсли;
-	Если СтрДлина(СеансСнимка) = 0 Или СтрДлина(СеансСнимка) > 128 Тогда Возврат "invalid_params: invalid session_id"; КонецЕсли;
-	Для Каждого ИмяСелектора Из СтрРазделить("form_name,link,page_name", ",") Цикл
-		ЗначениеСелектора = Неопределено;
-		Если АргументыСнимка.Свойство(ИмяСелектора, ЗначениеСелектора) Тогда
-			Если ЗначениеСелектора <> Неопределено И ЗначениеСелектора <> Null Тогда Возврат "invalid_params: test_client does not accept toolkit form/link/page selectors"; КонецЕсли;
-		КонецЕсли;
-	КонецЦикла;
-	// Runtime validates the test-client identity before capture.
 	Возврат Неопределено;
 КонецФункции
