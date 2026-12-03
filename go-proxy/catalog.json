@@ -1,0 +1,2254 @@
+[
+  {
+    "name": "set_approval_mode",
+    "description": "Set deny or ask for this Toolkit session. To allow dangerous operations for the session, select the mode in the 1C form.",
+    "inputSchema": {
+      "properties": {
+        "mode": {
+          "enum": [
+            "deny",
+            "ask",
+            "session_allow"
+          ],
+          "title": "Mode",
+          "type": "string"
+        }
+      },
+      "required": [
+        "mode"
+      ],
+      "title": "set_approval_modeArguments",
+      "type": "object",
+      "additionalProperties": false
+    },
+    "outputSchema": {
+      "properties": {
+        "result": {
+          "additionalProperties": true,
+          "title": "Result",
+          "type": "object"
+        }
+      },
+      "required": [
+        "result"
+      ],
+      "title": "set_approval_modeOutput",
+      "type": "object"
+    },
+    "validationSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "mode": {
+          "enum": [
+            "deny",
+            "ask",
+            "session_allow"
+          ],
+          "title": "Mode",
+          "type": "string"
+        }
+      },
+      "required": [
+        "mode"
+      ],
+      "title": "SetApprovalModeParams",
+      "type": "object"
+    }
+  },
+  {
+    "name": "execute_query",
+    "description": "\nExecute a query in 1C query language and return the results.\n\nThis tool executes queries on the 1C:Enterprise database using the 1C query language.\nResults are returned as JSON or TOON format.\n\nArgs:\n    ctx: MCP Context (injected automatically)\n    query: The query text in 1C query language (e.g., \"ВЫБРАТЬ * ИЗ Справочник.Номенклатура\")\n    params: Optional dictionary of query parameters (e.g., {\"Param1\": \"value1\"}).\n           Parameter values can be:\n           - Simple values (string, number, boolean, date)\n           - Object references in format: {\"_objectRef\": true, \"УникальныйИдентификатор\": \"uuid-string\", \"ТипОбъекта\": \"СправочникСсылка.Контрагенты\"}\n             Object references are automatically converted to actual 1C references before query execution.\n    limit: Maximum number of rows to return (default: 100, max: 1000)\n    include_schema: Include column type schema in response (default: False)\n    \nReturns:\n    Dictionary with:\n    - success: Boolean indicating if the query executed successfully\n    - data: Array of result objects in JSON or TOON format (if successful)\n    - schema: Column type information (if include_schema=True and successful)\n    - error: Error message (if failed)\n    \nExamples:\n    # Simple parameter\n    execute_query(\n        query=\"ВЫБРАТЬ Код, Наименование ИЗ Справочник.Номенклатура ГДЕ Код = &КодТовара\",\n        params={\"КодТовара\": \"001\"},\n        limit=100,\n        include_schema=True\n    )\n    \n    # Object reference parameter (from previous execute_query result)\n    execute_query(\n        query=\"ВЫБРАТЬ * ИЗ Документ.РеализацияТоваровУслуг ГДЕ Контрагент = &МойКонтрагент\",\n        params={\n            \"МойКонтрагент\": {\n                \"_objectRef\": true,\n                \"УникальныйИдентификатор\": \"a1b2c3d4-e5f6-7890-1234-567890abcdef\",\n                \"ТипОбъекта\": \"СправочникСсылка.Контрагенты\"\n            }\n        },\n        limit=50\n    )\n",
+    "inputSchema": {
+      "properties": {
+        "query": {
+          "title": "Query",
+          "type": "string"
+        },
+        "params": {
+          "anyOf": [
+            {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Params"
+        },
+        "limit": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Limit"
+        },
+        "include_schema": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Include Schema"
+        }
+      },
+      "required": [
+        "query"
+      ],
+      "title": "execute_queryArguments",
+      "type": "object"
+    },
+    "outputSchema": {
+      "properties": {
+        "result": {
+          "additionalProperties": true,
+          "title": "Result",
+          "type": "object"
+        }
+      },
+      "required": [
+        "result"
+      ],
+      "title": "execute_queryOutput",
+      "type": "object"
+    },
+    "validationSchema": {
+      "properties": {
+        "query": {
+          "description": "Текст запроса 1С (1C query language text)",
+          "examples": [
+            "ВЫБРАТЬ * ИЗ Справочник.Номенклатура"
+          ],
+          "minLength": 1,
+          "title": "Query",
+          "type": "string"
+        },
+        "params": {
+          "anyOf": [
+            {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Параметры запроса (опционально) / Query parameters (optional)",
+          "examples": [
+            {
+              "Дата": "2024-01-01",
+              "КодТовара": "001"
+            }
+          ],
+          "title": "Params"
+        },
+        "limit": {
+          "default": 100,
+          "description": "Максимальное количество строк / Maximum number of rows",
+          "maximum": 1000,
+          "minimum": 1,
+          "title": "Limit",
+          "type": "integer"
+        },
+        "include_schema": {
+          "default": false,
+          "description": "Включить схему типов колонок в ответ / Include column type schema in response",
+          "title": "Include Schema",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "query"
+      ],
+      "title": "ExecuteQueryParams",
+      "type": "object"
+    }
+  },
+  {
+    "name": "execute_code",
+    "description": "\nExecute arbitrary code in 1C language.\n\nThe execution context is controlled by the execution_context parameter:\n- 'server' (default): code runs in НаСервереБезКонтекста — DB access, 1C objects, no form context.\n- 'client': code runs in НаКлиенте — form attributes (ЭтаФорма), UI functions, no DB queries.\n\nThe result is returned from the 'Результат' (Result) variable as JSON or TOON format.\n\nImportant limitations (code is executed as a statement block, not a full module):\n- Do NOT declare procedures/functions (`Процедура/Функция`) inside the snippet.\n- Do NOT use `Возврат` (Return). Instead assign a value to `Результат`.\n\nThe connected 1C processing decides whether to deny, ask, or allow execution.\n\nArgs:\n    ctx: MCP Context (injected automatically)\n    code: The 1C code to execute. Use 'Результат = ...' to return a value.\n    execution_context: Optional['server'|'client'], default='server'.\n\nReturns:\n    Dictionary with:\n    - success: Boolean indicating if the code executed successfully\n    - data: The value of 'Результат' variable in JSON or TOON format (if successful)\n    - error: Error message with line number (if failed)\n\nExample:\n    execute_code(code=\"Результат = ТекущаяДата();\")\n    execute_code(code=\"Результат = ЭтаФорма.Наименование;\", execution_context=\"client\")\n",
+    "inputSchema": {
+      "properties": {
+        "code": {
+          "title": "Code",
+          "type": "string"
+        },
+        "execution_context": {
+          "default": "server",
+          "enum": [
+            "server",
+            "client"
+          ],
+          "title": "Execution Context",
+          "type": "string"
+        }
+      },
+      "required": [
+        "code"
+      ],
+      "title": "execute_codeArguments",
+      "type": "object"
+    },
+    "outputSchema": {
+      "properties": {
+        "result": {
+          "additionalProperties": true,
+          "title": "Result",
+          "type": "object"
+        }
+      },
+      "required": [
+        "result"
+      ],
+      "title": "execute_codeOutput",
+      "type": "object"
+    },
+    "validationSchema": {
+      "properties": {
+        "code": {
+          "description": "Код 1С для выполнения / 1C code to execute",
+          "examples": [
+            "Результат = ТекущаяДата();"
+          ],
+          "minLength": 1,
+          "title": "Code",
+          "type": "string"
+        },
+        "execution_context": {
+          "default": "server",
+          "description": "Execution context: 'server' (НаСервереБезКонтекста, default — DB access, 1C objects) or 'client' (НаКлиенте — form attributes, UI functions, no DB queries)",
+          "enum": [
+            "server",
+            "client"
+          ],
+          "title": "Execution Context",
+          "type": "string"
+        }
+      },
+      "required": [
+        "code"
+      ],
+      "title": "ExecuteCodeParams",
+      "type": "object"
+    }
+  },
+  {
+    "name": "get_metadata",
+    "description": "\nGet metadata information about 1C database objects.\n\nThis tool returns information about the structure of the 1C database in JSON format.\n\nUsage modes:\n1. Summary (root types): No parameters (filter/meta_type/name_mask not provided)\n   Returns:\n     - data: list of root metadata types with counts (Тип, Количество)\n     - configuration: configuration/platform info (when available) as a top-level field\n\n2. Filtered list: Use 'meta_type' and/or 'name_mask' parameters\n   Example: meta_type=\"Документ\", name_mask=\"реализ\"\n   Returns: List of objects matching the criteria.\n   Each item includes: ПолноеИмя, Синоним.\n   List results are sorted by ПолноеИмя and support pagination via offset.\n   List mode response always includes pagination metadata:\n     - truncated, limit, returned, count, offset, has_more, next_offset\n   Fields truncated/has_more indicate whether more results exist.\n\n3. Detailed structure: Use 'filter' parameter with exact full name\n   Example: filter=\"Справочник.Номенклатура\"\n   Returns: Full structure with attributes, dimensions, resources, tabular sections\n\n3a. Specific collection element: Use 'filter' with full path to element\n   Collection names use singular segment names (Реквизит, Измерение, Ресурс, ТабличнаяЧасть):\n     filter=\"Справочник.Контрагенты.Реквизит.ИНН\"\n     filter=\"РегистрНакопления.Остатки.Измерение.Номенклатура\"\n     filter=\"РегистрНакопления.Остатки.Ресурс.Количество\"\n     filter=\"Задача.Задача.РеквизитАдресации.Исполнитель\"\n     filter=\"Справочник.Контрагенты.СтандартныйРеквизит.Наименование\"\n     filter=\"Документ.Реализация.ТабличнаяЧасть.Товары\"\n     filter=\"Документ.Реализация.ТабличнаяЧасть.Товары.Реквизит.Номенклатура\"\n   Use with sections=[\"properties\"] to get extended element properties\n   (ПроверкаЗаполнения, ЗначениеЗаполнения, Ведущее, Использование, etc.)\n\n4. Extensions support: Use 'extension_name' parameter\n   - extension_name not provided: work with main configuration (default)\n   - extension_name=\"\": get list of all connected extensions\n   - extension_name=\"ExtensionName\": work with objects inside the specified extension\n\n5. Attribute search: Use 'attribute_mask' parameter\n   Find all attributes (реквизиты/измерения/ресурсы/реквизиты ТЧ) whose name or synonym\n   contains the given substring (case-insensitive).\n   Returns same list contract as mode 2: data=[{ПолноеИмя, Синоним},...], count, has_more, etc.\n   ПолноеИмя is in singular format — usable as filter (round-trip: data[0][\"ПолноеИмя\"]).\n   Compatible with meta_type, name_mask, filter (root object), extension_name (specific).\n   NOTE: extension_name=\"\" (list extensions) takes priority, attribute_mask is ignored.\n   INCOMPATIBLE with sections (returns error). Round-trip for details:\n     pass data[0][\"ПолноеИмя\"] as filter, then use sections.\n\n6. Paginated types of one typed field: filter + types_limit/types_offset\n   filter points to a single typed field (Реквизит/СтандартныйРеквизит/Измерение/Ресурс/\n   РеквизитАдресации/ТЧ...Реквизит, e.g. \"Справочник.Объект.Реквизит.Статус\").\n   In ANY structure response each field's Тип shows at most 20 type names; when any field\n   of an array has more than 20 types, columns total_types_count/shown_types_count are\n   added to ALL rows of that array (per-array decision). The addressed field response\n   returns Тип (same <=20 rule) plus data.types = {count, limit, offset, returned,\n   truncated, has_more, next_offset, items[]} with full type strings.\n   Continue with types_offset=types.next_offset while types.has_more=true; starting from\n   types_offset=shown_types_count returns the remaining types of a shortened field.\n   types_limit (default 100, max 200) / types_offset (default 0, max 1000000) are\n   FORBIDDEN for object/tabular-section structure requests and incompatible with\n   attribute_mask, meta_type, name_mask, extension_name=\"\". Existing limit/offset\n   do NOT paginate types.\n\nArgs:\n    ctx: MCP Context (injected automatically)\n    filter: Full name of object (e.g., \"Справочник.Номенклатура\") or full path to collection element\n           (e.g., \"Справочник.Контрагенты.Реквизит.ИНН\",\n           \"РегистрНакопления.Остатки.Измерение.Номенклатура\",\n           \"Документ.Реализация.ТабличнаяЧасть.Товары.Реквизит.Номенклатура\")\n    meta_type: Object type filter for list (string or list). Use \"*\" to list across all root types.\n    name_mask: Search mask for name/synonym (case-insensitive substring search)\n    limit: Maximum number of objects in list (default: 100, max: 1000)\n    sections: Detail sections to include (works only with filter). Supported: properties, forms, commands, layouts, predefined, movements, characteristics (movements is only available for Документ objects)\n    offset: Offset for pagination in list mode (default: 0)\n    extension_name: Extension name (None=main config, \"\"=list extensions, \"Name\"=extension objects).\n                   Whitespace-only values are rejected.\n    attribute_mask: Search mask for attribute name/synonym (case-insensitive substring).\n                   Returns list contract: data=[{ПолноеИмя, Синоним},...].\n                   ПолноеИмя can be used directly as filter (round-trip).\n                   INCOMPATIBLE with sections (returns error).\n    types_limit: Page size for the full list of allowed types of ONE addressed typed field\n                (default 100, max 200). Forbidden for structure requests; incompatible with\n                attribute_mask/meta_type/name_mask/extension_name=\"\". limit/offset do NOT\n                paginate types.\n    types_offset: Offset in the types list of one addressed typed field (default 0).\n                 Continue with types.next_offset while types.has_more=true;\n                 types_offset=shown_types_count returns the remaining types of a shortened field.\n\nReturns:\n    Dictionary with:\n    - success: Boolean indicating if the request was successful\n     - data: Metadata information in JSON format:\n         - Summary: array data of {Тип, Количество} plus optional top-level field configuration\n         - List: array of {ПолноеИмя, Синоним}\n         - Details: object structure; sections like Реквизиты/ТабличныеЧасти/Измерения/Ресурсы may be omitted if not applicable for the metadata object type (if applicable, they are returned as arrays and may be empty)\n         - Extensions list: array of extension properties (ConfigurationExtension), e.g. {Имя, Синоним, Активно, БезопасныйРежим, Версия, УникальныйИдентификатор, Назначение, ОбластьДействия, ...}\n    - extension: Extension name (when working with extension objects)\n    - error: Error message (if failed)\n\nExamples:\n    # Get summary of root metadata types (counts)\n    get_metadata()\n\n    # Get only documents\n    get_metadata(meta_type=\"Документ\")\n\n    # Search for objects with \"реализ\" in name (across all types)\n    get_metadata(name_mask=\"реализ\")\n\n    # Get mixed list across all root types\n    get_metadata(meta_type=\"*\", limit=50)\n\n    # Get details about a specific catalog\n    get_metadata(filter=\"Справочник.Номенклатура\")\n\n    # Get extended properties of a specific attribute\n    get_metadata(filter=\"Справочник.Контрагенты.Реквизит.ИНН\", sections=[\"properties\"])\n\n    # Get extended properties of a dimension\n    get_metadata(filter=\"РегистрНакопления.Остатки.Измерение.Номенклатура\", sections=[\"properties\"])\n\n    # Get info about a tabular section with its attributes\n    get_metadata(filter=\"Документ.Реализация.ТабличнаяЧасть.Товары\")\n\n    # Get extended properties of a tabular section attribute\n    get_metadata(filter=\"Документ.Реализация.ТабличнаяЧасть.Товары.Реквизит.Номенклатура\", sections=[\"properties\"])\n\n    # Get extended properties of a standard attribute\n    get_metadata(filter=\"Справочник.Контрагенты.СтандартныйРеквизит.Наименование\", sections=[\"properties\"])\n\n    # Get list of all connected extensions\n    get_metadata(extension_name=\"\")\n\n    # Get objects from a specific extension\n    get_metadata(extension_name=\"MyExtension\", meta_type=\"Справочник\")\n\n    # Get details about an object in extension\n    get_metadata(extension_name=\"MyExtension\", filter=\"Справочник.МойСправочник\")\n\n    # Find all 'Контрагент' attributes across entire configuration\n    get_metadata(attribute_mask=\"контраг\")\n\n    # Only in documents\n    get_metadata(attribute_mask=\"контраг\", meta_type=\"Документ\")\n\n    # Round-trip: use result as filter for details\n    matches = get_metadata(attribute_mask=\"контраг\")[\"data\"]\n    get_metadata(filter=matches[0][\"ПолноеИмя\"], sections=[\"properties\"])\n",
+    "inputSchema": {
+      "properties": {
+        "filter": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Filter"
+        },
+        "meta_type": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Meta Type"
+        },
+        "name_mask": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Name Mask"
+        },
+        "limit": {
+          "default": 100,
+          "title": "Limit",
+          "type": "integer"
+        },
+        "sections": {
+          "anyOf": [
+            {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Sections"
+        },
+        "offset": {
+          "default": 0,
+          "title": "Offset",
+          "type": "integer"
+        },
+        "extension_name": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Extension Name"
+        },
+        "attribute_mask": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Attribute Mask"
+        },
+        "types_limit": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Types Limit"
+        },
+        "types_offset": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Types Offset"
+        }
+      },
+      "title": "get_metadataArguments",
+      "type": "object"
+    },
+    "outputSchema": {
+      "properties": {
+        "result": {
+          "additionalProperties": true,
+          "title": "Result",
+          "type": "object"
+        }
+      },
+      "required": [
+        "result"
+      ],
+      "title": "get_metadataOutput",
+      "type": "object"
+    },
+    "validationSchema": {
+      "properties": {
+        "filter": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Фильтр: имя объекта метаданных или полный путь к элементу коллекции / Filter: metadata object name or full path to collection element",
+          "examples": [
+            "Справочник.Номенклатура",
+            "Справочник.Контрагенты.Реквизит.ИНН",
+            "РегистрНакопления.Остатки.Измерение.Номенклатура",
+            "Документ.Реализация.ТабличнаяЧасть.Товары.Реквизит.Номенклатура"
+          ],
+          "title": "Filter"
+        },
+        "meta_type": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Тип объектов метаданных / Metadata object type",
+          "examples": [
+            "Справочник",
+            [
+              "Документ",
+              "РегистрСведений",
+              "РегистрНакопления"
+            ],
+            "*"
+          ],
+          "title": "Meta Type"
+        },
+        "name_mask": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Маска поиска по имени или синониму (регистронезависимый) / Name or synonym search mask (case-insensitive)",
+          "examples": [
+            "реализ",
+            "номенклат",
+            "контраг"
+          ],
+          "title": "Name Mask"
+        },
+        "limit": {
+          "default": 100,
+          "description": "Максимальное количество объектов в списке / Maximum number of objects in list",
+          "maximum": 1000,
+          "minimum": 1,
+          "title": "Limit",
+          "type": "integer"
+        },
+        "offset": {
+          "default": 0,
+          "description": "Смещение для постраничного вывода в режиме списка / Offset for pagination in list mode",
+          "maximum": 1000000,
+          "minimum": 0,
+          "title": "Offset",
+          "type": "integer"
+        },
+        "sections": {
+          "anyOf": [
+            {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Секции детального ответа (работает только вместе с filter) / Detail sections (works only with filter)",
+          "examples": [
+            [
+              "properties",
+              "forms",
+              "commands",
+              "layouts",
+              "predefined",
+              "movements",
+              "characteristics"
+            ]
+          ],
+          "title": "Sections"
+        },
+        "extension_name": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Имя расширения конфигурации. None - основная конфигурация, '' (пустая строка) - список расширений, 'ИмяРасширения' - работа с конкретным расширением: без filter/meta_type/name_mask возвращает сводку (Тип + Количество) по объектам внутри расширения; для полного списка используйте meta_type='*' (или задайте meta_type/name_mask). Whitespace-only запрещён.",
+          "title": "Extension Name"
+        },
+        "attribute_mask": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Маска поиска по имени или синониму атрибута (реквизита/измерения/ресурса) (регистронезависимый поиск подстроки). Результат в том же формате что list mode: data=[{ПолноеИмя, Синоним},...], count, has_more и т.д. ПолноеИмя использует имена сегментов в единственном числе (Реквизит, Измерение, Ресурс, ТабличнаяЧасть) — можно передать в filter (round-trip: data[0]['ПолноеИмя']). Совместим с: meta_type, name_mask, filter (объект), extension_name (имя расширения). extension_name='' (список расширений) имеет приоритет над attribute_mask. НЕСОВМЕСТИМ с sections (вернёт ошибку). / Search mask for attribute name/synonym (case-insensitive). Returns list contract: data=[{ПолноеИмя, Синоним},...]. ПолноеИмя can be used as filter. INCOMPATIBLE with sections (raises error).",
+          "examples": [
+            "контраг",
+            "номенклат",
+            "дата"
+          ],
+          "title": "Attribute Mask"
+        },
+        "types_limit": {
+          "anyOf": [
+            {
+              "maximum": 200,
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Размер страницы полного перечня допустимых типов ОДНОГО адресного типизированного поля (filter=Тип.Объект.Реквизит.Имя и т.п.), по умолчанию 100, максимум 200. Запрещён для структуры объекта/ТЧ и несовместим с attribute_mask/meta_type/name_mask/extension_name=''. Существующие limit/offset НЕ листают типы / Page size for the full list of allowed types of a single addressed typed field (default 100, max 200). Forbidden for structure requests. limit/offset do NOT paginate types.",
+          "title": "Types Limit"
+        },
+        "types_offset": {
+          "anyOf": [
+            {
+              "maximum": 1000000,
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Смещение в перечне типов одного адресного типизированного поля. Продолжать с types_offset=types.next_offset, пока types.has_more=true; types_offset=shown_types_count возвращает оставшиеся типы сокращённого поля / Offset in the types list of one addressed typed field. Continue with types.next_offset while types.has_more=true.",
+          "title": "Types Offset"
+        }
+      },
+      "title": "GetMetadataParams",
+      "type": "object"
+    }
+  },
+  {
+    "name": "get_event_log",
+    "description": "\nGet event log entries from 1C database with filtering options and cursor pagination.\n\nThis tool retrieves entries from the 1C event log (Журнал регистрации)\nwith optional filtering by date range, importance level, event type,\nand additional filters for data object, metadata type, user, session, etc.\nResults are returned as JSON or TOON format.\n\nSupports cursor pagination for iterating through large result sets:\n- Response includes last_date, next_same_second_offset, and has_more\n- For next page: use last_date as start_date and next_same_second_offset as same_second_offset\n\nArgs:\n    start_date: Start date in ISO 8601 format (YYYY-MM-DDTHH:MM:SS).\n               If not provided, no start date filter is applied.\n               For pagination: use last_date from previous response.\n    end_date: End date in ISO 8601 format (YYYY-MM-DDTHH:MM:SS).\n             If not provided, no end date filter is applied.\n    levels: List of importance levels to filter by.\n           Valid values: \"Information\", \"Warning\", \"Error\", \"Note\".\n           If not provided, all levels are returned.\n    events: List of event types to filter by (e.g., \"_$Data$_.New\", \"_$Session$_.Start\").\n           If not provided, all event types are returned.\n    limit: Maximum number of records to return (default: 100, max: 1000).\n    object_description: Object description from execute_query results.\n                      Priority: object_description > link > data.\n                      Example: {\"_objectRef\": true, \"УникальныйИдентификатор\": \"...\", \"ТипОбъекта\": \"...\"}\n    link: Navigation link in format e1cib/data/Type.Name?ref=HexGUID.\n         Priority: object_description > link > data.\n         Example: \"e1cib/data/Документ.РеализацияТоваровУслуг?ref=...\"\n    data: Reference to data object (navigation link) - for backward compatibility.\n          Priority: object_description > link > data.\n          Example: \"e1cib/data/Документ.РеализацияТоваровУслуг?ref=...\"\n    metadata_type: List of metadata object types to filter by.\n                   Example: [\"Документ.РеализацияТоваровУслуг\", \"Справочник.Номенклатура\"].\n    user: List of user names to filter by.\n    session: List of session numbers to filter by.\n    application: List of application types to filter by.\n                Valid values: \"ThinClient\", \"WebClient\", \"ThickClient\",\n                \"BackgroundJob\", \"Designer\", \"COMConnection\",\n                \"Server\", \"WebService\", \"HTTPService\", \"ODataInterface\",\n                \"MobileAppClient\", \"MobileAppServer\", \"MobileAppBackgroundJob\",\n                \"MobileClient\", \"MobileStandaloneServer\",\n                \"FileVariantBackgroundJob\", \"FileVariantServerSide\",\n                \"WebSocket\", \"FileVariantWebSocket\",\n                \"1CV8C\", \"1CV8\".\n    computer: Computer name to filter by.\n    comment_contains: Substring to search in comment (case-insensitive).\n    transaction_status: Transaction status to filter by.\n                       Valid values: \"Committed\", \"RolledBack\", \"NotApplicable\", \"Unfinished\".\n    same_second_offset: Skip N records with the same second as start_date (for pagination).\n                       For pagination: use next_same_second_offset from previous response.\n                       Requires start_date to be specified.\n\nReturns:\n    Dictionary with:\n    - success: Boolean indicating if the request was successful\n    - data: Array of event log entries in JSON or TOON format (if successful), each containing:\n        - date: Event timestamp\n        - level: Importance level (Information, Warning, Error, Note)\n        - event: Event type\n        - comment: Event description/comment\n        - user: User name\n        - metadata: Metadata object name\n        - data_presentation: Data presentation string\n        - session: Session number\n        - application: Application type\n        - computer: Computer name\n        - transaction_status: Transaction status\n    - count: Number of returned records\n    - last_date: ISO 8601 date of last record (cursor for pagination, only with date filter)\n    - next_same_second_offset: Accumulated offset for next page (only with date filter)\n    - has_more: Boolean indicating if there are more records (only with date filter)\n    - error: Error message (if failed)\n\nExample:\n    # Get all errors from the last day\n    get_event_log(\n        start_date=\"2024-01-15T00:00:00\",\n        end_date=\"2024-01-15T23:59:59\",\n        levels=[\"Error\", \"Warning\"],\n        limit=100\n    )\n\n    # Pagination example - page 1\n    result = get_event_log(\n        start_date=\"2024-01-01T00:00:00\",\n        end_date=\"2024-01-31T23:59:59\",\n        levels=[\"Error\"],\n        limit=100\n    )\n    # Response: last_date=\"2024-01-15T14:30:45\", next_same_second_offset=3, has_more=true\n\n    # Pagination example - page 2\n    result = get_event_log(\n        start_date=\"2024-01-15T14:30:45\",  # last_date from page 1\n        end_date=\"2024-01-31T23:59:59\",\n        levels=[\"Error\"],\n        limit=100,\n        same_second_offset=3  # next_same_second_offset from page 1\n    )\n\n    # Get entries for specific object using object_description\n    get_event_log(\n        object_description={\n            \"_objectRef\": True,\n            \"УникальныйИдентификатор\": \"ba7e5a3d-1234-5678-9abc-def012345678\",\n            \"ТипОбъекта\": \"ДокументСсылка.РеализацияТоваровУслуг\"\n        }\n    )\n\n    # Get entries for specific metadata type and user\n    get_event_log(\n        metadata_type=[\"Документ.РеализацияТоваровУслуг\"],\n        user=[\"Иванов\"],\n        application=[\"ThinClient\", \"WebClient\"],\n        comment_contains=\"ошибка\"\n    )\n",
+    "inputSchema": {
+      "properties": {
+        "start_date": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Start Date"
+        },
+        "end_date": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "End Date"
+        },
+        "levels": {
+          "anyOf": [
+            {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Levels"
+        },
+        "events": {
+          "anyOf": [
+            {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Events"
+        },
+        "limit": {
+          "default": 100,
+          "title": "Limit",
+          "type": "integer"
+        },
+        "object_description": {
+          "anyOf": [
+            {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Object Description"
+        },
+        "link": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Link"
+        },
+        "data": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Data"
+        },
+        "metadata_type": {
+          "anyOf": [
+            {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Metadata Type"
+        },
+        "user": {
+          "anyOf": [
+            {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "User"
+        },
+        "session": {
+          "anyOf": [
+            {
+              "items": {
+                "type": "integer"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Session"
+        },
+        "application": {
+          "anyOf": [
+            {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Application"
+        },
+        "computer": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Computer"
+        },
+        "comment_contains": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Comment Contains"
+        },
+        "transaction_status": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Transaction Status"
+        },
+        "same_second_offset": {
+          "default": 0,
+          "title": "Same Second Offset",
+          "type": "integer"
+        }
+      },
+      "title": "get_event_logArguments",
+      "type": "object"
+    },
+    "outputSchema": {
+      "properties": {
+        "result": {
+          "additionalProperties": true,
+          "title": "Result",
+          "type": "object"
+        }
+      },
+      "required": [
+        "result"
+      ],
+      "title": "get_event_logOutput",
+      "type": "object"
+    },
+    "validationSchema": {
+      "properties": {
+        "start_date": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Дата начала периода в формате ISO 8601 (YYYY-MM-DDTHH:MM:SS)",
+          "examples": [
+            "2024-01-01T00:00:00"
+          ],
+          "title": "Start Date"
+        },
+        "end_date": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Дата окончания периода в формате ISO 8601",
+          "examples": [
+            "2024-01-31T23:59:59"
+          ],
+          "title": "End Date"
+        },
+        "levels": {
+          "anyOf": [
+            {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Уровни важности: Information, Warning, Error, Note",
+          "examples": [
+            [
+              "Error",
+              "Warning"
+            ]
+          ],
+          "title": "Levels"
+        },
+        "events": {
+          "anyOf": [
+            {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Фильтр по типу события",
+          "examples": [
+            [
+              "_$Data$_.New",
+              "_$Data$_.Update"
+            ]
+          ],
+          "title": "Events"
+        },
+        "limit": {
+          "default": 100,
+          "description": "Максимальное количество записей",
+          "maximum": 1000,
+          "minimum": 1,
+          "title": "Limit",
+          "type": "integer"
+        },
+        "object_description": {
+          "anyOf": [
+            {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Описание объекта из результатов execute_query",
+          "title": "Object Description"
+        },
+        "link": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Навигационная ссылка в формате e1cib/data/...",
+          "title": "Link"
+        },
+        "data": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Ссылка на объект данных (навигационная ссылка)",
+          "title": "Data"
+        },
+        "metadata_type": {
+          "anyOf": [
+            {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Тип объекта метаданных (например, Документ.РеализацияТоваровУслуг)",
+          "title": "Metadata Type"
+        },
+        "user": {
+          "anyOf": [
+            {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Имя пользователя (или массив имён)",
+          "title": "User"
+        },
+        "session": {
+          "anyOf": [
+            {
+              "items": {
+                "type": "integer"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Номер сеанса (или массив номеров)",
+          "title": "Session"
+        },
+        "application": {
+          "anyOf": [
+            {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Тип приложения: ThinClient, WebClient, ThickClient, BackgroundJob, Designer, COMConnection",
+          "title": "Application"
+        },
+        "computer": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Имя компьютера",
+          "title": "Computer"
+        },
+        "comment_contains": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Подстрока для поиска в комментарии",
+          "title": "Comment Contains"
+        },
+        "transaction_status": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Статус транзакции: Committed, RolledBack, NotApplicable, Unfinished",
+          "title": "Transaction Status"
+        },
+        "same_second_offset": {
+          "default": 0,
+          "description": "Пропустить N записей с той же секундой что и start_date (для пагинации)",
+          "maximum": 10000,
+          "minimum": 0,
+          "title": "Same Second Offset",
+          "type": "integer"
+        }
+      },
+      "title": "GetEventLogParams",
+      "type": "object"
+    }
+  },
+  {
+    "name": "get_object_by_link",
+    "description": "\nGet 1C object data by navigation link.\n\nThis tool retrieves complete object data from the 1C:Enterprise database\nusing a navigation link. The link format is e1cib/data/Type.Name?ref=HexGUID\nfor standard objects. For external data sources:\n- Object tables (single key): e1cib/data/ВнешнийИсточникДанных.Source.Таблица.TableName?ref=Value\n- Non-object tables (composite key): e1cib/data/ВнешнийИсточникДанных.Source.Таблица.TableName?FieldName=Value\nResults are returned as JSON or TOON format.\n\nArgs:\n    ctx: MCP Context (injected automatically)\n    link: Navigation link. Standard objects: e1cib/data/Type.Name?ref=HexGUID (32 hex chars).\n          External data sources: e1cib/data/ВнешнийИсточникДанных.Source.Таблица.TableName\n          - Object tables: ?ref=Value (e.g., \"...Таблица.Заказы?ref=117953\")\n          - Non-object tables: ?FieldName=Value (e.g., \"...Таблица.OrderItems?ID=5&Type=A\")\n\nReturns:\n    Dictionary with:\n    - success: Boolean indicating if the request was successful\n    - data: Object data in JSON or TOON format (if successful), containing:\n        - _type: Full metadata type name\n        - _presentation: String representation of the object\n        - Standard attributes (Код, Наименование, Дата, Номер if applicable)\n        - Custom attributes defined in metadata\n        - Tabular sections with all rows\n    - error: Error message (if failed)\n\nExample:\n    get_object_by_link(\n        link=\"e1cib/data/Справочник.Контрагенты?ref=80c6cc1a7e58902811ebcda8cb07c0f5\"\n    )\n",
+    "inputSchema": {
+      "properties": {
+        "link": {
+          "title": "Link",
+          "type": "string"
+        }
+      },
+      "required": [
+        "link"
+      ],
+      "title": "get_object_by_linkArguments",
+      "type": "object"
+    },
+    "outputSchema": {
+      "properties": {
+        "result": {
+          "additionalProperties": true,
+          "title": "Result",
+          "type": "object"
+        }
+      },
+      "required": [
+        "result"
+      ],
+      "title": "get_object_by_linkOutput",
+      "type": "object"
+    },
+    "validationSchema": {
+      "properties": {
+        "link": {
+          "description": "Навигационная ссылка 1С. Standard objects: e1cib/data/Type.Name?ref=HexGUID (32 hex chars). External data sources: e1cib/data/ВнешнийИсточникДанных.Source.Таблица.TableName?... Object tables (single key): ?ref=Value (system parameter). Non-object tables (composite key): ?FieldName=Value where FieldName = actual key field name. Multiple keys: ?ID=5&Type=A",
+          "minLength": 1,
+          "title": "Link",
+          "type": "string"
+        }
+      },
+      "required": [
+        "link"
+      ],
+      "title": "GetObjectByLinkParams",
+      "type": "object"
+    }
+  },
+  {
+    "name": "get_link_of_object",
+    "description": "\nGenerate a 1C navigation link from an object description.\n\nThis tool converts an object description (returned by execute_query) into a clickable\nnavigation link that can be used to open the object directly in 1C.\n\nUse this tool to provide users with clickable links to 1C objects after finding them\nwith execute_query.\n\nArgs:\n    ctx: MCP Context (injected automatically)\n    object_description: Object description from execute_query results with fields:\n                      - _objectRef: must be true\n                      - УникальныйИдентификатор: UUID string\n                      - ТипОбъекта: object type (e.g., \"СправочникСсылка.Контрагенты\")\n                      - Представление: string representation (optional)\n                      \nReturns:\n    Dictionary with:\n    - success: Boolean indicating if the request was successful\n    - data: Navigation link string (e.g., \"e1cib/data/Справочник.Контрагенты?ref=...\")\n    - error: Error message (if failed)\n    \nExample:\n    # After finding an object with execute_query\n    result = execute_query(\"SELECT Ref FROM Catalog.Customers WHERE Code = '001'\")\n    # result.data[0][\"Ref\"] contains object description\n    \n    # Generate link\n    link_result = get_link_of_object(result.data[0][\"Ref\"])\n    # link_result.link = \"e1cib/data/Справочник.Контрагенты?ref=80c6cc1a...\"\n",
+    "inputSchema": {
+      "properties": {
+        "object_description": {
+          "additionalProperties": true,
+          "title": "Object Description",
+          "type": "object"
+        }
+      },
+      "required": [
+        "object_description"
+      ],
+      "title": "get_link_of_objectArguments",
+      "type": "object"
+    },
+    "outputSchema": {
+      "properties": {
+        "result": {
+          "additionalProperties": true,
+          "title": "Result",
+          "type": "object"
+        }
+      },
+      "required": [
+        "result"
+      ],
+      "title": "get_link_of_objectOutput",
+      "type": "object"
+    },
+    "validationSchema": {
+      "properties": {
+        "object_description": {
+          "additionalProperties": true,
+          "description": "Описание объекта из результатов execute_query с полями {_objectRef, УникальныйИдентификатор, ТипОбъекта}",
+          "title": "Object Description",
+          "type": "object"
+        }
+      },
+      "required": [
+        "object_description"
+      ],
+      "title": "GetLinkOfObjectParams",
+      "type": "object"
+    }
+  },
+  {
+    "name": "find_references_to_object",
+    "description": "\nFind references to a given object across specified metadata collections.\n\nThis tool searches for references to the target object in documents, catalogs,\nand registers. It checks all fields whose type can contain a reference to the\ntarget object type, then queries for actual matches.\n\nThe search is performed in two stages:\n1. Candidate discovery: metadata traversal to find fields that can hold the target type\n2. Query execution: actual queries to find objects/records referencing the target\n\nArgs:\n    ctx: MCP Context (injected automatically)\n    target_object_description: Object description from execute_query results with fields:\n                              - _objectRef: must be true\n                              - УникальныйИдентификатор: UUID string\n                              - ТипОбъекта: object type (e.g., \"СправочникСсылка.Контрагенты\")\n                              - Представление: string representation (optional)\n    search_scope: List of search scopes to check. Valid values:\n                 \"documents\", \"catalogs\", \"information_registers\",\n                 \"accumulation_registers\", \"accounting_registers\", \"calculation_registers\".\n    meta_filter: Optional metadata filter dict with fields:\n                - names: list of exact metadata object names (e.g., [\"Документ.РеализацияТоваровУслуг\"])\n                - name_mask: search mask for name/synonym (case-insensitive)\n                If names is provided, name_mask is ignored.\n    limit_hits: Maximum total number of hits (default: 200, max: 10000).\n    limit_per_meta: Maximum hits per metadata object (default: 20, max: 1000).\n    timeout_budget_sec: Time budget in seconds for the search (default: 30, min: 5, max: 300).\n\nReturns:\n    Dictionary with:\n    - success: Boolean indicating if the request was successful\n    - data: Object containing:\n        - hits: Array of found references, each with:\n            - found_in_meta: metadata object name (e.g., \"Документ.РеализацияТоваровУслуг\")\n            - found_in_object: object_description of the owner (for documents/catalogs) or null (for registers)\n            - record_key: dimension values (for registers only)\n            - path: field path (e.g., \"Контрагент\" or \"Товары.Номенклатура\")\n            - match_kind: field type (attribute, tabular_section, dimension, resource, requisite)\n            - note: human-readable description\n        - total_hits: number of hits found\n        - candidates_checked: number of candidate fields checked\n        - timeout_exceeded: true if time budget was exhausted\n        - skipped_names: names from meta_filter.names that were skipped\n    - error: Error message (if failed)\n\nExample:\n    find_references_to_object(\n        target_object_description={\n            \"_objectRef\": True,\n            \"УникальныйИдентификатор\": \"ba7e5a3d-1234-5678-9abc-def012345678\",\n            \"ТипОбъекта\": \"СправочникСсылка.Контрагенты\",\n            \"Представление\": \"ООО Рога и Копыта\"\n        },\n        search_scope=[\"documents\"],\n        limit_hits=10\n    )\n",
+    "inputSchema": {
+      "properties": {
+        "target_object_description": {
+          "additionalProperties": true,
+          "title": "Target Object Description",
+          "type": "object"
+        },
+        "search_scope": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Search Scope",
+          "type": "array"
+        },
+        "meta_filter": {
+          "anyOf": [
+            {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Meta Filter"
+        },
+        "limit_hits": {
+          "default": 200,
+          "title": "Limit Hits",
+          "type": "integer"
+        },
+        "limit_per_meta": {
+          "default": 20,
+          "title": "Limit Per Meta",
+          "type": "integer"
+        },
+        "timeout_budget_sec": {
+          "default": 30,
+          "title": "Timeout Budget Sec",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "target_object_description",
+        "search_scope"
+      ],
+      "title": "find_references_to_objectArguments",
+      "type": "object"
+    },
+    "outputSchema": {
+      "properties": {
+        "result": {
+          "additionalProperties": true,
+          "title": "Result",
+          "type": "object"
+        }
+      },
+      "required": [
+        "result"
+      ],
+      "title": "find_references_to_objectOutput",
+      "type": "object"
+    },
+    "validationSchema": {
+      "$defs": {
+        "MetaFilter": {
+          "description": "Sub-model for meta_filter parameter of find_references_to_object.\n\nAllows filtering metadata objects by exact names or by name mask.\nIf names is provided, name_mask is ignored.",
+          "properties": {
+            "names": {
+              "anyOf": [
+                {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "Список точных имён объектов метаданных (например, ['Документ.РеализацияТоваровУслуг'])",
+              "title": "Names"
+            },
+            "name_mask": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "Маска для поиска по имени или синониму (регистронезависимый)",
+              "title": "Name Mask"
+            }
+          },
+          "title": "MetaFilter",
+          "type": "object"
+        }
+      },
+      "properties": {
+        "target_object_description": {
+          "additionalProperties": true,
+          "description": "Описание целевого объекта из результатов execute_query с полями {_objectRef, УникальныйИдентификатор, ТипОбъекта}",
+          "title": "Target Object Description",
+          "type": "object"
+        },
+        "search_scope": {
+          "description": "Области поиска: documents, catalogs, information_registers, accumulation_registers, accounting_registers, calculation_registers",
+          "items": {
+            "type": "string"
+          },
+          "minItems": 1,
+          "title": "Search Scope",
+          "type": "array"
+        },
+        "meta_filter": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/MetaFilter"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Фильтр объектов метаданных: {names?: string[], name_mask?: string}"
+        },
+        "limit_hits": {
+          "default": 200,
+          "description": "Максимальное количество находок",
+          "maximum": 10000,
+          "minimum": 1,
+          "title": "Limit Hits",
+          "type": "integer"
+        },
+        "limit_per_meta": {
+          "default": 20,
+          "description": "Максимальное количество находок на один объект метаданных",
+          "maximum": 1000,
+          "minimum": 1,
+          "title": "Limit Per Meta",
+          "type": "integer"
+        },
+        "timeout_budget_sec": {
+          "default": 30,
+          "description": "Бюджет времени в секундах",
+          "maximum": 300,
+          "minimum": 5,
+          "title": "Timeout Budget Sec",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "target_object_description",
+        "search_scope"
+      ],
+      "title": "FindReferencesToObjectParams",
+      "type": "object"
+    }
+  },
+  {
+    "name": "get_access_rights",
+    "description": "\nGet role permissions for a metadata object and optionally effective rights for a user.\n\nThis tool retrieves information about what rights each role grants for the specified\nmetadata object. If a user name is provided, it also calculates the effective rights\nfor that user (sum of all their roles).\n\nIMPORTANT limitations:\n- effective_rights is \"rights by sum of roles\", NOT a guarantee of real access\n- RLS (Row Level Security) is NOT taken into account\n- Contextual restrictions (by organizations, departments) are NOT taken into account\n- This is a check of \"what is allowed by roles\", not \"what the user will actually see\"\n\nRuntime requirements:\n- Admin rights are required: AccessRight() with 3rd parameter (Role/User) requires admin rights\n- Privileged mode is forbidden: if enabled, AccessRight() always returns True, result is meaningless\n\nArgs:\n    ctx: MCP Context (injected automatically)\n    metadata_object: Full metadata object name (e.g., \"Справочник.Контрагенты\", \"Документ.РеализацияТоваровУслуг\")\n    user_name: Optional user name for effective rights calculation (case-insensitive search)\n    rights_filter: Optional list of rights to show in result (default: all applicable rights for type)\n    roles_filter: Optional list of roles to show (default: all roles with rights)\n\nReturns:\n    Dictionary with:\n    - success: Boolean indicating if the request was successful\n    - data: Object containing:\n        - metadata_object: full metadata object name\n        - metadata_type: object type (e.g., \"Справочник\", \"Документ\", \"РегистрСведений\")\n        - applicable_rights: array of applicable rights for this object type\n        - roles: array of roles with their rights, sorted by name\n        - total_roles: number of roles in result (after roles_filter)\n        - roles_with_rights: number of roles that have at least one right (after rights_filter)\n        - user: (if user_name provided) object with:\n            - name: user name\n            - full_name: user's full name (optional, may not be available)\n            - roles: array of role names assigned to the user\n            - effective_rights: object with right names as keys and boolean values\n    - error: Error message (if failed)\n\nExample:\n    # Get all role permissions for a catalog\n    get_access_rights(metadata_object=\"Справочник.Контрагенты\")\n\n    # Get specific rights for a user\n    get_access_rights(\n        metadata_object=\"Справочник.Контрагенты\",\n        user_name=\"Иванов\",\n        rights_filter=[\"Чтение\", \"Изменение\"]\n    )\n",
+    "inputSchema": {
+      "properties": {
+        "metadata_object": {
+          "title": "Metadata Object",
+          "type": "string"
+        },
+        "user_name": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "User Name"
+        },
+        "rights_filter": {
+          "anyOf": [
+            {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Rights Filter"
+        },
+        "roles_filter": {
+          "anyOf": [
+            {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Roles Filter"
+        }
+      },
+      "required": [
+        "metadata_object"
+      ],
+      "title": "get_access_rightsArguments",
+      "type": "object"
+    },
+    "outputSchema": {
+      "properties": {
+        "result": {
+          "additionalProperties": true,
+          "title": "Result",
+          "type": "object"
+        }
+      },
+      "required": [
+        "result"
+      ],
+      "title": "get_access_rightsOutput",
+      "type": "object"
+    },
+    "validationSchema": {
+      "properties": {
+        "metadata_object": {
+          "description": "Полное имя объекта метаданных (например, Справочник.Контрагенты)",
+          "examples": [
+            "Справочник.Контрагенты",
+            "Документ.РеализацияТоваровУслуг"
+          ],
+          "minLength": 1,
+          "title": "Metadata Object",
+          "type": "string"
+        },
+        "user_name": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Имя пользователя ИБ или наименование из справочника Пользователи (регистронезависимый поиск). Если указано, добавляются эффективные права пользователя.",
+          "examples": [
+            "Иванов",
+            "Администратор",
+            "Иванов Иван Иванович"
+          ],
+          "title": "User Name"
+        },
+        "rights_filter": {
+          "anyOf": [
+            {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Показывать только эти права в результате. Пустой массив или null = фильтра нет (дефолтный список по типу).",
+          "examples": [
+            [
+              "Чтение",
+              "Изменение"
+            ],
+            [
+              "Чтение",
+              "Добавление",
+              "Удаление"
+            ]
+          ],
+          "title": "Rights Filter"
+        },
+        "roles_filter": {
+          "anyOf": [
+            {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Показывать только эти роли (точное совпадение, case-insensitive). Пустой массив или null = показывать все роли.",
+          "examples": [
+            [
+              "ПолныеПрава",
+              "Менеджер"
+            ],
+            [
+              "Администратор"
+            ]
+          ],
+          "title": "Roles Filter"
+        }
+      },
+      "required": [
+        "metadata_object"
+      ],
+      "title": "GetAccessRightsParams",
+      "type": "object"
+    }
+  },
+  {
+    "name": "get_bsl_syntax_help",
+    "description": "\nGet syntax reference for 1C BSL language.\n\nSearch by keywords to find built-in functions, methods, types and language constructs.\nReturns candidates (unique breadcrumb paths) and Markdown content when exactly one breadcrumb matches.\nIf the single match is a navigation section (no content, has sub-topics), returns its sub-topics as candidates instead.\nCandidate paths (e.g. \"Массив/Методы/Найти\") and Markdown link targets from content (format: [Title](topic:Path)) can be used as keywords for exact lookup — pass the full string including the topic: prefix as-is.\nWhen searching for members of a type, include \"Методы\", \"Свойства\", or \"Конструкторы\" in keywords.\nSupports pagination via limit/offset. If has_more is true, call again with offset += limit.\nWhen content is returned, it may be paginated.\nIf content_has_more is true, call again with content_page + 1 to get the next page.\n\nArgs:\n    keywords: List of search keywords, or a single candidate path / link from content for exact lookup\n    match: \"all\" (default) — all keywords must match; \"any\" — any keyword matches\n    limit: Maximum number of candidates to return (1–300, default 100)\n    offset: Number of candidates to skip for pagination (default 0)\n    content_page: Page number of content to return (1-based, default 1)\n\nReturns:\n    data.candidates: paged slice of matching breadcrumb paths\n    data.total: total number of matching candidates (before pagination)\n    data.offset: the offset used for this response\n    data.limit: the limit used for this response\n    data.has_more: true if more candidates exist beyond this page\n    data.content: Markdown text page (only when total==1 and offset==0), else null\n    data.content_page: current page of content (only when content is not null)\n    data.content_total_pages: total number of content pages (only when content is not null)\n    data.content_has_more: true if more content pages exist (only when content is not null)\n\nExample:\n    keywords=[\"Найти\"]\n    keywords=[\"Найти\", \"Массив\"]\n    keywords=[\"Массив/Методы/Найти\"]\n    keywords=[\"topic:Массив/Методы/Найти\"]\n",
+    "inputSchema": {
+      "properties": {
+        "keywords": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Keywords",
+          "type": "array"
+        },
+        "match": {
+          "default": "all",
+          "enum": [
+            "all",
+            "any"
+          ],
+          "title": "Match",
+          "type": "string"
+        },
+        "limit": {
+          "default": 100,
+          "title": "Limit",
+          "type": "integer"
+        },
+        "offset": {
+          "default": 0,
+          "title": "Offset",
+          "type": "integer"
+        },
+        "content_page": {
+          "default": 1,
+          "title": "Content Page",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "keywords"
+      ],
+      "title": "get_bsl_syntax_helpArguments",
+      "type": "object"
+    },
+    "outputSchema": {
+      "properties": {
+        "result": {
+          "additionalProperties": true,
+          "title": "Result",
+          "type": "object"
+        }
+      },
+      "required": [
+        "result"
+      ],
+      "title": "get_bsl_syntax_helpOutput",
+      "type": "object"
+    },
+    "validationSchema": {
+      "properties": {
+        "keywords": {
+          "items": {
+            "type": "string"
+          },
+          "minItems": 1,
+          "title": "Keywords",
+          "type": "array"
+        },
+        "match": {
+          "default": "all",
+          "enum": [
+            "all",
+            "any"
+          ],
+          "title": "Match",
+          "type": "string"
+        },
+        "limit": {
+          "default": 100,
+          "maximum": 300,
+          "minimum": 1,
+          "title": "Limit",
+          "type": "integer"
+        },
+        "offset": {
+          "default": 0,
+          "maximum": 1000000,
+          "minimum": 0,
+          "title": "Offset",
+          "type": "integer"
+        },
+        "content_page": {
+          "default": 1,
+          "minimum": 1,
+          "title": "Content Page",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "keywords"
+      ],
+      "title": "GetBslSyntaxHelpParams",
+      "type": "object"
+    }
+  },
+  {
+    "name": "get_screenshot",
+    "description": "\nCaptures the main 1C window, including open dropdowns, menus and dialogs.\nTo capture an already open dropdown, omit form_name.\nWith form_name or link the capture starts only after the form has had time to render\n(~1.5 s wait, activation, ~0.7 s more).\nIf capture_complete is false, some visible overlays could not be captured.\n\nArgs:\n    form_name: Optional. Full 1C form name (e.g. \"Справочник.Контрагенты.Форма.ФормаЭлемента\").\n               If provided, opens the form (or activates it if already open), waits ~1.5 s for it\n               to render, activates the form, waits ~0.7 s more and only then captures the window.\n               The form is closed afterwards only if this request opened it; an already open form remains open.\n               Opening a form dismisses any layer that was open, so omit it when the point of the\n               screenshot is to see an open list or menu.\n               If omitted, captures the current 1C main window immediately.\n               Mutually exclusive with link.\n    link: Optional. Navigation link of an existing 1C object\n          (e1cib/data/<Type>.<Name>?ref=<32 hex>), e.g. returned by get_link_of_object.\n          Finds an already open form of this object or opens it via a single navigation,\n          then follows the same wait/activate/capture sequence as form_name.\n          The form is closed afterwards only if this request opened it.\n          If several forms of the same object are open, returns an ambiguity error.\n          External data source links are not supported. Mutually exclusive with form_name.\n    page_name: Optional. Internal name of a form page (tab) element to show before capture\n               (e.g. \"ДополнительныеСведения\") — not the visible tab title. Parent page\n               groups are switched as needed for nested pages. Requires form_name or link.\n               After capture, pages changed by this request are restored in an already\n               open form unless the user switched them meanwhile.\n    scale_percent: Output image scale (10–200, default 100). Values above 100 produce a larger\n                   image with more detail (e.g. 200 = 2× size). Values below 100 produce a smaller\n                   image (e.g. 50 = half size). Grid coordinate labels always show original window\n                   pixel coordinates regardless of scale.\n    show_grid: If true, draws a grid on the screenshot (up to 10×10, dynamic density based\n               on image size — small regions get fewer lines or none): red lines, yellow\n               coordinate labels (px) on black background at each axis, red dots at\n               intersections. Coordinate origin (0, 0) is at the top-left corner of the\n               captured image. Grid line coordinates are also returned as text (grid_coords).\n    region: Optional. Crop to a sub-region before scaling. Provide x, y (≥0), width, height (≥1)\n            in original client-area pixels. Omit or pass None for full window. Returns an error\n            if the region extends outside the window bounds.\n    highlight_rects: Optional. List of rectangles to draw on the screenshot as numbered blue frames (3 px).\n                     Each item: {x, y, width, height} in original client-area pixels, origin (0, 0) at\n                     the top-left corner of the captured image (same coordinate space as grid labels).\n                     Rectangles are labeled 1, 2, 3… in array order. Labels appear\n                     outside above the top-right corner (inside if there is not enough space above).\n                     Rectangles must not overlap — returns an error specifying which ones do.\n                     Omit or pass None to draw no rectangles.\n\nReturns:\n    Image content (PNG) on success, or error on failure.\n",
+    "inputSchema": {
+      "$defs": {
+        "HighlightRectItem": {
+          "properties": {
+            "x": {
+              "maximum": 32767,
+              "minimum": 0,
+              "title": "X",
+              "type": "integer"
+            },
+            "y": {
+              "maximum": 32767,
+              "minimum": 0,
+              "title": "Y",
+              "type": "integer"
+            },
+            "width": {
+              "maximum": 32767,
+              "minimum": 1,
+              "title": "Width",
+              "type": "integer"
+            },
+            "height": {
+              "maximum": 32767,
+              "minimum": 1,
+              "title": "Height",
+              "type": "integer"
+            }
+          },
+          "required": [
+            "x",
+            "y",
+            "width",
+            "height"
+          ],
+          "title": "HighlightRectItem",
+          "type": "object"
+        },
+        "RegionParams": {
+          "properties": {
+            "x": {
+              "description": "X offset from client-area top-left in original pixels",
+              "maximum": 32767,
+              "minimum": 0,
+              "title": "X",
+              "type": "integer"
+            },
+            "y": {
+              "description": "Y offset from client-area top-left in original pixels",
+              "maximum": 32767,
+              "minimum": 0,
+              "title": "Y",
+              "type": "integer"
+            },
+            "width": {
+              "description": "Width of the region in original pixels",
+              "maximum": 32767,
+              "minimum": 1,
+              "title": "Width",
+              "type": "integer"
+            },
+            "height": {
+              "description": "Height of the region in original pixels",
+              "maximum": 32767,
+              "minimum": 1,
+              "title": "Height",
+              "type": "integer"
+            }
+          },
+          "required": [
+            "x",
+            "y",
+            "width",
+            "height"
+          ],
+          "title": "RegionParams",
+          "type": "object"
+        }
+      },
+      "properties": {
+        "form_name": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Form Name"
+        },
+        "scale_percent": {
+          "default": 100,
+          "title": "Scale Percent",
+          "type": "integer"
+        },
+        "show_grid": {
+          "default": false,
+          "title": "Show Grid",
+          "type": "boolean"
+        },
+        "region": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RegionParams"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "highlight_rects": {
+          "anyOf": [
+            {
+              "items": {
+                "$ref": "#/$defs/HighlightRectItem"
+              },
+              "maxItems": 20,
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Highlight Rects"
+        },
+        "link": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Link"
+        },
+        "page_name": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Page Name"
+        },
+        "target": {
+          "anyOf": [
+            {
+              "const": "toolkit",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Target"
+        }
+      },
+      "title": "get_screenshotArguments",
+      "type": "object"
+    },
+    "outputSchema": {
+      "$defs": {
+        "Annotations": {
+          "additionalProperties": true,
+          "properties": {
+            "audience": {
+              "anyOf": [
+                {
+                  "items": {
+                    "enum": [
+                      "user",
+                      "assistant"
+                    ],
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Audience"
+            },
+            "priority": {
+              "anyOf": [
+                {
+                  "maximum": 1.0,
+                  "minimum": 0.0,
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Priority"
+            }
+          },
+          "title": "Annotations",
+          "type": "object"
+        },
+        "ImageContent": {
+          "additionalProperties": true,
+          "description": "Image content for a message.",
+          "properties": {
+            "type": {
+              "const": "image",
+              "title": "Type",
+              "type": "string"
+            },
+            "data": {
+              "title": "Data",
+              "type": "string"
+            },
+            "mimeType": {
+              "title": "Mimetype",
+              "type": "string"
+            },
+            "annotations": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Annotations"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "_meta": {
+              "anyOf": [
+                {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Meta"
+            }
+          },
+          "required": [
+            "type",
+            "data",
+            "mimeType"
+          ],
+          "title": "ImageContent",
+          "type": "object"
+        },
+        "TextContent": {
+          "additionalProperties": true,
+          "description": "Text content for a message.",
+          "properties": {
+            "type": {
+              "const": "text",
+              "title": "Type",
+              "type": "string"
+            },
+            "text": {
+              "title": "Text",
+              "type": "string"
+            },
+            "annotations": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Annotations"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "_meta": {
+              "anyOf": [
+                {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Meta"
+            }
+          },
+          "required": [
+            "type",
+            "text"
+          ],
+          "title": "TextContent",
+          "type": "object"
+        }
+      },
+      "properties": {
+        "result": {
+          "anyOf": [
+            {
+              "items": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/ImageContent"
+                  },
+                  {
+                    "$ref": "#/$defs/TextContent"
+                  }
+                ]
+              },
+              "type": "array"
+            },
+            {
+              "$ref": "#/$defs/ImageContent"
+            },
+            {
+              "additionalProperties": true,
+              "type": "object"
+            }
+          ],
+          "title": "Result"
+        }
+      },
+      "required": [
+        "result"
+      ],
+      "title": "get_screenshotOutput",
+      "type": "object"
+    },
+    "validationSchema": {
+      "$defs": {
+        "HighlightRectItem": {
+          "properties": {
+            "x": {
+              "maximum": 32767,
+              "minimum": 0,
+              "title": "X",
+              "type": "integer"
+            },
+            "y": {
+              "maximum": 32767,
+              "minimum": 0,
+              "title": "Y",
+              "type": "integer"
+            },
+            "width": {
+              "maximum": 32767,
+              "minimum": 1,
+              "title": "Width",
+              "type": "integer"
+            },
+            "height": {
+              "maximum": 32767,
+              "minimum": 1,
+              "title": "Height",
+              "type": "integer"
+            }
+          },
+          "required": [
+            "x",
+            "y",
+            "width",
+            "height"
+          ],
+          "title": "HighlightRectItem",
+          "type": "object"
+        },
+        "HighlightRectsParam": {
+          "items": {
+            "$ref": "#/$defs/HighlightRectItem"
+          },
+          "title": "HighlightRectsParam",
+          "type": "array"
+        },
+        "RegionParams": {
+          "properties": {
+            "x": {
+              "description": "X offset from client-area top-left in original pixels",
+              "maximum": 32767,
+              "minimum": 0,
+              "title": "X",
+              "type": "integer"
+            },
+            "y": {
+              "description": "Y offset from client-area top-left in original pixels",
+              "maximum": 32767,
+              "minimum": 0,
+              "title": "Y",
+              "type": "integer"
+            },
+            "width": {
+              "description": "Width of the region in original pixels",
+              "maximum": 32767,
+              "minimum": 1,
+              "title": "Width",
+              "type": "integer"
+            },
+            "height": {
+              "description": "Height of the region in original pixels",
+              "maximum": 32767,
+              "minimum": 1,
+              "title": "Height",
+              "type": "integer"
+            }
+          },
+          "required": [
+            "x",
+            "y",
+            "width",
+            "height"
+          ],
+          "title": "RegionParams",
+          "type": "object"
+        }
+      },
+      "properties": {
+        "target": {
+          "anyOf": [
+            {
+              "const": "toolkit",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Target"
+        },
+        "form_name": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Form Name"
+        },
+        "link": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Link"
+        },
+        "page_name": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Page Name"
+        },
+        "scale_percent": {
+          "default": 100,
+          "maximum": 200,
+          "minimum": 10,
+          "title": "Scale Percent",
+          "type": "integer"
+        },
+        "show_grid": {
+          "default": false,
+          "title": "Show Grid",
+          "type": "boolean"
+        },
+        "region": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RegionParams"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "highlight_rects": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/HighlightRectsParam"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        }
+      },
+      "title": "GetScreenshotParams",
+      "type": "object"
+    }
+  },
+  {
+    "name": "restart_1c_session",
+    "description": "Restart the current 1C session — the session that executes 1C tool calls.\nA restart is typically required after updating the 1C configuration (metadata, extensions, BSL code)\nso the new session picks up the changes. The new session starts automatically with the same database\nand connection settings. The current session shuts down once the new one is ready.\n\nIMPORTANT: Do NOT call this tool on your own initiative. Only invoke it when explicitly instructed —\neither by the user directly or as a defined step in a pipeline or task specification.\nNever infer that a restart is needed and call it autonomously.",
+    "inputSchema": {
+      "properties": {},
+      "title": "restart_1c_sessionArguments",
+      "type": "object"
+    },
+    "outputSchema": {
+      "properties": {
+        "result": {
+          "additionalProperties": true,
+          "title": "Result",
+          "type": "object"
+        }
+      },
+      "required": [
+        "result"
+      ],
+      "title": "restart_1c_sessionOutput",
+      "type": "object"
+    },
+    "validationSchema": {
+      "type": "object",
+      "properties": {},
+      "required": []
+    }
+  },
+  {
+    "name": "close_1c_session",
+    "description": "Close the current 1C session — the session that executes 1C tool calls — and return a launcher script command to start a new one.\nUse when exclusive database access is needed (e.g. updating configuration).\nRun the returned command synchronously: exit 0 means the session is ready.\nOn Windows, run the command in PowerShell (not cmd.exe).\nOn timeout, check whether a 1C process was started before launching another.\nOn non-timeout exit 1, read the output: pre-launch errors are safe to retry after fixing the cause;\nfailed startup errors close the failed new instance automatically.\nNOTE: on Linux with password auth, python3 must be available on PATH.\nIMPORTANT: Do NOT call this on your own initiative.",
+    "inputSchema": {
+      "properties": {},
+      "title": "close_1c_sessionArguments",
+      "type": "object"
+    },
+    "outputSchema": {
+      "properties": {
+        "result": {
+          "additionalProperties": true,
+          "title": "Result",
+          "type": "object"
+        }
+      },
+      "required": [
+        "result"
+      ],
+      "title": "close_1c_sessionOutput",
+      "type": "object"
+    },
+    "validationSchema": {
+      "type": "object",
+      "properties": {},
+      "required": []
+    }
+  },
+  {
+    "name": "get_operation",
+    "description": "Read durable status/result in the current channel without executing code.\n\nunknown requires reconciliation, never an automatic retry with a new key.\nsuccess describes this status lookup; inspect status/result for execution.\n",
+    "inputSchema": {
+      "properties": {
+        "operation_id": {
+          "title": "Operation Id",
+          "type": "string"
+        }
+      },
+      "required": [
+        "operation_id"
+      ],
+      "title": "get_operationArguments",
+      "type": "object"
+    },
+    "outputSchema": {
+      "properties": {
+        "result": {
+          "additionalProperties": true,
+          "title": "Result",
+          "type": "object"
+        }
+      },
+      "required": [
+        "result"
+      ],
+      "title": "get_operationOutput",
+      "type": "object"
+    },
+    "validationSchema": {
+      "type": "object",
+      "properties": {
+        "operation_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "operation_id"
+      ]
+    }
+  },
+  {
+    "name": "execute_code_operation",
+    "description": "Execute code once per channel/request_id with durable status and late result.\n\nRequires OPERATION_JOURNAL_DIR. Reuse the SAME key and content after timeout;\nchanged content is request_conflict. Timeout is not cancellation. Result TTL\nis 24 hours; expired keys are never reusable. Permissions remain in 1C.\nExisting execute_code retains its legacy behavior.\n",
+    "inputSchema": {
+      "properties": {
+        "request_id": {
+          "title": "Request Id",
+          "type": "string"
+        },
+        "code": {
+          "title": "Code",
+          "type": "string"
+        },
+        "execution_context": {
+          "default": "server",
+          "enum": [
+            "server",
+            "client"
+          ],
+          "title": "Execution Context",
+          "type": "string"
+        },
+        "wait_timeout_ms": {
+          "default": 0,
+          "title": "Wait Timeout Ms",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "request_id",
+        "code"
+      ],
+      "title": "execute_code_operationArguments",
+      "type": "object"
+    },
+    "outputSchema": {
+      "properties": {
+        "result": {
+          "additionalProperties": true,
+          "title": "Result",
+          "type": "object"
+        }
+      },
+      "required": [
+        "result"
+      ],
+      "title": "execute_code_operationOutput",
+      "type": "object"
+    },
+    "validationSchema": {
+      "type": "object",
+      "properties": {
+        "code": {
+          "description": "Код 1С для выполнения / 1C code to execute",
+          "examples": [
+            "Результат = ТекущаяДата();"
+          ],
+          "minLength": 1,
+          "title": "Code",
+          "type": "string"
+        },
+        "execution_context": {
+          "default": "server",
+          "description": "Execution context: 'server' (НаСервереБезКонтекста, default — DB access, 1C objects) or 'client' (НаКлиенте — form attributes, UI functions, no DB queries)",
+          "enum": [
+            "server",
+            "client"
+          ],
+          "title": "Execution Context",
+          "type": "string"
+        },
+        "request_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "wait_timeout_ms": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 30000,
+          "default": 0
+        }
+      },
+      "required": [
+        "request_id",
+        "code"
+      ]
+    }
+  }
+]

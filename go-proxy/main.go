@@ -1,0 +1,331 @@
+//go:build windows
+
+package main
+
+import (
+	"context"
+	"encoding/json"
+
+	"fmt"
+	"io"
+	"log"
+	"math"
+	"net"
+	"net/http"
+	"os"
+	"os/signal"
+	"path/filepath"
+	"sync"
+
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+)
+
+func writeJSON(w http.ResponseWriter, status int, body object) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	json.NewEncoder(w).Encode(body)
+}
+
+func run() error {
+	cfg, err := readSettings()
+	if err != nil {
+		return err
+	}
+	index, err := loadCatalog()
+	if err != nil {
+		return err
+	}
+	listen, err := net.Listen("tcp4", net.JoinHostPort("127.0.0.1", strconv.Itoa(cfg.Port)))
+	if err != nil {
+		return err
+	}
+	defer listen.Close()
+	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt)
+	defer cancel()
+	fail := make(chan error, 1)
+	var mu sync.Mutex
+	lanes := map[string]*lane{}
+	servers := map[string]*mcp.Server{}
+	fileNames := map[string]bool{}
+	for _, name := range cfg.Channels {
+		dir := filepath.Join(cfg.exchange, name)
+		if err := os.MkdirAll(dir, 0700); err != nil {
+			return err
+		}
+		lock, err := lockDir(dir)
+		if err != nil {
+			return err
+		}
+		defer lock.Close()
+		l := newLane(name)
+		l.ctx = ctx
+		l.blocked = true
+		lanes[name] = l
+		fileNames[name] = true
+	}
+	j, err := openJournal(cfg.journal)
+	if err != nil {
+		return err
+	}
+	defer j.close()
+	var workers sync.WaitGroup
+	defer func() { cancel(); workers.Wait() }()
+	for _, l := range lanes {
+		workers.Add(1)
+		go func() { defer workers.Done(); l.serveFiles(ctx, cfg.exchange, j) }()
+	}
+	channel := func(r *http.Request) string {
+		name := r.URL.Query().Get("channel")
+		if name == "" {
+			return "default"
+		}
+		return name
+	}
+	laneFor := func(r *http.Request) *lane {
+		name := channel(r)
+		mu.Lock()
+		defer mu.Unlock()
+		l := lanes[name]
+		if l == nil {
+			l = newLane(name)
+			l.ctx = ctx
+			lanes[name] = l
+		}
+		return l
+	}
+	serverFor := func(r *http.Request) *mcp.Server {
+		l := laneFor(r)
+		mu.Lock()
+		defer mu.Unlock()
+		s := servers[l.name]
+		if s == nil {
+			s = toolServer(l, j, index)
+			servers[l.name] = s
+		}
+		return s
+	}
+	stream := mcp.NewStreamableHTTPHandler(serverFor, &mcp.StreamableHTTPOptions{JSONResponse: true})
+	sse := mcp.NewSSEHandler(serverFor, nil)
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /health", func(w http.ResponseWriter, r *http.Request) {
+		state := object{"status": "healthy", "implementation": "toolkit-proxy-go", "mcp_endpoint": "/mcp", "file_channels": len(fileNames)}
+		pending, active, sessions := 0, 0, 0
+		sessionCounts := map[string]int{}
+		details := []object{}
+		perChannel := map[string]int{}
+		mu.Lock()
+		for name, l := range lanes {
+			l.mutex.Lock()
+			if l.available.Load() {
+				active++
+			}
+			if l.active != nil {
+				pending++
+				perChannel[name] = 1
+			}
+			if fileNames[name] {
+				status := "ready"
+				if l.blocked {
+					status = "blocked"
+					state["file_channel"] = "blocked"
+				}
+				details = append(details, object{"state": status})
+			}
+			l.mutex.Unlock()
+		}
+		for name, s := range servers {
+			for range s.Sessions() {
+				sessions++
+				sessionCounts[name]++
+			}
+		}
+		mu.Unlock()
+		state["active_sessions_count"] = sessions
+		if len(fileNames) > 0 && state["file_channel"] == nil {
+			state["file_channel"] = "ready"
+		}
+		state["pending_commands"] = pending
+		state["pending_channels_count"] = len(perChannel)
+		state["active_channels_count"] = active
+		state["file_recovery"] = details
+		if strings.EqualFold(os.Getenv("HEALTH_INCLUDE_CHANNEL_DETAILS"), "true") {
+			state["pending_commands_by_channel"] = perChannel
+			state["active_sessions_by_channel"] = sessionCounts
+		}
+		writeJSON(w, 200, state)
+	})
+	mux.HandleFunc("/mcp", func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Has("sessionid") || (r.Method == "GET" && strings.Contains(r.Header.Get("Accept"), "text/event-stream") && r.Header.Get("Mcp-Session-Id") == "" && r.Header.Get("Mcp-Protocol-Version") == "") {
+			sse.ServeHTTP(w, r)
+			return
+		}
+		stream.ServeHTTP(w, r)
+	})
+	mux.Handle("/mcp/message", sse)
+	mountHost(mux, laneFor, fileNames)
+	mux.HandleFunc("GET /1c/poll", func(w http.ResponseWriter, r *http.Request) {
+		l := laneFor(r)
+		if fileNames[l.name] {
+			http.Error(w, "file channel", 409)
+			return
+		}
+		if !l.legacy() {
+			writeJSON(w, 409, failure("channel busy"))
+			return
+		}
+		l.connectionHeader(r.Header.Get("X-Toolkit-Connection"))
+		timeout := 0.0
+		if val := r.URL.Query().Get("timeout"); val != "" {
+			s, e := strconv.ParseFloat(val, 64)
+			if e != nil || math.IsNaN(s) || math.IsInf(s, 0) || s < 0 {
+				http.Error(w, "invalid timeout", 400)
+				return
+			}
+			timeout = min(s, 30)
+		}
+		ctx, done := context.WithTimeout(r.Context(), time.Duration(timeout*float64(time.Second)))
+		defer done()
+		if body, ok := l.poll(ctx, ""); ok {
+			if r.URL.Query().Get("request_state_version") == "1" {
+				body["request_state_version"] = 1
+				body["remaining_ms"] = l.remaining(body["id"].(string))
+			}
+			writeJSON(w, 200, body)
+		} else {
+			w.WriteHeader(204)
+		}
+	})
+	mux.HandleFunc("POST /1c/result", func(w http.ResponseWriter, r *http.Request) {
+		l := laneFor(r)
+		if fileNames[l.name] {
+			http.Error(w, "file channel", 409)
+			return
+		}
+		var body object
+		dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 32<<20))
+		dec.UseNumber()
+		if dec.Decode(&body) != nil || dec.Decode(new(any)) != io.EOF {
+			http.Error(w, "invalid JSON", 400)
+			return
+		}
+		if !l.finish(body, r.Header.Get("X-MCP-Host-Lease")) {
+			http.Error(w, "unknown or invalid result", 409)
+			return
+		}
+		writeJSON(w, 200, object{"success": true, "status": "ok"})
+	})
+	mux.HandleFunc("GET /1c/commands/status", func(w http.ResponseWriter, r *http.Request) {
+		l := laneFor(r)
+		body, e := commandStates(l, r)
+		if e != nil {
+			writeJSON(w, 400, failure(e.Error()))
+			return
+		}
+		writeJSON(w, 200, body)
+	})
+	mux.HandleFunc("GET /1c/status", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "no-store")
+		writeJSON(w, 200, laneFor(r).status())
+	})
+	mux.HandleFunc("/api/{tool}", func(w http.ResponseWriter, r *http.Request) {
+		name := r.PathValue("tool")
+		d := index[name]
+		if d == nil || name == "get_operation" || name == "execute_code_operation" {
+			http.NotFound(w, r)
+			return
+		}
+		a := object{}
+		if r.Method == "GET" && name == "get_metadata" {
+			for k, vs := range r.URL.Query() {
+				if k == "channel" {
+					continue
+				}
+				v := vs[0]
+				switch k {
+				case "sections", "meta_type":
+					var values []any
+					for _, value := range vs {
+						for _, part := range strings.Split(value, ",") {
+							if clean := strings.TrimSpace(part); clean != "" {
+								values = append(values, clean)
+							}
+						}
+					}
+					if len(values) > 0 {
+						a[k] = values
+					}
+				case "limit", "offset", "types_offset", "types_limit":
+					n, err := strconv.Atoi(v)
+					if err != nil {
+						http.Error(w, "invalid integer", 400)
+						return
+					}
+					a[k] = float64(n)
+				default:
+					a[k] = v
+				}
+			}
+		} else if r.Method == "POST" {
+			if !strings.HasPrefix(strings.ToLower(r.Header.Get("Content-Type")), "application/json") {
+				writeJSON(w, 415, failure("Content-Type must be application/json"))
+				return
+			}
+			if r.ContentLength != 0 {
+				dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 32<<20))
+				dec.UseNumber()
+				if dec.Decode(&a) != nil || dec.Decode(new(any)) != io.EOF {
+					http.Error(w, "invalid JSON", 400)
+					return
+				}
+			}
+		} else {
+			w.WriteHeader(405)
+			return
+		}
+		out, e := d.execute(r.Context(), laneFor(r), j, a)
+		if e != nil {
+			writeJSON(w, 500, failure(e.Error()))
+			return
+		}
+		if msg, _ := out["error"].(string); strings.HasPrefix(msg, "invalid_params") {
+			writeJSON(w, 422, out)
+			return
+		}
+		writeJSON(w, 200, out)
+	})
+	server := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		host, _, e := net.SplitHostPort(r.Host)
+		if e != nil || host != "127.0.0.1" && !strings.EqualFold(host, "localhost") {
+			http.Error(w, "invalid host", 403)
+			return
+		}
+		if origin := r.Header.Get("Origin"); origin != "" && origin != "http://"+r.Host {
+			http.Error(w, "invalid origin", 403)
+			return
+		}
+		if !validChannel.MatchString(channel(r)) || len(r.URL.Query()["channel"]) > 1 {
+			http.Error(w, "invalid channel", 400)
+			return
+		}
+		mux.ServeHTTP(w, r)
+	}), ReadHeaderTimeout: 5 * time.Second}
+	defer server.Close()
+	go func() { fail <- server.Serve(listen) }()
+	log.Printf("MCP listening on %s", listen.Addr())
+	select {
+	case <-ctx.Done():
+		return nil
+	case err = <-fail:
+		return err
+	}
+}
+func main() {
+	if err := run(); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+}

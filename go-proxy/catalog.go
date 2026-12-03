@@ -1,0 +1,258 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	_ "embed"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strings"
+	"time"
+
+	"github.com/google/jsonschema-go/jsonschema"
+	"github.com/google/uuid"
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+)
+
+//go:embed catalog.json
+var catalogJSON []byte
+
+type definition struct {
+	Name             string
+	Description      string
+	InputSchema      json.RawMessage
+	OutputSchema     json.RawMessage
+	ValidationSchema *jsonschema.Schema
+	compiled         *jsonschema.Resolved
+	hostInput        *jsonschema.Schema
+}
+
+func loadCatalog() (map[string]*definition, error) {
+	var definitions []*definition
+	if err := json.Unmarshal(catalogJSON, &definitions); err != nil {
+		return nil, err
+	}
+	index := make(map[string]*definition, len(definitions))
+	for _, d := range definitions {
+		var err error
+		d.compiled, err = d.ValidationSchema.Resolve(nil)
+		if err != nil {
+			return nil, fmt.Errorf("%s: %w", d.Name, err)
+		}
+		if d.Name == "execute_code" {
+			if err := json.Unmarshal(d.InputSchema, &d.hostInput); err != nil {
+				return nil, err
+			}
+			d.hostInput.Properties["execution_context"].Enum = []any{"server"}
+		}
+		index[d.Name] = d
+	}
+	return index, nil
+}
+
+func failure(code string) object { return object{"success": false, "error": code} }
+
+// jsonschema-go v0.4 validates JSON types via reflection. Use native numbers
+// only for validation and preserve the exact original decimal on the 1C wire.
+func schemaInstance(v any) any {
+	switch value := v.(type) {
+	case json.Number:
+		if i, err := value.Int64(); err == nil {
+			return i
+		}
+		if f, err := value.Float64(); err == nil {
+			return f
+		}
+		return value
+	case map[string]any:
+		out := make(object, len(value))
+		for k, item := range value {
+			out[k] = schemaInstance(item)
+		}
+		return out
+	case []any:
+		out := make([]any, len(value))
+		for i, item := range value {
+			out[i] = schemaInstance(item)
+		}
+		return out
+	default:
+		return v
+	}
+}
+func (d *definition) execute(ctx context.Context, l *lane, j *journal, args object) (object, error) {
+	if args == nil {
+		args = object{}
+	}
+	// The EPF distinguishes a missing optional key from a JSON null.
+	for key, v := range args {
+		if v == nil {
+			delete(args, key)
+		}
+	}
+	if err := d.compiled.Validate(schemaInstance(args)); err != nil {
+		return failure("invalid_params: " + err.Error()), nil
+	}
+	for key, s := range d.ValidationSchema.Properties {
+		if _, ok := args[key]; !ok && len(s.Default) > 0 {
+			var v any
+			decoder := json.NewDecoder(bytes.NewReader(s.Default))
+			decoder.UseNumber()
+			if err := decoder.Decode(&v); err != nil {
+				return nil, err
+			}
+			if v != nil {
+				args[key] = v
+			}
+		}
+	}
+	if err := normalize(d.Name, args); err != nil {
+		return failure("invalid_params: " + err.Error()), nil
+	}
+	switch d.Name {
+	case "get_operation":
+		return j.snapshot(l.name, args["operation_id"].(string))
+	case "execute_code", "execute_code_operation":
+		code := strings.TrimSpace(args["code"].(string))
+		if code == "" {
+			return failure("invalid_params"), nil
+		}
+		args["code"] = code
+		if d.Name == "execute_code_operation" {
+			wait, ok := integer(args["wait_timeout_ms"])
+			if !ok {
+				return failure("invalid_wait_timeout"), nil
+			}
+			return j.submit(ctx, l, lookupArgs{RequestID: args["request_id"].(string), Code: code, ExecutionContext: args["execution_context"].(string), WaitTimeoutMS: int(wait)})
+		}
+	case "execute_query":
+		if strings.TrimSpace(args["query"].(string)) == "" {
+			return failure("invalid_params"), nil
+		}
+		if args["params"] == nil {
+			args["params"] = object{}
+		}
+	case "get_screenshot":
+		if args["form_name"] != nil && args["link"] != nil || args["page_name"] != nil && args["form_name"] == nil && args["link"] == nil || args["target"] != nil && (args["form_name"] != nil || args["link"] != nil || args["page_name"] != nil) {
+			return failure("invalid_params: incompatible screenshot selectors"), nil
+		}
+	case "set_approval_mode":
+		if args["mode"] == "session_allow" {
+			return failure("Для разрешения на весь сеанс выберите режим в форме обработки 1С."), nil
+		}
+	}
+	duration := 180 * time.Second
+
+	ctx, cancel := context.WithTimeout(ctx, duration)
+	defer cancel()
+	epoch, reason := l.permission(d.Name, args)
+	if reason != "" {
+		return failure(reason), nil
+	}
+	return l.send(ctx, &job{epoch: epoch, id: uuid.NewString(), tool: d.Name, args: args, done: make(chan object, 1)})
+}
+
+func textPart(v any) (*mcp.TextContent, error) {
+	b, err := json.Marshal(v)
+	return &mcp.TextContent{Text: string(b)}, err
+}
+
+func asMCP(name string, out object) (*mcp.CallToolResult, error) {
+	if name == "get_screenshot" && out["success"] == true {
+		encoded, _ := out["image_base64"].(string)
+		if encoded != "" {
+			img, err := base64.StdEncoding.DecodeString(encoded)
+			if err != nil {
+				return nil, errors.New("invalid screenshot data from 1C")
+			}
+			mime, _ := out["mime_type"].(string)
+			if mime == "" {
+				mime = "image/png"
+			}
+			parts := []mcp.Content{&mcp.ImageContent{MIMEType: mime, Data: img}}
+			picture := object{"type": "image", "data": encoded, "mimeType": mime, "annotations": nil, "_meta": nil}
+			blocks := []object{picture}
+			add := func(v any) {
+				t, _ := textPart(v)
+				parts = append(parts, t)
+				blocks = append(blocks, object{"type": "text", "text": t.Text, "annotations": nil, "_meta": nil})
+			}
+			if v := out["window_rect"]; v != nil {
+				add(v)
+				if v := out["grid_coords"]; v != nil {
+					add(v)
+				}
+				if out["overlays"] != nil {
+					layers := object{}
+					for _, k := range []string{"overlays", "capture_complete", "overlay_failures", "foreground_window"} {
+						if v := out[k]; v != nil {
+							layers[k] = v
+						}
+					}
+					add(layers)
+				}
+			}
+			if base, ok := out["base"]; ok {
+				add(object{"base": base})
+			}
+			var result any = picture
+			if len(blocks) > 1 {
+				result = blocks
+			}
+			return &mcp.CallToolResult{Content: parts, StructuredContent: object{"result": result}}, nil
+		}
+	}
+	t, err := textPart(out)
+	return &mcp.CallToolResult{Content: []mcp.Content{t}, StructuredContent: object{"result": out}}, err
+}
+
+func toolServer(l *lane, j *journal, index map[string]*definition) *mcp.Server {
+	server := mcp.NewServer(&mcp.Implementation{Name: "toolkit-proxy", Version: "0.2.0"}, nil)
+	server.AddReceivingMiddleware(func(next mcp.MethodHandler) mcp.MethodHandler {
+		return func(ctx context.Context, method string, req mcp.Request) (mcp.Result, error) {
+			result, err := next(ctx, method, req)
+			if method != "tools/list" || err != nil {
+				return result, err
+			}
+			l.mutex.Lock()
+			defer l.mutex.Unlock()
+			if l.host == nil && !l.hostReleased {
+				return result, nil
+			}
+			list := *result.(*mcp.ListToolsResult)
+			list.Tools = []*mcp.Tool{}
+			if l.host != nil {
+				for _, tool := range result.(*mcp.ListToolsResult).Tools {
+					if l.host.tools[tool.Name] {
+						entry := *tool
+						if schema := index[tool.Name].hostInput; schema != nil {
+							entry.InputSchema = schema
+						}
+						list.Tools = append(list.Tools, &entry)
+					}
+				}
+			}
+			return &list, nil
+		}
+	})
+	for _, d := range index {
+		server.AddTool(&mcp.Tool{Name: d.Name, Description: d.Description, InputSchema: d.InputSchema, OutputSchema: d.OutputSchema}, func(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+			var args object
+			if len(req.Params.Arguments) > 0 {
+				dec := json.NewDecoder(bytes.NewReader(req.Params.Arguments))
+				dec.UseNumber()
+				if err := dec.Decode(&args); err != nil {
+					return nil, err
+				}
+			}
+			out, err := d.execute(ctx, l, j, args)
+			if err != nil {
+				return nil, err
+			}
+			return asMCP(d.Name, out)
+		})
+	}
+	return server
+}

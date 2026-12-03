@@ -1,0 +1,220 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"maps"
+	"math"
+	"net/http"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/google/uuid"
+)
+
+type hostOwner struct {
+	identity          [5]string
+	tools             map[string]bool
+	lease, generation string
+}
+
+var hostTools = map[string]bool{"execute_query": true, "get_metadata": true, "get_event_log": true, "get_object_by_link": true, "get_link_of_object": true, "find_references_to_object": true, "get_access_rights": true, "get_bsl_syntax_help": true, "execute_code": true}
+
+func (l *lane) legacy() bool {
+	l.mutex.Lock()
+	defer l.mutex.Unlock()
+	if l.host != nil {
+		if time.Since(l.lastSeen) < time.Minute || l.active != nil {
+			return false
+		}
+		l.host = nil
+		l.epoch++
+	}
+	l.hostReleased = false
+	l.lastSeen = time.Now()
+	l.available.Store(true)
+	return true
+}
+
+func (l *lane) register(id [5]string, caps map[string]bool) (object, bool) {
+	l.mutex.Lock()
+	defer l.mutex.Unlock()
+	same := l.host != nil && l.host.identity == id
+	if same && !maps.Equal(l.host.tools, caps) {
+		return nil, false
+	}
+	if !same {
+		if !l.lastSeen.IsZero() && (time.Since(l.lastSeen) < time.Minute || l.active != nil) {
+			return nil, false
+		}
+		l.epoch++
+		l.host = &hostOwner{id, caps, strings.ReplaceAll(uuid.NewString(), "-", ""), strings.ToUpper(strings.ReplaceAll(uuid.NewString(), "-", ""))}
+	}
+	l.hostReleased = false
+	l.lastSeen = time.Now()
+	l.available.Store(true)
+	return object{"version": 1, "finalization_owner": "proxy", "lease": l.host.lease, "generation": l.host.generation, "anonymization": false, "format": "json"}, true
+}
+func (l *lane) bound(lease string) bool {
+	l.mutex.Lock()
+	defer l.mutex.Unlock()
+	if l.host == nil {
+		return lease == ""
+	}
+	if lease != l.host.lease {
+		return false
+	}
+	l.lastSeen = time.Now()
+	return true
+}
+func (l *lane) permission(tool string, args object) (uint64, string) {
+	l.mutex.Lock()
+	defer l.mutex.Unlock()
+	if l.hostReleased {
+		return l.epoch, "consumer_changed"
+	}
+	if l.host != nil {
+		if tool == "execute_code" && args["execution_context"] == "client" {
+			return l.epoch, "client_context_unavailable"
+		}
+		if !l.host.tools[tool] {
+			return l.epoch, "tool_unavailable"
+		}
+	}
+	return l.epoch, ""
+}
+func (l *lane) release(lease string) bool {
+	l.mutex.Lock()
+	defer l.mutex.Unlock()
+	if l.host == nil || l.host.lease != lease {
+		return false
+	}
+	if j := l.active; j != nil {
+		if j.journal != nil {
+			j.journal.abandon(j.id, "consumer_changed")
+		}
+		j.done <- failure("consumer_changed")
+		l.removeLocked(j)
+	}
+	l.host = nil
+	l.hostReleased = true
+	l.epoch++
+	l.lastSeen = time.Time{}
+	l.available.Store(false)
+	return true
+}
+
+func commandStates(l *lane, r *http.Request) (object, error) {
+	items := []object{}
+	if val := r.URL.Query().Get("ids"); val != "" {
+		ids := strings.Split(val, ",")
+		if len(ids) > 16 {
+			return nil, errors.New("at most 16 command IDs are allowed")
+		}
+		for _, id := range ids {
+			if len(id) == 0 || len(id) > 36 {
+				return nil, errors.New("invalid command ID")
+			}
+			ms := l.remaining(id)
+			items = append(items, object{"id": id, "active": ms > 0, "remaining_ms": ms})
+		}
+	}
+	return object{"version": 1, "items": items}, nil
+}
+
+func mountHost(mux *http.ServeMux, laneFor func(*http.Request) *lane, fileNames map[string]bool) {
+	mux.HandleFunc("POST /1c/host/register", func(w http.ResponseWriter, r *http.Request) {
+		l := laneFor(r)
+		if fileNames[l.name] {
+			writeJSON(w, 409, failure("file channel"))
+			return
+		}
+		var b struct {
+			Version                             int
+			FinalizationOwner                   string `json:"finalization_owner"`
+			Base, Registration, Instance, Epoch string
+			User                                *string
+			Tools                               []string
+			AnonConfirm                         bool `json:"anon_confirm"`
+		}
+		dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<10))
+		if dec.Decode(&b) != nil || dec.Decode(new(any)) != io.EOF || b.Version != 1 || b.FinalizationOwner != "proxy" || b.User == nil || b.Tools == nil || b.AnonConfirm {
+			writeJSON(w, 400, failure("invalid host registration"))
+			return
+		}
+		id := [5]string{b.Base, b.Registration, *b.User, b.Instance, b.Epoch}
+		for i, v := range id {
+			if len([]rune(v)) > 512 || i != 2 && v == "" {
+				writeJSON(w, 400, failure("invalid host identity"))
+				return
+			}
+		}
+		caps := map[string]bool{}
+		for _, name := range b.Tools {
+			if !hostTools[name] {
+				writeJSON(w, 400, failure("invalid host capability"))
+				return
+			}
+			caps[name] = true
+		}
+		body, ok := l.register(id, caps)
+		if !ok {
+			writeJSON(w, 409, failure("channel busy"))
+			return
+		}
+		writeJSON(w, 200, body)
+	})
+	mux.HandleFunc("/1c/host/{action}", func(w http.ResponseWriter, r *http.Request) {
+		l := laneFor(r)
+		lease := r.Header.Get("X-MCP-Host-Lease")
+		if lease == "" || !l.bound(lease) {
+			writeJSON(w, 409, failure("server host registration required"))
+			return
+		}
+		switch r.Method + " " + r.PathValue("action") {
+		case "GET poll":
+			timeout := 1.0
+			var err error
+			if t := r.URL.Query().Get("timeout"); t != "" {
+				timeout, err = strconv.ParseFloat(t, 64)
+			}
+			if err != nil || math.IsNaN(timeout) || timeout < 0 || timeout > 5 {
+				writeJSON(w, 400, failure("invalid timeout"))
+				return
+			}
+			ctx, done := context.WithTimeout(r.Context(), time.Duration(timeout*float64(time.Second)))
+			defer done()
+			body, ok := l.poll(ctx, lease)
+			if !l.bound(lease) {
+				writeJSON(w, 409, failure("owner changed"))
+				return
+			}
+			if !ok {
+				w.WriteHeader(204)
+				return
+			}
+			body["remaining_ms"] = l.remaining(body["id"].(string))
+			body["version"] = 1
+			body["lease"] = lease
+			writeJSON(w, 200, body)
+		case "GET status":
+			body, err := commandStates(l, r)
+			if err != nil {
+				writeJSON(w, 400, failure(err.Error()))
+				return
+			}
+			writeJSON(w, 200, body)
+		case "POST release":
+			if !l.release(lease) {
+				writeJSON(w, 409, failure("owner changed"))
+				return
+			}
+			writeJSON(w, 200, object{"version": 1, "released": true})
+		default:
+			w.WriteHeader(405)
+		}
+	})
+}

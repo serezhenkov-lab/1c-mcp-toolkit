@@ -1,0 +1,306 @@
+package main
+
+import (
+	"context"
+	"crypto/sha256"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"github.com/google/uuid"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+	"unicode/utf8"
+
+	_ "modernc.org/sqlite"
+)
+
+type journal struct {
+	db   *sql.DB
+	lock *os.File
+}
+
+func openJournal(path string) (*journal, error) {
+	if filepath.Base(path) != "operations.sqlite3" {
+		return nil, errors.New("expected copy of operations.sqlite3")
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+		return nil, err
+	}
+	l, err := lockDir(filepath.Dir(path))
+	if err != nil {
+		return nil, err
+	}
+	db, err := sql.Open("sqlite", path)
+	if err != nil {
+		l.Close()
+		return nil, err
+	}
+	db.SetMaxOpenConns(1)
+	j := &journal{db, l}
+	_, err = db.Exec(`PRAGMA synchronous=FULL; PRAGMA journal_mode=DELETE; PRAGMA max_page_count=32768;
+    CREATE TABLE IF NOT EXISTS operations (
+    id TEXT PRIMARY KEY, channel TEXT NOT NULL, request_key TEXT NOT NULL, fingerprint TEXT NOT NULL,
+    tool TEXT NOT NULL, state TEXT NOT NULL, created REAL NOT NULL, updated REAL NOT NULL, expires REAL,
+    result TEXT, result_bytes INTEGER NOT NULL DEFAULT 0,error_code TEXT,UNIQUE(channel,request_key));`)
+	if err == nil {
+		for _, col := range []struct{ name, sqlType string }{{"event_seq", "INTEGER NOT NULL DEFAULT 0"}, {"context", "TEXT"}, {"progress", "TEXT"}, {"progress_bytes", "INTEGER NOT NULL DEFAULT 0"}} {
+			var count int
+			err = db.QueryRow("SELECT count(*) FROM pragma_table_info('operations') WHERE name=?", col.name).Scan(&count)
+			if err != nil {
+				break
+			}
+			if count == 0 {
+				_, err = db.Exec("ALTER TABLE operations ADD COLUMN " + col.name + " " + col.sqlType)
+				if err != nil {
+					break
+				}
+			}
+		}
+	}
+	if err == nil {
+		_, err = db.Exec("UPDATE operations SET state='unknown',error_code='executor_restarted',updated=unixepoch('subsec') WHERE state IN ('queued','running','awaiting_approval')")
+	}
+	if err != nil {
+		j.close()
+		return nil, err
+	}
+	return j, nil
+}
+func (j *journal) close() { j.db.Close(); j.lock.Close() }
+
+func (j *journal) snapshot(channel, id string) (object, error) {
+	_, err := j.db.Exec("UPDATE operations SET state='result_expired',error_code='result_expired',result=NULL,result_bytes=0,progress=NULL,progress_bytes=0 WHERE channel=? AND id=? AND expires<=unixepoch('subsec') AND state IN ('succeeded','failed','rejected')", channel, id)
+	if err != nil {
+		return nil, err
+	}
+	var key, state string
+	var created, updated float64
+	var expires sql.NullFloat64
+	var errmsg, result, progress, storedContext sql.NullString
+	var seq int
+	err = j.db.QueryRow("SELECT request_key,state,created,updated,expires,error_code,result,progress,event_seq,context FROM operations WHERE channel=? AND id=?", channel, id).Scan(&key, &state, &created, &updated, &expires, &errmsg, &result, &progress, &seq, &storedContext)
+	if errors.Is(err, sql.ErrNoRows) {
+		return object{"success": false, "error": "operation_not_found"}, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	out := object{"success": true, "operation_id": id, "request_id": key, "status": state, "created_at": created, "updated_at": updated, "error": nil, "result": nil, "progress": nil, "result_expires_at": nil, "result_ttl_seconds": 86400}
+	if expires.Valid {
+		out["result_expires_at"] = expires.Float64
+	}
+	if errmsg.Valid {
+		out["error"] = errmsg.String
+	}
+	if result.Valid {
+		var data object
+		dec := json.NewDecoder(strings.NewReader(result.String))
+		dec.UseNumber()
+		if err := dec.Decode(&data); err != nil {
+			return nil, err
+		}
+		out["result"] = data
+	}
+	if progress.Valid {
+		var p object
+		if err = json.Unmarshal([]byte(progress.String), &p); err != nil || p == nil {
+			return nil, errors.New("invalid stored progress")
+		}
+		p["scope"] = "intermediate_snapshot"
+		p["operation_id"] = id
+		p["sequence"] = seq
+		out["progress"] = p
+	}
+	var config object
+	if storedContext.Valid {
+		if err := json.Unmarshal([]byte(storedContext.String), &config); err != nil {
+			return nil, err
+		}
+	}
+	currentDiagnostics(out, config)
+	return out, nil
+}
+
+// Python json.dumps(ensure_ascii=False) uses short escapes and leaves HTML,
+// non-ASCII and U+2028/2029 literal. Only the legacy string fields are hashed.
+func pyString(s string) string {
+	var b strings.Builder
+	b.WriteByte('"')
+	for _, r := range s {
+		switch r {
+		case '\\', '"':
+			b.WriteByte('\\')
+			b.WriteRune(r)
+		case '\b':
+			b.WriteString("\\b")
+		case '\f':
+			b.WriteString("\\f")
+		case '\n':
+			b.WriteString("\\n")
+		case '\r':
+			b.WriteString("\\r")
+		case '\t':
+			b.WriteString("\\t")
+		default:
+			if r < 32 {
+				fmt.Fprintf(&b, "\\u%04x", r)
+			} else {
+				b.WriteRune(r)
+			}
+		}
+	}
+	b.WriteByte('"')
+	return b.String()
+}
+
+type lookupArgs struct {
+	RequestID        string `json:"request_id"`
+	Code             string `json:"code"`
+	ExecutionContext string `json:"execution_context,omitempty"`
+	WaitTimeoutMS    int    `json:"wait_timeout_ms,omitempty"`
+}
+
+func (j *journal) reserve(l *lane, a lookupArgs, denial string, opContext object) (id string, created bool, err error) {
+	tx, err := j.db.Begin()
+	if err != nil {
+		return "", false, err
+	}
+	defer tx.Rollback()
+	canonical := "{\"params\":{\"code\":" + pyString(a.Code) + ",\"execution_context\":" + pyString(a.ExecutionContext) + "},\"tool\":\"execute_code\"}"
+	digest := fmt.Sprintf("%x", sha256.Sum256([]byte(canonical)))
+	var previous string
+	err = tx.QueryRow("SELECT id,fingerprint FROM operations WHERE channel=? AND request_key=?", l.name, a.RequestID).Scan(&id, &previous)
+	if err == nil {
+		if previous != digest {
+			return "", false, errors.New("request_conflict")
+		}
+		return id, false, nil
+	}
+	if !errors.Is(err, sql.ErrNoRows) {
+		return "", false, err
+	}
+	// The lane state is checked outside the SQL transaction by the caller.
+	if denial != "" {
+		return "", false, errors.New(denial)
+	}
+	if !l.available.Load() {
+		return "", false, errors.New("consumer_unavailable")
+	}
+	_, err = tx.Exec("UPDATE operations SET state='result_expired',error_code='result_expired',result=NULL,result_bytes=0,progress=NULL,progress_bytes=0 WHERE expires<=unixepoch('subsec') AND state IN ('succeeded','failed','rejected')")
+	if err != nil {
+		return "", false, err
+	}
+	var count, size int
+	if err = tx.QueryRow("SELECT COUNT(*),COALESCE(SUM(result_bytes+progress_bytes),0) FROM operations").Scan(&count, &size); err != nil {
+		return "", false, err
+	}
+	if count >= 10000 || size >= 64<<20 {
+		return "", false, errors.New("operation_quota_exceeded")
+	}
+	id = uuid.NewString()
+	info, _ := json.Marshal(opContext)
+	_, err = tx.Exec("INSERT INTO operations(id,channel,request_key,fingerprint,tool,state,created,updated,context) VALUES (?,?,?,?,'execute_code','queued',unixepoch('subsec'),unixepoch('subsec'),?)", id, l.name, a.RequestID, digest, string(info))
+	if err != nil {
+		return "", false, err
+	}
+	return id, true, tx.Commit()
+}
+
+func (j *journal) submit(ctx context.Context, l *lane, a lookupArgs) (object, error) {
+	if n := utf8.RuneCountInString(a.RequestID); n < 1 || n > 128 {
+		return failure("invalid_request_id"), nil
+	}
+	epoch, denial := l.permission("execute_code", object{"execution_context": a.ExecutionContext})
+	id, created, err := j.reserve(l, a, denial, l.operationContext(a.ExecutionContext))
+	if err != nil {
+		switch err.Error() {
+		case "request_conflict", "consumer_unavailable", "operation_quota_exceeded", "tool_unavailable", "client_context_unavailable":
+			return failure(err.Error()), nil
+		}
+		return nil, err
+	}
+	if created {
+		done := make(chan struct{})
+		cmd := &job{epoch: epoch, id: id, tool: "execute_code", args: object{"code": a.Code, "execution_context": a.ExecutionContext}, journal: j, done: make(chan object, 1)}
+		go func() {
+			defer close(done)
+			// Client cancellation only ends the status wait. The accepted command is owned by the proxy.
+			reply, sendErr := l.send(l.ctx, cmd)
+			if sendErr != nil || reply["error"] == "consumer_changed" || reply["error"] == "file_channel_blocked" || reply["error"] == "operation_store_unavailable" {
+				j.abandon(id, "delivery_unknown")
+			}
+		}()
+		if a.WaitTimeoutMS > 0 {
+			timer := time.NewTimer(time.Duration(a.WaitTimeoutMS) * time.Millisecond)
+			defer timer.Stop()
+			select {
+			case <-done:
+			case <-ctx.Done():
+			case <-timer.C:
+			}
+		}
+	}
+	return j.snapshot(l.name, id)
+}
+
+func (j *journal) abandon(id, reason string) error {
+	_, err := j.db.Exec("UPDATE operations SET state='unknown',error_code=?,updated=unixepoch('subsec') WHERE id=? AND state IN ('queued','running','awaiting_approval')", reason, id)
+	return err
+}
+func requireTransition(result sql.Result, err error) error {
+	if err != nil {
+		return err
+	}
+	rows, err := result.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if rows != 1 {
+		return errors.New("operation transition rejected")
+	}
+	return nil
+}
+func (j *journal) running(id string) error {
+	return requireTransition(j.db.Exec("UPDATE operations SET state='running',updated=unixepoch('subsec') WHERE id=? AND state='queued'", id))
+}
+func (j *journal) finish(id string, out object) error {
+	state := "failed"
+	if out["success"] == true {
+		state = "succeeded"
+	}
+	if out["lifecycle_outcome"] == "unknown" {
+		state = "unknown"
+	}
+	if out["success"] == false && out["lifecycle_outcome"] == "rejected" {
+		switch out["rejection_reason"] {
+		case "mode_deny", "user_declined", "approval_stale":
+			state = "rejected"
+		}
+	}
+	raw, err := json.Marshal(out)
+	if err != nil {
+		return err
+	}
+	tx, err := j.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	var size int
+	if err = tx.QueryRow("SELECT COALESCE(SUM(result_bytes+progress_bytes),0) FROM operations WHERE id<>?", id).Scan(&size); err != nil {
+		return err
+	}
+	var result sql.Result
+	if len(raw) > 4<<20 || size+len(raw) > 64<<20 {
+		result, err = tx.Exec("UPDATE operations SET state='unknown',error_code='result_storage_quota',updated=unixepoch('subsec') WHERE id=? AND state IN ('running','awaiting_approval')", id)
+	} else {
+		result, err = tx.Exec("UPDATE operations SET state=?,result=?,result_bytes=?,updated=unixepoch('subsec'),expires=unixepoch('subsec')+86400,error_code=NULL,progress=NULL,progress_bytes=0 WHERE id=? AND state IN ('running','awaiting_approval')", state, string(raw), len(raw), id)
+	}
+	if err = requireTransition(result, err); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
