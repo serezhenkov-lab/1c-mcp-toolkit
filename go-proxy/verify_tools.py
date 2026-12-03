@@ -70,6 +70,7 @@ async def verify(url, report, phase):
             marker = uuid.uuid4().hex
             value = await call("query","execute_query",{"query":"ВЫБРАТЬ &Метка КАК Ответ","params":{"Метка":marker},"include_schema":True})
             assert value["data"] == [{"Ответ": marker}] and value["schema"]["columns"]
+            assert value["truncated"] is False
             await call("metadata","get_metadata",{"filter":"Справочник.Номенклатура","limit":2})
             await call("rights","get_access_rights",{"metadata_object":"Справочник.Номенклатура","user_name":"MVPTester"})
             await call("event_log","get_event_log",{"limit":2})

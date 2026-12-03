@@ -269,7 +269,9 @@ async def execute_query(
     params: Optional[Dict[str, Any]] = None,
     limit: Optional[int] = None,
     include_schema: Optional[bool] = None
-) -> Dict[str, Any]:
+) -> Annotated[Dict[str, Any], Field(json_schema_extra={
+    "properties": {"truncated": {"type": "boolean"}}
+})]:
     """
     Execute a query in 1C query language and return the results.
     
@@ -291,6 +293,7 @@ async def execute_query(
         Dictionary with:
         - success: Boolean indicating if the query executed successfully
         - data: Array of result objects in JSON or TOON format (if successful)
+        - truncated: True if Toolkit omitted at least one row due to its limit. Absent with older executors.
         - schema: Column type information (if include_schema=True and successful)
         - error: Error message (if failed)
         

@@ -9,6 +9,29 @@ from mcp import ClientSession
 from mcp.client.streamable_http import streamablehttp_client
 
 
+async def check_query_limits(call):
+    # Синтетическая выборка 0..1099 доступна даже в пустой информационной базе.
+    def numbers(count):
+        return " ОБЪЕДИНИТЬ ВСЕ ".join(f"ВЫБРАТЬ {n} КАК Цифра" for n in range(count))
+
+    value = "Сотни.Цифра * 100 + Десятки.Цифра * 10 + Единицы.Цифра"
+    query = (f"ВЫБРАТЬ {value} КАК Номер ИЗ ({numbers(11)}) КАК Сотни, "
+             f"({numbers(10)}) КАК Десятки, ({numbers(10)}) КАК Единицы "
+             f"ГДЕ {value} < &Количество УПОРЯДОЧИТЬ ПО Номер")
+    for limit in (2, 1000):
+        for count in (0, limit, limit + 1):
+            for include_schema in (False, True):
+                reply = await call("execute_query", query=query, params={"Количество": count},
+                                   limit=limit, include_schema=include_schema)
+                case = (limit, count, include_schema)
+                assert reply["success"], (case, reply.get("error"))
+                assert reply.get("truncated") is (count > limit), case
+                assert reply["data"] == [{"Номер": n} for n in range(min(count, limit))], case
+                assert ("schema" in reply) is include_schema, case
+                if include_schema:
+                    assert reply["schema"]["columns"][0]["name"] == "Номер", case
+
+
 async def check(url, check_diagnostics):
     async with streamablehttp_client(url) as (reader, writer, _):
         async with ClientSession(reader, writer, read_timeout_seconds=timedelta(seconds=45)) as client:
@@ -47,6 +70,7 @@ async def check(url, check_diagnostics):
             failure = await call("execute_query", query="ВЫБРАТЬ (")
             assert not failure["success"] and failure["error"], failure
             await query()
+            await check_query_limits(call)
 
             if check_diagnostics:
                 # Меняем только реквизит открытой формы. Настройки пользователя не записываем.
