@@ -1,601 +1,742 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <Form xmlns="http://v8.1c.ru/8.3/xcf/logform" xmlns:app="http://v8.1c.ru/8.2/managed-application/core" xmlns:cfg="http://v8.1c.ru/8.1/data/enterprise/current-config" xmlns:dcscor="http://v8.1c.ru/8.1/data-composition-system/core" xmlns:dcsset="http://v8.1c.ru/8.1/data-composition-system/settings" xmlns:ent="http://v8.1c.ru/8.1/data/enterprise" xmlns:lf="http://v8.1c.ru/8.2/managed-application/logform" xmlns:style="http://v8.1c.ru/8.1/data/ui/style" xmlns:sys="http://v8.1c.ru/8.1/data/ui/fonts/system" xmlns:v8="http://v8.1c.ru/8.1/data/core" xmlns:v8ui="http://v8.1c.ru/8.1/data/ui" xmlns:web="http://v8.1c.ru/8.1/data/ui/colors/web" xmlns:win="http://v8.1c.ru/8.1/data/ui/colors/windows" xmlns:xr="http://v8.1c.ru/8.3/xcf/readable" xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" version="2.20">
+	<Title>
+		<v8:item>
+			<v8:lang>ru</v8:lang>
+			<v8:content>MCP ToolKit (отключено)</v8:content>
+		</v8:item>
+	</Title>
+	<AutoTitle>false</AutoTitle>
+	<CommandBarLocation>None</CommandBarLocation>
 	<AutoCommandBar name="ФормаКоманднаяПанель" id="-1"/>
 	<ChildItems>
-		<Pages name="СтраницыФормы" id="55">
-			<PagesRepresentation>TabsOnTop</PagesRepresentation>
-			<ExtendedTooltip name="СтраницыФормыРасширеннаяПодсказка" id="56"/>
+		<UsualGroup name="ГруппаПодключениеИЛог" id="224">
+			<Group>AlwaysHorizontal</Group>
+			<Representation>None</Representation>
+			<ShowTitle>false</ShowTitle>
+			<ExtendedTooltip name="ГруппаПодключениеИЛогРасширеннаяПодсказка" id="225"/>
 			<ChildItems>
-				<Page name="СтраницаПодключение" id="57">
-					<Title>
-						<v8:item>
-							<v8:lang>ru</v8:lang>
-							<v8:content>Подключение</v8:content>
-						</v8:item>
-					</Title>
+				<UsualGroup name="ГруппаПодключениеИСтатус" id="226">
 					<Group>Vertical</Group>
-					<ExtendedTooltip name="СтраницаПодключениеРасширеннаяПодсказка" id="58"/>
+					<Representation>None</Representation>
+					<ShowTitle>false</ShowTitle>
+					<ExtendedTooltip name="ГруппаПодключениеИСтатусРасширеннаяПодсказка" id="227"/>
 					<ChildItems>
-						<UsualGroup name="ГруппаПодключениеИЛог" id="224">
-							<Group>AlwaysHorizontal</Group>
-							<Representation>None</Representation>
-							<ShowTitle>false</ShowTitle>
-							<ExtendedTooltip name="ГруппаПодключениеИЛогРасширеннаяПодсказка" id="225"/>
+						<UsualGroup name="ГруппаПодключение" id="1">
+							<Title>
+								<v8:item>
+									<v8:lang>ru</v8:lang>
+									<v8:content>Подключение к серверу</v8:content>
+								</v8:item>
+							</Title>
+							<Group>Vertical</Group>
+							<Representation>NormalSeparation</Representation>
+							<ExtendedTooltip name="ГруппаПодключениеРасширеннаяПодсказка" id="2"/>
 							<ChildItems>
-								<UsualGroup name="ГруппаПодключениеИСтатус" id="226">
+								<LabelDecoration name="ПустаяНадпись" id="21">
+									<Title>
+										<v8:item>
+											<v8:lang>ru</v8:lang>
+											<v8:content> </v8:content>
+										</v8:item>
+									</Title>
+									<ContextMenu name="ПустаяНадписьКонтекстноеМеню" id="22"/>
+									<ExtendedTooltip name="ПустаяНадписьРасширеннаяПодсказка" id="23"/>
+								</LabelDecoration>
+								<UsualGroup name="ГруппаРежимПодключения" id="39">
+									<Title>
+										<v8:item>
+											<v8:lang>ru</v8:lang>
+											<v8:content>Режим подключения</v8:content>
+										</v8:item>
+									</Title>
+									<Group>AlwaysHorizontal</Group>
+									<Representation>None</Representation>
+									<ExtendedTooltip name="ГруппаРежимПодключенияРасширеннаяПодсказка" id="40"/>
+									<ChildItems>
+										<RadioButtonField name="ПолеРежимПодключения" id="41">
+											<DataPath>ВариантПодключения</DataPath>
+											<TitleLocation>None</TitleLocation>
+											<RadioButtonType>RadioButtons</RadioButtonType>
+											<ChoiceList>
+												<xr:Item>
+													<xr:Presentation/>
+													<xr:CheckState>0</xr:CheckState>
+													<xr:Value xsi:type="FormChoiceListDesTimeValue">
+														<Presentation>
+															<v8:item>
+																<v8:lang>ru</v8:lang>
+																<v8:content>Прокси HTTP</v8:content>
+															</v8:item>
+														</Presentation>
+														<Value xsi:type="xs:decimal">0</Value>
+													</xr:Value>
+												</xr:Item>
+												<xr:Item>
+													<xr:Presentation/>
+													<xr:CheckState>0</xr:CheckState>
+													<xr:Value xsi:type="FormChoiceListDesTimeValue">
+														<Presentation>
+															<v8:item>
+																<v8:lang>ru</v8:lang>
+																<v8:content>Файловый прокси</v8:content>
+															</v8:item>
+														</Presentation>
+														<Value xsi:type="xs:decimal">2</Value>
+													</xr:Value>
+												</xr:Item>
+												<xr:Item>
+													<xr:Presentation/>
+													<xr:CheckState>0</xr:CheckState>
+													<xr:Value xsi:type="FormChoiceListDesTimeValue">
+														<Presentation>
+															<v8:item>
+																<v8:lang>ru</v8:lang>
+																<v8:content>Встроенный сервер</v8:content>
+															</v8:item>
+														</Presentation>
+														<Value xsi:type="xs:decimal">1</Value>
+													</xr:Value>
+												</xr:Item>
+											</ChoiceList>
+											<ContextMenu name="ПолеРежимПодключенияКонтекстноеМеню" id="43"/>
+											<ExtendedTooltip name="ПолеРежимПодключенияРасширеннаяПодсказка" id="42"/>
+											<Events>
+												<Event name="ПриИзменении">ПриИзмененииРежимаПодключения</Event>
+											</Events>
+										</RadioButtonField>
+										<LabelDecoration name="ПромежутокУправленияСервером" id="243">
+											<Width>14</Width>
+											<Visible>false</Visible>
+											<ExtendedTooltip name="ПромежутокУправленияСерверомПодсказка" id="244"/>
+										</LabelDecoration>
+										<Button name="КнопкаУправлениеСервером" id="239">
+											<Type>UsualButton</Type>
+											<Visible>false</Visible>
+											<CommandName>Form.Command.УправлениеСервером</CommandName>
+											<ExtendedTooltip name="ПодсказкаУправлениеСервером" id="240"/>
+										</Button>
+									</ChildItems>
+								</UsualGroup>
+								<UsualGroup name="ГруппаПроксиНастройки" id="44">
 									<Group>Vertical</Group>
 									<Representation>None</Representation>
-									<ShowTitle>false</ShowTitle>
-									<ExtendedTooltip name="ГруппаПодключениеИСтатусРасширеннаяПодсказка" id="227"/>
+									<ExtendedTooltip name="ГруппаПроксиНастройкиРасширеннаяПодсказка" id="45"/>
 									<ChildItems>
-										<UsualGroup name="ГруппаПодключение" id="1">
+										<InputField name="АдресСервераПоле" id="3">
+											<DataPath>АдресСервера</DataPath>
 											<Title>
 												<v8:item>
 													<v8:lang>ru</v8:lang>
-													<v8:content>Подключение к серверу</v8:content>
+													<v8:content>Адрес сервера</v8:content>
 												</v8:item>
 											</Title>
-											<Group>Vertical</Group>
-											<Representation>NormalSeparation</Representation>
-											<ExtendedTooltip name="ГруппаПодключениеРасширеннаяПодсказка" id="2"/>
+											<Width>50</Width>
+											<ExtendedTooltip name="АдресСервераПолеРасширеннаяПодсказка" id="4"/>
+										</InputField>
+										<InputField name="ПолеКаталогаОбмена" id="901">
+											<DataPath>КаталогОбменаПрокси</DataPath>
+											<Title>
+												<v8:item>
+													<v8:lang>ru</v8:lang>
+													<v8:content>Каталог обмена</v8:content>
+												</v8:item>
+											</Title>
+											<Width>50</Width>
+											<ChoiceButton>true</ChoiceButton>
+											<ExtendedTooltip name="ПолеКаталогаОбменаРасширеннаяПодсказка" id="902"/>
+											<Events>
+												<Event name="StartChoice">КаталогОбменаНачалоВыбора</Event>
+												<Event name="OnChange">КаталогОбменаПриИзменении</Event>
+											</Events>
+										</InputField>
+										<InputField name="ИдентификаторКаналаПоле" id="34">
+											<DataPath>ИдентификаторКанала</DataPath>
+											<Title>
+												<v8:item>
+													<v8:lang>ru</v8:lang>
+													<v8:content>Channel ID</v8:content>
+												</v8:item>
+											</Title>
+											<Width>40</Width>
+											<ExtendedTooltip name="ИдентификаторКаналаПолеРасширеннаяПодсказка" id="35">
+												<Title>
+													<v8:item>
+														<v8:lang>ru</v8:lang>
+														<v8:content>Идентификатор канала для изоляции команд между разными клиентами</v8:content>
+													</v8:item>
+												</Title>
+											</ExtendedTooltip>
+											<ContextMenu name="ИдентификаторКаналаПолеКонтекстноеМеню" id="36"/>
+											<Events>
+												<Event name="ПриИзменении">ИдентификаторКаналаПриИзменении</Event>
+											</Events>
+										</InputField>
+									</ChildItems>
+								</UsualGroup>
+								<UsualGroup name="ГруппаВстроенныйСервер" id="46">
+									<Title>
+										<v8:item>
+											<v8:lang>ru</v8:lang>
+											<v8:content> </v8:content>
+										</v8:item>
+									</Title>
+									<Group>Vertical</Group>
+									<Representation>None</Representation>
+									<Visible>false</Visible>
+									<ExtendedTooltip name="ГруппаВстроенныйСерверРасширеннаяПодсказка" id="47"/>
+									<ChildItems>
+										<UsualGroup name="ГруппаАдресПорт" id="194">
+											<Title>
+												<v8:item>
+													<v8:lang>ru</v8:lang>
+													<v8:content> </v8:content>
+												</v8:item>
+											</Title>
+											<Group>Horizontal</Group>
+											<Representation>None</Representation>
+											<ShowTitle>false</ShowTitle>
+											<ExtendedTooltip name="ГруппаАдресПортРасширеннаяПодсказка" id="196"/>
 											<ChildItems>
-												<LabelDecoration name="ПустаяНадпись" id="21">
+												<InputField name="ПолеАдресВстроенногоСервера" id="195">
+													<DataPath>АдресВстроенногоСервераОтображение</DataPath>
+													<Title>
+														<v8:item>
+															<v8:lang>ru</v8:lang>
+															<v8:content>Адрес внутреннего сервера</v8:content>
+														</v8:item>
+													</Title>
+													<ListChoiceMode>true</ListChoiceMode>
+													<DropListButton>true</DropListButton>
+													<Width>18</Width>
+													<AutoMaxWidth>false</AutoMaxWidth>
+													<MaxWidth>18</MaxWidth>
+													<ExtendedTooltip name="ПолеАдресВстроенногоСервераРасширеннаяПодсказка" id="198"/>
+													<Events>
+														<Event name="ПриИзменении">АдресВстроенногоСервераПриИзменении</Event>
+													</Events>
+												</InputField>
+												<InputField name="ПортВстроенногоСервераПоле" id="48">
+													<DataPath>ПортВстроенногоСервера</DataPath>
 													<Title>
 														<v8:item>
 															<v8:lang>ru</v8:lang>
 															<v8:content> </v8:content>
 														</v8:item>
 													</Title>
-													<ContextMenu name="ПустаяНадписьКонтекстноеМеню" id="22"/>
-													<ExtendedTooltip name="ПустаяНадписьРасширеннаяПодсказка" id="23"/>
-												</LabelDecoration>
-												<UsualGroup name="ГруппаРежимПодключения" id="39">
+													<EditFormat>
+														<v8:item>
+															<v8:lang>ru</v8:lang>
+															<v8:content>ЧГ=</v8:content>
+														</v8:item>
+													</EditFormat>
+													<Width>5</Width>
+													<ExtendedTooltip name="ПортВстроенногоСервераПолеРасширеннаяПодсказка" id="49"/>
+												</InputField>
+												<Button name="КнопкаОбновитьАдреса" id="197">
+													<Type>UsualButton</Type>
 													<Title>
 														<v8:item>
 															<v8:lang>ru</v8:lang>
-															<v8:content>Режим подключения</v8:content>
+															<v8:content>Обновить</v8:content>
 														</v8:item>
 													</Title>
-													<Group>AlwaysHorizontal</Group>
-													<Representation>None</Representation>
-													<ExtendedTooltip name="ГруппаРежимПодключенияРасширеннаяПодсказка" id="40"/>
-													<ChildItems>
-														<RadioButtonField name="ПолеРежимПодключения" id="41">
-															<DataPath>РежимПодключения</DataPath>
-															<TitleLocation>None</TitleLocation>
-															<RadioButtonType>RadioButtons</RadioButtonType>
-															<ChoiceList>
-																<xr:Item>
-																	<xr:Presentation/>
-																	<xr:CheckState>0</xr:CheckState>
-																	<xr:Value xsi:type="FormChoiceListDesTimeValue">
-																		<Presentation>
-																			<v8:item>
-																				<v8:lang>ru</v8:lang>
-																				<v8:content>Прокси</v8:content>
-																			</v8:item>
-																		</Presentation>
-																		<Value xsi:type="xs:decimal">0</Value>
-																	</xr:Value>
-																</xr:Item>
-																<xr:Item>
-																	<xr:Presentation/>
-																	<xr:CheckState>0</xr:CheckState>
-																	<xr:Value xsi:type="FormChoiceListDesTimeValue">
-																		<Presentation>
-																			<v8:item>
-																				<v8:lang>ru</v8:lang>
-																				<v8:content>Встроенный сервер</v8:content>
-																			</v8:item>
-																		</Presentation>
-																		<Value xsi:type="xs:decimal">1</Value>
-																	</xr:Value>
-																</xr:Item>
-															</ChoiceList>
-															<ContextMenu name="ПолеРежимПодключенияКонтекстноеМеню" id="43"/>
-															<ExtendedTooltip name="ПолеРежимПодключенияРасширеннаяПодсказка" id="42"/>
-															<Events>
-																<Event name="ПриИзменении">ПриИзмененииРежимаПодключения</Event>
-															</Events>
-														</RadioButtonField>
-														<LabelDecoration name="ПромежутокУправленияСервером" id="243">
-															<Width>14</Width>
-															<Visible>false</Visible>
-															<ExtendedTooltip name="ПромежутокУправленияСерверомПодсказка" id="244"/>
-														</LabelDecoration>
-														<Button name="КнопкаУправлениеСервером" id="239">
-															<Type>UsualButton</Type>
-															<Visible>false</Visible>
-															<CommandName>Form.Command.УправлениеСервером</CommandName>
-															<ExtendedTooltip name="ПодсказкаУправлениеСервером" id="240"/>
-														</Button>
-													</ChildItems>
-												</UsualGroup>
-												<UsualGroup name="ГруппаПроксиНастройки" id="44">
-													<Group>Vertical</Group>
-													<Representation>None</Representation>
-													<ExtendedTooltip name="ГруппаПроксиНастройкиРасширеннаяПодсказка" id="45"/>
-													<ChildItems>
-														<InputField name="АдресСервераПоле" id="3">
-															<DataPath>АдресСервера</DataPath>
-															<Title>
-																<v8:item>
-																	<v8:lang>ru</v8:lang>
-																	<v8:content>Адрес сервера</v8:content>
-																</v8:item>
-															</Title>
-															<Width>50</Width>
-															<ExtendedTooltip name="АдресСервераПолеРасширеннаяПодсказка" id="4"/>
-														</InputField>
-														<UsualGroup name="ГруппаКанал" id="32">
-															<Title>
-																<v8:item>
-																	<v8:lang>ru</v8:lang>
-																	<v8:content>Идентификатор канала</v8:content>
-																</v8:item>
-															</Title>
-															<Group>AlwaysHorizontal</Group>
-															<Representation>None</Representation>
-															<ExtendedTooltip name="ГруппаКаналРасширеннаяПодсказка" id="33"/>
-															<ChildItems>
-																<InputField name="ИдентификаторКаналаПоле" id="34">
-																	<DataPath>ИдентификаторКанала</DataPath>
-																	<Title>
-																		<v8:item>
-																			<v8:lang>ru</v8:lang>
-																			<v8:content>Channel ID</v8:content>
-																		</v8:item>
-																	</Title>
-																	<Width>40</Width>
-																	<ExtendedTooltip name="ИдентификаторКаналаПолеРасширеннаяПодсказка" id="35">
-																		<Title>
-																			<v8:item>
-																				<v8:lang>ru</v8:lang>
-																				<v8:content>Идентификатор канала для изоляции команд между разными клиентами</v8:content>
-																			</v8:item>
-																		</Title>
-																	</ExtendedTooltip>
-																	<ContextMenu name="ИдентификаторКаналаПолеКонтекстноеМеню" id="36"/>
-																	<Events>
-																		<Event name="ПриИзменении">ИдентификаторКаналаПриИзменении</Event>
-																	</Events>
-																</InputField>
-															</ChildItems>
-														</UsualGroup>
-													</ChildItems>
-												</UsualGroup>
-												<UsualGroup name="ГруппаВстроенныйСервер" id="46">
+													<ToolTip>
+														<v8:item>
+															<v8:lang>ru</v8:lang>
+															<v8:content>Обновить список IP-адресов</v8:content>
+														</v8:item>
+													</ToolTip>
+													<CommandName>Form.Command.КомандаОбновитьАдреса</CommandName>
+													<ExtendedTooltip name="КнопкаОбновитьАдресаРасширеннаяПодсказка" id="201"/>
+												</Button>
+											</ChildItems>
+										</UsualGroup>
+										<UsualGroup name="ГруппаТокен" id="204">
+											<Group>AlwaysHorizontal</Group>
+											<Representation>None</Representation>
+											<ShowTitle>false</ShowTitle>
+											<ExtendedTooltip name="ГруппаТокенРасширеннаяПодсказка" id="208"/>
+											<ChildItems>
+												<InputField name="ПолеТокенВстроенногоСервера" id="205">
+													<DataPath>ТокенВстроенногоСервера</DataPath>
 													<Title>
 														<v8:item>
 															<v8:lang>ru</v8:lang>
-															<v8:content> </v8:content>
+															<v8:content>Токен доступа</v8:content>
 														</v8:item>
 													</Title>
-													<Group>Vertical</Group>
-													<Representation>None</Representation>
-													<Visible>false</Visible>
-													<ExtendedTooltip name="ГруппаВстроенныйСерверРасширеннаяПодсказка" id="47"/>
-													<ChildItems>
-														<UsualGroup name="ГруппаАдресПорт" id="194">
-															<Title>
-																<v8:item>
-																	<v8:lang>ru</v8:lang>
-																	<v8:content> </v8:content>
-																</v8:item>
-															</Title>
-															<Group>Horizontal</Group>
-															<Representation>None</Representation>
-															<ShowTitle>false</ShowTitle>
-															<ExtendedTooltip name="ГруппаАдресПортРасширеннаяПодсказка" id="196"/>
-															<ChildItems>
-																<InputField name="ПолеАдресВстроенногоСервера" id="195">
-																	<DataPath>АдресВстроенногоСервераОтображение</DataPath>
-																	<Title>
-																		<v8:item>
-																			<v8:lang>ru</v8:lang>
-																			<v8:content>Адрес внутреннего сервера</v8:content>
-																		</v8:item>
-																	</Title>
-																	<ListChoiceMode>true</ListChoiceMode>
-																	<DropListButton>true</DropListButton>
-																	<Width>18</Width>
-																	<AutoMaxWidth>false</AutoMaxWidth>
-																	<MaxWidth>18</MaxWidth>
-																	<ExtendedTooltip name="ПолеАдресВстроенногоСервераРасширеннаяПодсказка" id="198"/>
-																	<Events>
-																		<Event name="ПриИзменении">АдресВстроенногоСервераПриИзменении</Event>
-																	</Events>
-																</InputField>
-																<InputField name="ПортВстроенногоСервераПоле" id="48">
-																	<DataPath>ПортВстроенногоСервера</DataPath>
-																	<Title>
-																		<v8:item>
-																			<v8:lang>ru</v8:lang>
-																			<v8:content> </v8:content>
-																		</v8:item>
-																	</Title>
-																	<EditFormat>
-																		<v8:item>
-																			<v8:lang>ru</v8:lang>
-																			<v8:content>ЧГ=</v8:content>
-																		</v8:item>
-																	</EditFormat>
-																	<Width>5</Width>
-																	<ExtendedTooltip name="ПортВстроенногоСервераПолеРасширеннаяПодсказка" id="49"/>
-																</InputField>
-																<Button name="КнопкаОбновитьАдреса" id="197">
-																	<Type>UsualButton</Type>
-																	<Title>
-																		<v8:item>
-																			<v8:lang>ru</v8:lang>
-																			<v8:content>Обновить</v8:content>
-																		</v8:item>
-																	</Title>
-																	<ToolTip>
-																		<v8:item>
-																			<v8:lang>ru</v8:lang>
-																			<v8:content>Обновить список IP-адресов</v8:content>
-																		</v8:item>
-																	</ToolTip>
-																	<CommandName>Form.Command.КомандаОбновитьАдреса</CommandName>
-																	<ExtendedTooltip name="КнопкаОбновитьАдресаРасширеннаяПодсказка" id="201"/>
-																</Button>
-															</ChildItems>
-														</UsualGroup>
-														<UsualGroup name="ГруппаТокен" id="204">
-															<Group>AlwaysHorizontal</Group>
-															<Representation>None</Representation>
-															<ShowTitle>false</ShowTitle>
-															<ExtendedTooltip name="ГруппаТокенРасширеннаяПодсказка" id="208"/>
-															<ChildItems>
-																<InputField name="ПолеТокенВстроенногоСервера" id="205">
-																	<DataPath>ТокенВстроенногоСервера</DataPath>
-																	<Title>
-																		<v8:item>
-																			<v8:lang>ru</v8:lang>
-																			<v8:content>Токен доступа</v8:content>
-																		</v8:item>
-																	</Title>
-																	<Width>29</Width>
-																	<AutoMaxWidth>false</AutoMaxWidth>
-																	<MaxWidth>29</MaxWidth>
-																	<ExtendedTooltip name="ПолеТокенВстроенногоСервераРасширеннаяПодсказка" id="206">
-																		<Title>
-																			<v8:item>
-																				<v8:lang>ru</v8:lang>
-																				<v8:content>Если задан — входящие запросы требуют Authorization: Bearer &lt;token&gt;. Пусто = без аутентификации</v8:content>
-																			</v8:item>
-																		</Title>
-																	</ExtendedTooltip>
-																	<Events>
-																		<Event name="ПриИзменении">ТокенВстроенногоСервераПриИзменении</Event>
-																	</Events>
-																</InputField>
-																<Button name="КнопкаСгенерироватьТокен" id="207">
-																	<Type>UsualButton</Type>
-																	<Title>
-																		<v8:item>
-																			<v8:lang>ru</v8:lang>
-																			<v8:content>Сгенерировать</v8:content>
-																		</v8:item>
-																	</Title>
-																	<CommandName>Form.Command.СгенерироватьТокенВстроенногоСервера</CommandName>
-																	<ExtendedTooltip name="КнопкаСгенерироватьТокенРасширеннаяПодсказка" id="209"/>
-																</Button>
-															</ChildItems>
-														</UsualGroup>
-														<RadioButtonField name="ПолеФорматОтветаВстроенный" id="50">
-															<DataPath>ФорматОтветаВстроенный</DataPath>
-															<Title>
-																<v8:item>
-																	<v8:lang>ru</v8:lang>
-																	<v8:content>Формат ответов</v8:content>
-																</v8:item>
-															</Title>
-															<RadioButtonType>RadioButtons</RadioButtonType>
-															<ChoiceList>
-																<xr:Item>
-																	<xr:Presentation/>
-																	<xr:CheckState>0</xr:CheckState>
-																	<xr:Value xsi:type="FormChoiceListDesTimeValue">
-																		<Presentation>
-																			<v8:item>
-																				<v8:lang>ru</v8:lang>
-																				<v8:content>JSON</v8:content>
-																			</v8:item>
-																		</Presentation>
-																		<Value xsi:type="xs:decimal">0</Value>
-																	</xr:Value>
-																</xr:Item>
-																<xr:Item>
-																	<xr:Presentation/>
-																	<xr:CheckState>0</xr:CheckState>
-																	<xr:Value xsi:type="FormChoiceListDesTimeValue">
-																		<Presentation>
-																			<v8:item>
-																				<v8:lang>ru</v8:lang>
-																				<v8:content>TOON</v8:content>
-																			</v8:item>
-																		</Presentation>
-																		<Value xsi:type="xs:decimal">1</Value>
-																	</xr:Value>
-																</xr:Item>
-															</ChoiceList>
-															<ContextMenu name="ПолеФорматОтветаВстроенныйКонтекстноеМеню" id="51"/>
-															<ExtendedTooltip name="ПолеФорматОтветаВстроенныйРасширеннаяПодсказка" id="52"/>
-															<Events>
-																<Event name="ПриИзменении">ФорматОтветаВстроенныйПриИзменении</Event>
-															</Events>
-														</RadioButtonField>
-														<UsualGroup name="ГруппаМCPИнструменты" id="124">
-															<Title>
-																<v8:item>
-																	<v8:lang>ru</v8:lang>
-																	<v8:content>MCP инструменты</v8:content>
-																</v8:item>
-															</Title>
-															<Group>AlwaysHorizontal</Group>
-															<Representation>None</Representation>
-															<Behavior>Collapsible</Behavior>
-															<Collapsed>true</Collapsed>
-															<ControlRepresentation>Picture</ControlRepresentation>
-															<ExtendedTooltip name="ГруппаМCPИнструментыРасширеннаяПодсказка" id="125"/>
-															<ChildItems>
-																<UsualGroup name="ГруппаИнструменты1" id="126">
-																	<Group>Vertical</Group>
-																	<Representation>None</Representation>
-																	<ShowTitle>false</ShowTitle>
-																	<ExtendedTooltip name="ГруппаИнструменты1РасширеннаяПодсказка" id="127"/>
-																	<ChildItems>
-																		<CheckBoxField name="ПолеИнструментExecuteQuery" id="128">
-																			<DataPath>ИнструментВключен_ExecuteQuery</DataPath>
-																			<Title>
-																				<v8:item>
-																					<v8:lang>ru</v8:lang>
-																					<v8:content>execute_query</v8:content>
-																				</v8:item>
-																			</Title>
-																			<ToolTipRepresentation>Button</ToolTipRepresentation>
-																			<CheckBoxType>Switcher</CheckBoxType>
-																			<ExtendedTooltip name="ПолеИнструментExecuteQueryРасширеннаяПодсказка" id="129"/>
-																			<Events>
-																				<Event name="ПриИзменении">ИнструментПриИзменении</Event>
-																			</Events>
-																		</CheckBoxField>
-																		<CheckBoxField name="ПолеИнструментGetEventLog" id="136">
-																			<DataPath>ИнструментВключен_GetEventLog</DataPath>
-																			<Title>
-																				<v8:item>
-																					<v8:lang>ru</v8:lang>
-																					<v8:content>get_event_log</v8:content>
-																				</v8:item>
-																			</Title>
-																			<ToolTipRepresentation>Button</ToolTipRepresentation>
-																			<CheckBoxType>Switcher</CheckBoxType>
-																			<ExtendedTooltip name="ПолеИнструментGetEventLogРасширеннаяПодсказка" id="137"/>
-																			<Events>
-																				<Event name="ПриИзменении">ИнструментПриИзменении</Event>
-																			</Events>
-																		</CheckBoxField>
-																		<CheckBoxField name="ПолеИнструментFindReferences" id="144">
-																			<DataPath>ИнструментВключен_FindReferences</DataPath>
-																			<Title>
-																				<v8:item>
-																					<v8:lang>ru</v8:lang>
-																					<v8:content>find_references_to_object</v8:content>
-																				</v8:item>
-																			</Title>
-																			<ToolTipRepresentation>Button</ToolTipRepresentation>
-																			<CheckBoxType>Switcher</CheckBoxType>
-																			<ExtendedTooltip name="ПолеИнструментFindReferencesРасширеннаяПодсказка" id="145"/>
-																			<Events>
-																				<Event name="ПриИзменении">ИнструментПриИзменении</Event>
-																			</Events>
-																		</CheckBoxField>
-																		<CheckBoxField name="ПолеИнструментGetScreenshot" id="158">
-																			<DataPath>ИнструментВключен_GetScreenshot</DataPath>
-																			<Title>
-																				<v8:item>
-																					<v8:lang>ru</v8:lang>
-																					<v8:content>get_screenshot</v8:content>
-																				</v8:item>
-																			</Title>
-																			<ToolTipRepresentation>Button</ToolTipRepresentation>
-																			<CheckBoxType>Switcher</CheckBoxType>
-																			<ExtendedTooltip name="ПолеИнструментGetScreenshotРасширеннаяПодсказка" id="159"/>
-																			<Events>
-																				<Event name="ПриИзменении">ИнструментПриИзменении</Event>
-																			</Events>
-																		</CheckBoxField>
-																	</ChildItems>
-																</UsualGroup>
-																<UsualGroup name="ГруппаИнструменты2" id="134">
-																	<Group>Vertical</Group>
-																	<Representation>None</Representation>
-																	<ShowTitle>false</ShowTitle>
-																	<ExtendedTooltip name="ГруппаИнструменты2РасширеннаяПодсказка" id="135"/>
-																	<ChildItems>
-																		<CheckBoxField name="ПолеИнструментExecuteCode" id="130">
-																			<DataPath>ИнструментВключен_ExecuteCode</DataPath>
-																			<Title>
-																				<v8:item>
-																					<v8:lang>ru</v8:lang>
-																					<v8:content>execute_code</v8:content>
-																				</v8:item>
-																			</Title>
-																			<ToolTipRepresentation>Button</ToolTipRepresentation>
-																			<CheckBoxType>Switcher</CheckBoxType>
-																			<ExtendedTooltip name="ПолеИнструментExecuteCodeРасширеннаяПодсказка" id="131"/>
-																			<Events>
-																				<Event name="ПриИзменении">ИнструментПриИзменении</Event>
-																			</Events>
-																		</CheckBoxField>
-																		<CheckBoxField name="ПолеИнструментGetObjectByLink" id="138">
-																			<DataPath>ИнструментВключен_GetObjectByLink</DataPath>
-																			<Title>
-																				<v8:item>
-																					<v8:lang>ru</v8:lang>
-																					<v8:content>get_object_by_link</v8:content>
-																				</v8:item>
-																			</Title>
-																			<ToolTipRepresentation>Button</ToolTipRepresentation>
-																			<CheckBoxType>Switcher</CheckBoxType>
-																			<ExtendedTooltip name="ПолеИнструментGetObjectByLinkРасширеннаяПодсказка" id="139"/>
-																			<Events>
-																				<Event name="ПриИзменении">ИнструментПриИзменении</Event>
-																			</Events>
-																		</CheckBoxField>
-																		<CheckBoxField name="ПолеИнструментGetAccessRights" id="146">
-																			<DataPath>ИнструментВключен_GetAccessRights</DataPath>
-																			<Title>
-																				<v8:item>
-																					<v8:lang>ru</v8:lang>
-																					<v8:content>get_access_rights</v8:content>
-																				</v8:item>
-																			</Title>
-																			<ToolTipRepresentation>Button</ToolTipRepresentation>
-																			<CheckBoxType>Switcher</CheckBoxType>
-																			<ExtendedTooltip name="ПолеИнструментGetAccessRightsРасширеннаяПодсказка" id="147"/>
-																			<Events>
-																				<Event name="ПриИзменении">ИнструментПриИзменении</Event>
-																			</Events>
-																		</CheckBoxField>
-																		<CheckBoxField name="ПолеИнструментRestart1cSession" id="170">
-																			<DataPath>ИнструментВключен_Restart1cSession</DataPath>
-																			<Title>
-																				<v8:item>
-																					<v8:lang>ru</v8:lang>
-																					<v8:content>restart_1c_session</v8:content>
-																				</v8:item>
-																			</Title>
-																			<ToolTipRepresentation>Button</ToolTipRepresentation>
-																			<CheckBoxType>Switcher</CheckBoxType>
-																			<ExtendedTooltip name="ПолеИнструментRestart1cSessionРасширеннаяПодсказка" id="171"/>
-																			<Events>
-																				<Event name="ПриИзменении">ИнструментПриИзменении</Event>
-																			</Events>
-																		</CheckBoxField>
-																	</ChildItems>
-																</UsualGroup>
-																<UsualGroup name="ГруппаИнструменты3" id="142">
-																	<Group>Vertical</Group>
-																	<Representation>None</Representation>
-																	<ShowTitle>false</ShowTitle>
-																	<ExtendedTooltip name="ГруппаИнструменты3РасширеннаяПодсказка" id="143"/>
-																	<ChildItems>
-																		<CheckBoxField name="ПолеИнструментGetMetadata" id="132">
-																			<DataPath>ИнструментВключен_GetMetadata</DataPath>
-																			<Title>
-																				<v8:item>
-																					<v8:lang>ru</v8:lang>
-																					<v8:content>get_metadata</v8:content>
-																				</v8:item>
-																			</Title>
-																			<ToolTipRepresentation>Button</ToolTipRepresentation>
-																			<CheckBoxType>Switcher</CheckBoxType>
-																			<ExtendedTooltip name="ПолеИнструментGetMetadataРасширеннаяПодсказка" id="133"/>
-																			<Events>
-																				<Event name="ПриИзменении">ИнструментПриИзменении</Event>
-																			</Events>
-																		</CheckBoxField>
-																		<CheckBoxField name="ПолеИнструментGetLinkOfObject" id="140">
-																			<DataPath>ИнструментВключен_GetLinkOfObject</DataPath>
-																			<Title>
-																				<v8:item>
-																					<v8:lang>ru</v8:lang>
-																					<v8:content>get_link_of_object</v8:content>
-																				</v8:item>
-																			</Title>
-																			<ToolTipRepresentation>Button</ToolTipRepresentation>
-																			<CheckBoxType>Switcher</CheckBoxType>
-																			<ExtendedTooltip name="ПолеИнструментGetLinkOfObjectРасширеннаяПодсказка" id="141"/>
-																			<Events>
-																				<Event name="ПриИзменении">ИнструментПриИзменении</Event>
-																			</Events>
-																		</CheckBoxField>
-																		<CheckBoxField name="ПолеИнструментGetBslSyntaxHelp" id="148">
-																			<DataPath>ИнструментВключен_GetBslSyntaxHelp</DataPath>
-																			<Title>
-																				<v8:item>
-																					<v8:lang>ru</v8:lang>
-																					<v8:content>get_bsl_syntax_help</v8:content>
-																				</v8:item>
-																			</Title>
-																			<ToolTipRepresentation>Button</ToolTipRepresentation>
-																			<CheckBoxType>Switcher</CheckBoxType>
-																			<ExtendedTooltip name="ПолеИнструментGetBslSyntaxHelpРасширеннаяПодсказка" id="149"/>
-																			<Events>
-																				<Event name="ПриИзменении">ИнструментПриИзменении</Event>
-																			</Events>
-																		</CheckBoxField>
-																		<CheckBoxField name="ПолеИнструментClose1cSession" id="172">
-																			<DataPath>ИнструментВключен_Close1cSession</DataPath>
-																			<Title>
-																				<v8:item>
-																					<v8:lang>ru</v8:lang>
-																					<v8:content>close_1c_session</v8:content>
-																				</v8:item>
-																			</Title>
-																			<ToolTipRepresentation>Button</ToolTipRepresentation>
-																			<CheckBoxType>Switcher</CheckBoxType>
-																			<ExtendedTooltip name="ПолеИнструментClose1cSessionРасширеннаяПодсказка" id="173"/>
-																			<Events>
-																				<Event name="ПриИзменении">ИнструментПриИзменении</Event>
-																			</Events>
-																		</CheckBoxField>
-																	</ChildItems>
-																</UsualGroup>
-															</ChildItems>
-														</UsualGroup>
-													</ChildItems>
-												</UsualGroup>
-												<CheckBoxField name="ПолеДобавлятьИнформациюОБазе" id="246">
-													<DataPath>ДобавлятьИнформациюОБазе</DataPath>
-													<Title>
-														<v8:item>
-															<v8:lang>ru</v8:lang>
-															<v8:content>Добавлять в ответы информацию о базе</v8:content>
-														</v8:item>
-													</Title>
-													<ExtendedTooltip name="ПодсказкаДобавлятьИнформациюОБазе" id="247">
+													<Width>29</Width>
+													<AutoMaxWidth>false</AutoMaxWidth>
+													<MaxWidth>29</MaxWidth>
+													<ExtendedTooltip name="ПолеТокенВстроенногоСервераРасширеннаяПодсказка" id="206">
 														<Title>
 															<v8:item>
 																<v8:lang>ru</v8:lang>
-																<v8:content>Добавляет в ответ инструмента адрес информационной базы без логина и пароля.</v8:content>
+																<v8:content>Если задан — входящие запросы требуют Authorization: Bearer &lt;token&gt;. Пусто = без аутентификации</v8:content>
 															</v8:item>
 														</Title>
 													</ExtendedTooltip>
 													<Events>
-														<Event name="ПриИзменении">ДобавлятьИнформациюОБазеПриИзменении</Event>
+														<Event name="ПриИзменении">ТокенВстроенногоСервераПриИзменении</Event>
 													</Events>
-												</CheckBoxField>
-												<CheckBoxField name="ПолеРасширеннаяДиагностика" id="285">
-													<DataPath>РасширеннаяДиагностика</DataPath>
+												</InputField>
+												<Button name="КнопкаСгенерироватьТокен" id="207">
+													<Type>UsualButton</Type>
 													<Title>
 														<v8:item>
 															<v8:lang>ru</v8:lang>
-															<v8:content>Расширенный ответ (Fork)</v8:content>
+															<v8:content>Сгенерировать</v8:content>
 														</v8:item>
 													</Title>
-													<TitleLocation>Left</TitleLocation>
-													<CheckBoxType>Auto</CheckBoxType>
-													<ContextMenu name="ПолеРасширеннаяДиагностикаКонтекстноеМеню" id="286"/>
-													<ExtendedTooltip name="ПолеРасширеннаяДиагностикаРасширеннаяПодсказка" id="287"/>
-													<Events>
-														<Event name="ПриИзменении">РасширеннаяДиагностикаПриИзменении</Event>
-													</Events>
+													<CommandName>Form.Command.СгенерироватьТокенВстроенногоСервера</CommandName>
+													<ExtendedTooltip name="КнопкаСгенерироватьТокенРасширеннаяПодсказка" id="209"/>
+												</Button>
+											</ChildItems>
+										</UsualGroup>
+										<RadioButtonField name="ПолеФорматОтветаВстроенный" id="50">
+											<DataPath>ФорматОтветаВстроенный</DataPath>
+											<Title>
+												<v8:item>
+													<v8:lang>ru</v8:lang>
+													<v8:content>Формат ответов</v8:content>
+												</v8:item>
+											</Title>
+											<RadioButtonType>RadioButtons</RadioButtonType>
+											<ChoiceList>
+												<xr:Item>
+													<xr:Presentation/>
+													<xr:CheckState>0</xr:CheckState>
+													<xr:Value xsi:type="FormChoiceListDesTimeValue">
+														<Presentation>
+															<v8:item>
+																<v8:lang>ru</v8:lang>
+																<v8:content>JSON</v8:content>
+															</v8:item>
+														</Presentation>
+														<Value xsi:type="xs:decimal">0</Value>
+													</xr:Value>
+												</xr:Item>
+												<xr:Item>
+													<xr:Presentation/>
+													<xr:CheckState>0</xr:CheckState>
+													<xr:Value xsi:type="FormChoiceListDesTimeValue">
+														<Presentation>
+															<v8:item>
+																<v8:lang>ru</v8:lang>
+																<v8:content>TOON</v8:content>
+															</v8:item>
+														</Presentation>
+														<Value xsi:type="xs:decimal">1</Value>
+													</xr:Value>
+												</xr:Item>
+											</ChoiceList>
+											<ContextMenu name="ПолеФорматОтветаВстроенныйКонтекстноеМеню" id="51"/>
+											<ExtendedTooltip name="ПолеФорматОтветаВстроенныйРасширеннаяПодсказка" id="52"/>
+											<Events>
+												<Event name="ПриИзменении">ФорматОтветаВстроенныйПриИзменении</Event>
+											</Events>
+										</RadioButtonField>
+										<UsualGroup name="ГруппаМCPИнструменты" id="124">
+											<Title>
+												<v8:item>
+													<v8:lang>ru</v8:lang>
+													<v8:content>MCP инструменты</v8:content>
+												</v8:item>
+											</Title>
+											<Group>AlwaysHorizontal</Group>
+											<Representation>None</Representation>
+											<Behavior>Collapsible</Behavior>
+											<Collapsed>true</Collapsed>
+											<ControlRepresentation>Picture</ControlRepresentation>
+											<ExtendedTooltip name="ГруппаМCPИнструментыРасширеннаяПодсказка" id="125"/>
+											<ChildItems>
+												<UsualGroup name="ГруппаИнструменты1" id="126">
+													<Group>Vertical</Group>
+													<Representation>None</Representation>
+													<ShowTitle>false</ShowTitle>
+													<ExtendedTooltip name="ГруппаИнструменты1РасширеннаяПодсказка" id="127"/>
+													<ChildItems>
+														<CheckBoxField name="ПолеИнструментExecuteQuery" id="128">
+															<DataPath>ИнструментВключен_ExecuteQuery</DataPath>
+															<Title>
+																<v8:item>
+																	<v8:lang>ru</v8:lang>
+																	<v8:content>execute_query</v8:content>
+																</v8:item>
+															</Title>
+															<ToolTipRepresentation>Button</ToolTipRepresentation>
+															<CheckBoxType>Switcher</CheckBoxType>
+															<ExtendedTooltip name="ПолеИнструментExecuteQueryРасширеннаяПодсказка" id="129"/>
+															<Events>
+																<Event name="ПриИзменении">ИнструментПриИзменении</Event>
+															</Events>
+														</CheckBoxField>
+														<CheckBoxField name="ПолеИнструментGetEventLog" id="136">
+															<DataPath>ИнструментВключен_GetEventLog</DataPath>
+															<Title>
+																<v8:item>
+																	<v8:lang>ru</v8:lang>
+																	<v8:content>get_event_log</v8:content>
+																</v8:item>
+															</Title>
+															<ToolTipRepresentation>Button</ToolTipRepresentation>
+															<CheckBoxType>Switcher</CheckBoxType>
+															<ExtendedTooltip name="ПолеИнструментGetEventLogРасширеннаяПодсказка" id="137"/>
+															<Events>
+																<Event name="ПриИзменении">ИнструментПриИзменении</Event>
+															</Events>
+														</CheckBoxField>
+														<CheckBoxField name="ПолеИнструментFindReferences" id="144">
+															<DataPath>ИнструментВключен_FindReferences</DataPath>
+															<Title>
+																<v8:item>
+																	<v8:lang>ru</v8:lang>
+																	<v8:content>find_references_to_object</v8:content>
+																</v8:item>
+															</Title>
+															<ToolTipRepresentation>Button</ToolTipRepresentation>
+															<CheckBoxType>Switcher</CheckBoxType>
+															<ExtendedTooltip name="ПолеИнструментFindReferencesРасширеннаяПодсказка" id="145"/>
+															<Events>
+																<Event name="ПриИзменении">ИнструментПриИзменении</Event>
+															</Events>
+														</CheckBoxField>
+														<CheckBoxField name="ПолеИнструментGetScreenshot" id="158">
+															<DataPath>ИнструментВключен_GetScreenshot</DataPath>
+															<Title>
+																<v8:item>
+																	<v8:lang>ru</v8:lang>
+																	<v8:content>get_screenshot</v8:content>
+																</v8:item>
+															</Title>
+															<ToolTipRepresentation>Button</ToolTipRepresentation>
+															<CheckBoxType>Switcher</CheckBoxType>
+															<ExtendedTooltip name="ПолеИнструментGetScreenshotРасширеннаяПодсказка" id="159"/>
+															<Events>
+																<Event name="ПриИзменении">ИнструментПриИзменении</Event>
+															</Events>
+														</CheckBoxField>
+													</ChildItems>
+												</UsualGroup>
+												<UsualGroup name="ГруппаИнструменты2" id="134">
+													<Group>Vertical</Group>
+													<Representation>None</Representation>
+													<ShowTitle>false</ShowTitle>
+													<ExtendedTooltip name="ГруппаИнструменты2РасширеннаяПодсказка" id="135"/>
+													<ChildItems>
+														<CheckBoxField name="ПолеИнструментExecuteCode" id="130">
+															<DataPath>ИнструментВключен_ExecuteCode</DataPath>
+															<Title>
+																<v8:item>
+																	<v8:lang>ru</v8:lang>
+																	<v8:content>execute_code</v8:content>
+																</v8:item>
+															</Title>
+															<ToolTipRepresentation>Button</ToolTipRepresentation>
+															<CheckBoxType>Switcher</CheckBoxType>
+															<ExtendedTooltip name="ПолеИнструментExecuteCodeРасширеннаяПодсказка" id="131"/>
+															<Events>
+																<Event name="ПриИзменении">ИнструментПриИзменении</Event>
+															</Events>
+														</CheckBoxField>
+														<CheckBoxField name="ПолеИнструментGetObjectByLink" id="138">
+															<DataPath>ИнструментВключен_GetObjectByLink</DataPath>
+															<Title>
+																<v8:item>
+																	<v8:lang>ru</v8:lang>
+																	<v8:content>get_object_by_link</v8:content>
+																</v8:item>
+															</Title>
+															<ToolTipRepresentation>Button</ToolTipRepresentation>
+															<CheckBoxType>Switcher</CheckBoxType>
+															<ExtendedTooltip name="ПолеИнструментGetObjectByLinkРасширеннаяПодсказка" id="139"/>
+															<Events>
+																<Event name="ПриИзменении">ИнструментПриИзменении</Event>
+															</Events>
+														</CheckBoxField>
+														<CheckBoxField name="ПолеИнструментGetAccessRights" id="146">
+															<DataPath>ИнструментВключен_GetAccessRights</DataPath>
+															<Title>
+																<v8:item>
+																	<v8:lang>ru</v8:lang>
+																	<v8:content>get_access_rights</v8:content>
+																</v8:item>
+															</Title>
+															<ToolTipRepresentation>Button</ToolTipRepresentation>
+															<CheckBoxType>Switcher</CheckBoxType>
+															<ExtendedTooltip name="ПолеИнструментGetAccessRightsРасширеннаяПодсказка" id="147"/>
+															<Events>
+																<Event name="ПриИзменении">ИнструментПриИзменении</Event>
+															</Events>
+														</CheckBoxField>
+														<CheckBoxField name="ПолеИнструментRestart1cSession" id="170">
+															<DataPath>ИнструментВключен_Restart1cSession</DataPath>
+															<Title>
+																<v8:item>
+																	<v8:lang>ru</v8:lang>
+																	<v8:content>restart_1c_session</v8:content>
+																</v8:item>
+															</Title>
+															<ToolTipRepresentation>Button</ToolTipRepresentation>
+															<CheckBoxType>Switcher</CheckBoxType>
+															<ExtendedTooltip name="ПолеИнструментRestart1cSessionРасширеннаяПодсказка" id="171"/>
+															<Events>
+																<Event name="ПриИзменении">ИнструментПриИзменении</Event>
+															</Events>
+														</CheckBoxField>
+													</ChildItems>
+												</UsualGroup>
+												<UsualGroup name="ГруппаИнструменты3" id="142">
+													<Group>Vertical</Group>
+													<Representation>None</Representation>
+													<ShowTitle>false</ShowTitle>
+													<ExtendedTooltip name="ГруппаИнструменты3РасширеннаяПодсказка" id="143"/>
+													<ChildItems>
+														<CheckBoxField name="ПолеИнструментGetMetadata" id="132">
+															<DataPath>ИнструментВключен_GetMetadata</DataPath>
+															<Title>
+																<v8:item>
+																	<v8:lang>ru</v8:lang>
+																	<v8:content>get_metadata</v8:content>
+																</v8:item>
+															</Title>
+															<ToolTipRepresentation>Button</ToolTipRepresentation>
+															<CheckBoxType>Switcher</CheckBoxType>
+															<ExtendedTooltip name="ПолеИнструментGetMetadataРасширеннаяПодсказка" id="133"/>
+															<Events>
+																<Event name="ПриИзменении">ИнструментПриИзменении</Event>
+															</Events>
+														</CheckBoxField>
+														<CheckBoxField name="ПолеИнструментGetLinkOfObject" id="140">
+															<DataPath>ИнструментВключен_GetLinkOfObject</DataPath>
+															<Title>
+																<v8:item>
+																	<v8:lang>ru</v8:lang>
+																	<v8:content>get_link_of_object</v8:content>
+																</v8:item>
+															</Title>
+															<ToolTipRepresentation>Button</ToolTipRepresentation>
+															<CheckBoxType>Switcher</CheckBoxType>
+															<ExtendedTooltip name="ПолеИнструментGetLinkOfObjectРасширеннаяПодсказка" id="141"/>
+															<Events>
+																<Event name="ПриИзменении">ИнструментПриИзменении</Event>
+															</Events>
+														</CheckBoxField>
+														<CheckBoxField name="ПолеИнструментGetBslSyntaxHelp" id="148">
+															<DataPath>ИнструментВключен_GetBslSyntaxHelp</DataPath>
+															<Title>
+																<v8:item>
+																	<v8:lang>ru</v8:lang>
+																	<v8:content>get_bsl_syntax_help</v8:content>
+																</v8:item>
+															</Title>
+															<ToolTipRepresentation>Button</ToolTipRepresentation>
+															<CheckBoxType>Switcher</CheckBoxType>
+															<ExtendedTooltip name="ПолеИнструментGetBslSyntaxHelpРасширеннаяПодсказка" id="149"/>
+															<Events>
+																<Event name="ПриИзменении">ИнструментПриИзменении</Event>
+															</Events>
+														</CheckBoxField>
+														<CheckBoxField name="ПолеИнструментClose1cSession" id="172">
+															<DataPath>ИнструментВключен_Close1cSession</DataPath>
+															<Title>
+																<v8:item>
+																	<v8:lang>ru</v8:lang>
+																	<v8:content>close_1c_session</v8:content>
+																</v8:item>
+															</Title>
+															<ToolTipRepresentation>Button</ToolTipRepresentation>
+															<CheckBoxType>Switcher</CheckBoxType>
+															<ExtendedTooltip name="ПолеИнструментClose1cSessionРасширеннаяПодсказка" id="173"/>
+															<Events>
+																<Event name="ПриИзменении">ИнструментПриИзменении</Event>
+															</Events>
+														</CheckBoxField>
+													</ChildItems>
+												</UsualGroup>
+											</ChildItems>
+										</UsualGroup>
+									</ChildItems>
+								</UsualGroup>
+								<CheckBoxField name="ПолеДобавлятьИнформациюОБазе" id="246">
+									<DataPath>ДобавлятьИнформациюОБазе</DataPath>
+									<Title>
+										<v8:item>
+											<v8:lang>ru</v8:lang>
+											<v8:content>Добавлять в ответы информацию о базе</v8:content>
+										</v8:item>
+									</Title>
+									<ExtendedTooltip name="ПодсказкаДобавлятьИнформациюОБазе" id="247">
+										<Title>
+											<v8:item>
+												<v8:lang>ru</v8:lang>
+												<v8:content>Добавляет в ответ инструмента адрес информационной базы без логина и пароля.</v8:content>
+											</v8:item>
+										</Title>
+									</ExtendedTooltip>
+									<Events>
+										<Event name="ПриИзменении">ДобавлятьИнформациюОБазеПриИзменении</Event>
+									</Events>
+								</CheckBoxField>
+								<CheckBoxField name="ПолеРасширеннаяДиагностика" id="285">
+									<DataPath>РасширеннаяДиагностика</DataPath>
+									<Title>
+										<v8:item>
+											<v8:lang>ru</v8:lang>
+											<v8:content>Расширенный ответ (Fork)</v8:content>
+										</v8:item>
+									</Title>
+									<TitleLocation>Left</TitleLocation>
+									<CheckBoxType>Auto</CheckBoxType>
+									<ContextMenu name="ПолеРасширеннаяДиагностикаКонтекстноеМеню" id="286"/>
+									<ExtendedTooltip name="ПолеРасширеннаяДиагностикаРасширеннаяПодсказка" id="287"/>
+									<Events>
+										<Event name="ПриИзменении">РасширеннаяДиагностикаПриИзменении</Event>
+									</Events>
+								</CheckBoxField>
+								<InputField name="ПолеРежимПодтверждения" id="252">
+									<DataPath>РежимПодтвержденияОпасныхОпераций</DataPath>
+									<Title>
+										<v8:item>
+											<v8:lang>ru</v8:lang>
+											<v8:content>Опасные операции (Fork)</v8:content>
+										</v8:item>
+									</Title>
+									<ClearButton>false</ClearButton>
+									<ListChoiceMode>true</ListChoiceMode>
+									<TextEdit>false</TextEdit>
+									<ChoiceList>
+										<xr:Item>
+											<xr:Presentation/>
+											<xr:CheckState>0</xr:CheckState>
+											<xr:Value xsi:type="FormChoiceListDesTimeValue">
+												<Presentation>
+													<v8:item>
+														<v8:lang>ru</v8:lang>
+														<v8:content>Запрещать</v8:content>
+													</v8:item>
+												</Presentation>
+												<Value xsi:type="xs:string">deny</Value>
+											</xr:Value>
+										</xr:Item>
+										<xr:Item>
+											<xr:Presentation/>
+											<xr:CheckState>0</xr:CheckState>
+											<xr:Value xsi:type="FormChoiceListDesTimeValue">
+												<Presentation>
+													<v8:item>
+														<v8:lang>ru</v8:lang>
+														<v8:content>Спрашивать каждый раз</v8:content>
+													</v8:item>
+												</Presentation>
+												<Value xsi:type="xs:string">ask</Value>
+											</xr:Value>
+										</xr:Item>
+										<xr:Item>
+											<xr:Presentation/>
+											<xr:CheckState>0</xr:CheckState>
+											<xr:Value xsi:type="FormChoiceListDesTimeValue">
+												<Presentation>
+													<v8:item>
+														<v8:lang>ru</v8:lang>
+														<v8:content>Разрешить всё в текущем сеансе</v8:content>
+													</v8:item>
+												</Presentation>
+												<Value xsi:type="xs:string">session_allow</Value>
+											</xr:Value>
+										</xr:Item>
+									</ChoiceList>
+									<ContextMenu name="ПолеРежимПодтвержденияКонтекстноеМеню" id="253"/>
+									<ExtendedTooltip name="ПолеРежимПодтвержденияРасширеннаяПодсказка" id="254"/>
+									<Events>
+										<Event name="OnChange">РежимПодтвержденияПриИзменении</Event>
+									</Events>
+								</InputField>
+								<UsualGroup name="ГруппаПараллельноеВыполнение" id="230">
+									<ShowTitle>false</ShowTitle>
+									<Group>AlwaysHorizontal</Group>
+									<Representation>None</Representation>
+									<ExtendedTooltip name="ГруппаПараллельноеВыполнениеПодсказка" id="231"/>
+									<ChildItems>
+										<CheckBoxField name="ФлагПараллельноеВыполнение" id="232">
+											<DataPath>ПараллельноеВыполнение</DataPath>
+											<Title><v8:item><v8:lang>ru</v8:lang><v8:content>Параллельное выполнение команд</v8:content></v8:item></Title>
+											<ExtendedTooltip name="ФлагПараллельноеВыполнениеПодсказка" id="233">
+												<Title><v8:item><v8:lang>ru</v8:lang><v8:content>До восьми фоновых заданий в клиент-серверной базе. На БСП 2.1 требуется открытие обработки из «Дополнительных отчётов и обработок»; на БСП 2.2 и новее поддерживается также открытие из файла. При выключении активные задания завершаются; последующие команды выполняются последовательно. Файловые адаптеры требуют одного рабочего сервера.</v8:content></v8:item></Title>
+											</ExtendedTooltip>
+											<Events><Event name="ПриИзменении">ПараллельноеВыполнениеПриИзменении</Event></Events>
+										</CheckBoxField>
+										<InputField name="ПолеСтатусПараллельности" id="234">
+											<DataPath>СтатусПараллельности</DataPath><TitleLocation>None</TitleLocation>
+											<ReadOnly>true</ReadOnly>
+											<ExtendedTooltip name="ПолеСтатусПараллельностиПодсказка" id="235"/>
+										</InputField>
+									</ChildItems>
+								</UsualGroup>
+								<UsualGroup name="ГруппаНастройкиПерезапуска" id="163">
+									<Title>
+										<v8:item>
+											<v8:lang>ru</v8:lang>
+											<v8:content>Параметры перезапуска сессии</v8:content>
+										</v8:item>
+									</Title>
+									<Group>Vertical</Group>
+									<Representation>None</Representation>
+									<ExtendedTooltip name="ГруппаНастройкиПерезапускаРасширеннаяПодсказка" id="164"/>
+									<ChildItems>
+										<UsualGroup name="ГруппаКонтроляСервера" id="222">
+											<ShowTitle>false</ShowTitle>
+											<Group>AlwaysHorizontal</Group>
+											<Representation>None</Representation>
+											<ExtendedTooltip name="ГруппаКонтроляСервераРасширеннаяПодсказка" id="223"/>
+											<ChildItems>
+												<CheckBoxField name="ПолеКонтролироватьСервер" id="210">
+													<DataPath>КонтролироватьСервер</DataPath>
+													<Title><v8:item><v8:lang>ru</v8:lang><v8:content>Проверять доступность серверной части</v8:content></v8:item></Title>
+													<ExtendedTooltip name="ПолеКонтролироватьСерверПодсказка" id="211">
+														<Title><v8:item><v8:lang>ru</v8:lang><v8:content>Обнаруживает потерю серверной части обработки, из-за которой инструменты MCP перестают работать. Автоперезапуск включается отдельно.</v8:content></v8:item></Title>
+													</ExtendedTooltip>
+													<Events><Event name="ПриИзменении">НастройкиКонтроляСервераПриИзменении</Event></Events>
 												</CheckBoxField>
-												<InputField name="ПолеРежимПодтверждения" id="252">
-													<DataPath>РежимПодтвержденияОпасныхОпераций</DataPath>
+												<InputField name="ПолеИнтервалКонтроляСервера" id="212">
+													<DataPath>ИнтервалКонтроляСервера</DataPath>
+													<Title><v8:item><v8:lang>ru</v8:lang><v8:content>      Интервал проверки, с (15–3600)</v8:content></v8:item></Title>
+													<HorizontalStretch>false</HorizontalStretch>
+													<ExtendedTooltip name="ПолеИнтервалКонтроляСервераПодсказка" id="213"/>
+													<Events><Event name="ПриИзменении">НастройкиКонтроляСервераПриИзменении</Event></Events>
+												</InputField>
+											</ChildItems>
+										</UsualGroup>
+										<CheckBoxField name="ПолеАвтоПерезапускПриПотереКонтекста" id="214">
+											<DataPath>АвтоПерезапускПриПотереКонтекста</DataPath>
+											<Title><v8:item><v8:lang>ru</v8:lang><v8:content>Перезапускать сеанс клиента 1С при потере серверной части</v8:content></v8:item></Title>
+											<ExtendedTooltip name="ПолеАвтоПерезапускПриПотереКонтекстаПодсказка" id="215">
+												<Title><v8:item><v8:lang>ru</v8:lang><v8:content>Будут закрыты все открытые формы текущего сеанса</v8:content></v8:item></Title>
+											</ExtendedTooltip>
+											<Events><Event name="ПриИзменении">НастройкиКонтроляСервераПриИзменении</Event></Events>
+										</CheckBoxField>
+										<InputField name="ПолеСтатусКонтроляСервера" id="216">
+											<DataPath>СтатусКонтроляСервера</DataPath>
+											<Title><v8:item><v8:lang>ru</v8:lang><v8:content>Статус серверной части</v8:content></v8:item></Title>
+											<ReadOnly>true</ReadOnly>
+											<ExtendedTooltip name="ПолеСтатусКонтроляСервераПодсказка" id="217"/>
+										</InputField>
+										<UsualGroup name="ГруппаАутентификацииПерезапуска" id="176">
+											<ShowTitle>false</ShowTitle>
+											<Group>AlwaysHorizontal</Group>
+											<Representation>None</Representation>
+											<ExtendedTooltip name="ГруппаАутентификацииПерезапускаРасширеннаяПодсказка" id="177"/>
+											<ChildItems>
+												<RadioButtonField name="РежимАутентификацииПерезапуска" id="165">
+													<DataPath>РежимАутентификацииПерезапуска</DataPath>
 													<Title>
 														<v8:item>
 															<v8:lang>ru</v8:lang>
-															<v8:content>Опасные операции (Fork)</v8:content>
+															<v8:content>Аутентификация при перезапуске</v8:content>
 														</v8:item>
 													</Title>
-													<ClearButton>false</ClearButton>
-													<ListChoiceMode>true</ListChoiceMode>
-													<TextEdit>false</TextEdit>
+													<RadioButtonType>RadioButtons</RadioButtonType>
 													<ChoiceList>
 														<xr:Item>
 															<xr:Presentation/>
@@ -604,10 +745,10 @@
 																<Presentation>
 																	<v8:item>
 																		<v8:lang>ru</v8:lang>
-																		<v8:content>Запрещать</v8:content>
+																		<v8:content>Windows</v8:content>
 																	</v8:item>
 																</Presentation>
-																<Value xsi:type="xs:string">deny</Value>
+																<Value xsi:type="xs:decimal">0</Value>
 															</xr:Value>
 														</xr:Item>
 														<xr:Item>
@@ -617,358 +758,143 @@
 																<Presentation>
 																	<v8:item>
 																		<v8:lang>ru</v8:lang>
-																		<v8:content>Спрашивать каждый раз</v8:content>
+																		<v8:content>Пароль</v8:content>
 																	</v8:item>
 																</Presentation>
-																<Value xsi:type="xs:string">ask</Value>
-															</xr:Value>
-														</xr:Item>
-														<xr:Item>
-															<xr:Presentation/>
-															<xr:CheckState>0</xr:CheckState>
-															<xr:Value xsi:type="FormChoiceListDesTimeValue">
-																<Presentation>
-																	<v8:item>
-																		<v8:lang>ru</v8:lang>
-																		<v8:content>Разрешить всё в текущем сеансе</v8:content>
-																	</v8:item>
-																</Presentation>
-																<Value xsi:type="xs:string">session_allow</Value>
+																<Value xsi:type="xs:decimal">1</Value>
 															</xr:Value>
 														</xr:Item>
 													</ChoiceList>
-													<ContextMenu name="ПолеРежимПодтвержденияКонтекстноеМеню" id="253"/>
-													<ExtendedTooltip name="ПолеРежимПодтвержденияРасширеннаяПодсказка" id="254"/>
+													<ContextMenu name="РежимАутентификацииПерезапускаКонтекстноеМеню" id="166"/>
+													<ExtendedTooltip name="РежимАутентификацииПерезапускаРасширеннаяПодсказка" id="167"/>
 													<Events>
-														<Event name="OnChange">РежимПодтвержденияПриИзменении</Event>
+														<Event name="ПриИзменении">РежимАутентификацииПерезапускаПриИзменении</Event>
 													</Events>
-												</InputField>
-												<UsualGroup name="ГруппаПараллельноеВыполнение" id="230">
-													<ShowTitle>false</ShowTitle>
-													<Group>AlwaysHorizontal</Group>
-													<Representation>None</Representation>
-													<ExtendedTooltip name="ГруппаПараллельноеВыполнениеПодсказка" id="231"/>
-													<ChildItems>
-														<CheckBoxField name="ФлагПараллельноеВыполнение" id="232">
-															<DataPath>ПараллельноеВыполнение</DataPath>
-															<Title><v8:item><v8:lang>ru</v8:lang><v8:content>Параллельное выполнение команд</v8:content></v8:item></Title>
-															<ExtendedTooltip name="ФлагПараллельноеВыполнениеПодсказка" id="233">
-																<Title><v8:item><v8:lang>ru</v8:lang><v8:content>До восьми фоновых заданий в клиент-серверной базе. На БСП 2.1 требуется открытие обработки из «Дополнительных отчётов и обработок»; на БСП 2.2 и новее поддерживается также открытие из файла. При выключении активные задания завершаются; последующие команды выполняются последовательно. Файловые адаптеры требуют одного рабочего сервера.</v8:content></v8:item></Title>
-															</ExtendedTooltip>
-															<Events><Event name="ПриИзменении">ПараллельноеВыполнениеПриИзменении</Event></Events>
-														</CheckBoxField>
-														<InputField name="ПолеСтатусПараллельности" id="234">
-															<DataPath>СтатусПараллельности</DataPath><TitleLocation>None</TitleLocation>
-															<ReadOnly>true</ReadOnly>
-															<ExtendedTooltip name="ПолеСтатусПараллельностиПодсказка" id="235"/>
-														</InputField>
-													</ChildItems>
-												</UsualGroup>
-												<UsualGroup name="ГруппаНастройкиПерезапуска" id="163">
+												</RadioButtonField>
+												<InputField name="ПарольПерезапуска" id="168">
+													<DataPath>ПарольПерезапуска</DataPath>
 													<Title>
 														<v8:item>
 															<v8:lang>ru</v8:lang>
-															<v8:content>Параметры перезапуска сессии</v8:content>
+															<v8:content>Пароль</v8:content>
 														</v8:item>
 													</Title>
-													<Group>Vertical</Group>
-													<Representation>None</Representation>
-													<ExtendedTooltip name="ГруппаНастройкиПерезапускаРасширеннаяПодсказка" id="164"/>
-													<ChildItems>
-														<UsualGroup name="ГруппаКонтроляСервера" id="222">
-															<ShowTitle>false</ShowTitle>
-															<Group>AlwaysHorizontal</Group>
-															<Representation>None</Representation>
-															<ExtendedTooltip name="ГруппаКонтроляСервераРасширеннаяПодсказка" id="223"/>
-															<ChildItems>
-																<CheckBoxField name="ПолеКонтролироватьСервер" id="210">
-																	<DataPath>КонтролироватьСервер</DataPath>
-																	<Title><v8:item><v8:lang>ru</v8:lang><v8:content>Проверять доступность серверной части</v8:content></v8:item></Title>
-																	<ExtendedTooltip name="ПолеКонтролироватьСерверПодсказка" id="211">
-																		<Title><v8:item><v8:lang>ru</v8:lang><v8:content>Обнаруживает потерю серверной части обработки, из-за которой инструменты MCP перестают работать. Автоперезапуск включается отдельно.</v8:content></v8:item></Title>
-																	</ExtendedTooltip>
-																	<Events><Event name="ПриИзменении">НастройкиКонтроляСервераПриИзменении</Event></Events>
-																</CheckBoxField>
-																<InputField name="ПолеИнтервалКонтроляСервера" id="212">
-																	<DataPath>ИнтервалКонтроляСервера</DataPath>
-																	<Title><v8:item><v8:lang>ru</v8:lang><v8:content>      Интервал проверки, с (15–3600)</v8:content></v8:item></Title>
-																	<HorizontalStretch>false</HorizontalStretch>
-																	<ExtendedTooltip name="ПолеИнтервалКонтроляСервераПодсказка" id="213"/>
-																	<Events><Event name="ПриИзменении">НастройкиКонтроляСервераПриИзменении</Event></Events>
-																</InputField>
-															</ChildItems>
-														</UsualGroup>
-														<CheckBoxField name="ПолеАвтоПерезапускПриПотереКонтекста" id="214">
-															<DataPath>АвтоПерезапускПриПотереКонтекста</DataPath>
-															<Title><v8:item><v8:lang>ru</v8:lang><v8:content>Перезапускать сеанс клиента 1С при потере серверной части</v8:content></v8:item></Title>
-															<ExtendedTooltip name="ПолеАвтоПерезапускПриПотереКонтекстаПодсказка" id="215">
-																<Title><v8:item><v8:lang>ru</v8:lang><v8:content>Будут закрыты все открытые формы текущего сеанса</v8:content></v8:item></Title>
-															</ExtendedTooltip>
-															<Events><Event name="ПриИзменении">НастройкиКонтроляСервераПриИзменении</Event></Events>
-														</CheckBoxField>
-														<InputField name="ПолеСтатусКонтроляСервера" id="216">
-															<DataPath>СтатусКонтроляСервера</DataPath>
-															<Title><v8:item><v8:lang>ru</v8:lang><v8:content>Статус серверной части</v8:content></v8:item></Title>
-															<ReadOnly>true</ReadOnly>
-															<ExtendedTooltip name="ПолеСтатусКонтроляСервераПодсказка" id="217"/>
-														</InputField>
-														<UsualGroup name="ГруппаАутентификацииПерезапуска" id="176">
-															<ShowTitle>false</ShowTitle>
-															<Group>AlwaysHorizontal</Group>
-															<Representation>None</Representation>
-															<ExtendedTooltip name="ГруппаАутентификацииПерезапускаРасширеннаяПодсказка" id="177"/>
-															<ChildItems>
-																<RadioButtonField name="РежимАутентификацииПерезапуска" id="165">
-																	<DataPath>РежимАутентификацииПерезапуска</DataPath>
-																	<Title>
-																		<v8:item>
-																			<v8:lang>ru</v8:lang>
-																			<v8:content>Аутентификация при перезапуске</v8:content>
-																		</v8:item>
-																	</Title>
-																	<RadioButtonType>RadioButtons</RadioButtonType>
-																	<ChoiceList>
-																		<xr:Item>
-																			<xr:Presentation/>
-																			<xr:CheckState>0</xr:CheckState>
-																			<xr:Value xsi:type="FormChoiceListDesTimeValue">
-																				<Presentation>
-																					<v8:item>
-																						<v8:lang>ru</v8:lang>
-																						<v8:content>Windows</v8:content>
-																					</v8:item>
-																				</Presentation>
-																				<Value xsi:type="xs:decimal">0</Value>
-																			</xr:Value>
-																		</xr:Item>
-																		<xr:Item>
-																			<xr:Presentation/>
-																			<xr:CheckState>0</xr:CheckState>
-																			<xr:Value xsi:type="FormChoiceListDesTimeValue">
-																				<Presentation>
-																					<v8:item>
-																						<v8:lang>ru</v8:lang>
-																						<v8:content>Пароль</v8:content>
-																					</v8:item>
-																				</Presentation>
-																				<Value xsi:type="xs:decimal">1</Value>
-																			</xr:Value>
-																		</xr:Item>
-																	</ChoiceList>
-																	<ContextMenu name="РежимАутентификацииПерезапускаКонтекстноеМеню" id="166"/>
-																	<ExtendedTooltip name="РежимАутентификацииПерезапускаРасширеннаяПодсказка" id="167"/>
-																	<Events>
-																		<Event name="ПриИзменении">РежимАутентификацииПерезапускаПриИзменении</Event>
-																	</Events>
-																</RadioButtonField>
-																<InputField name="ПарольПерезапуска" id="168">
-																	<DataPath>ПарольПерезапуска</DataPath>
-																	<Title>
-																		<v8:item>
-																			<v8:lang>ru</v8:lang>
-																			<v8:content>Пароль</v8:content>
-																		</v8:item>
-																	</Title>
-																	<TitleLocation>None</TitleLocation>
-																	<HorizontalStretch>false</HorizontalStretch>
-																	<OpenButton>true</OpenButton>
-																	<PasswordMode>true</PasswordMode>
-																	<ExtendedTooltip name="ПарольПерезапускаРасширеннаяПодсказка" id="169">
-																		<Title>
-																			<v8:item>
-																				<v8:lang>ru</v8:lang>
-																				<v8:content>Пароль текущего пользователя</v8:content>
-																			</v8:item>
-																		</Title>
-																	</ExtendedTooltip>
-																	<Events>
-																		<Event name="Opening">ПарольПерезапускаОткрытиеЗначения</Event>
-																	</Events>
-																</InputField>
-															</ChildItems>
-														</UsualGroup>
-														<UsualGroup name="ГруппаДопКлючаПерезапуска" id="178">
-															<ShowTitle>false</ShowTitle>
-															<Group>AlwaysHorizontal</Group>
-															<Representation>None</Representation>
-															<ExtendedTooltip name="ГруппаДопКлючаПерезапускаРасширеннаяПодсказка" id="179"/>
-															<ChildItems>
-																<InputField name="ПользовательскийКлючШифрования" id="180">
-																	<DataPath>ПользовательскийКлючШифрования</DataPath>
-																	<Width>21</Width>
-																	<HorizontalStretch>false</HorizontalStretch>
-																	<Title>
-																		<v8:item>
-																			<v8:lang>ru</v8:lang>
-																			<v8:content>Доп. ключ шифрования</v8:content>
-																		</v8:item>
-																	</Title>
-																	<ExtendedTooltip name="ПользовательскийКлючШифрованияРасширеннаяПодсказка" id="181">
-																		<Title>
-																			<v8:item>
-																				<v8:lang>ru</v8:lang>
-																				<v8:content>Дополнительный ключ шифрования пароля, передаваемого между старой и новой сессией при перезапуске. Добавляется к базовому ключу — чем сложнее ключ, тем надёжнее защита пароля в файле параметров запуска.</v8:content>
-																			</v8:item>
-																		</Title>
-																	</ExtendedTooltip>
-																	<Events>
-																		<Event name="ПриИзменении">ПользовательскийКлючШифрованияПриИзменении</Event>
-																	</Events>
-																</InputField>
-																<Button name="КнопкаСгенерироватьКлюч" id="183">
-																	<Type>UsualButton</Type>
-																	<Title>
-																		<v8:item>
-																			<v8:lang>ru</v8:lang>
-																			<v8:content>Сгенерировать</v8:content>
-																		</v8:item>
-																	</Title>
-																	<CommandName>Form.Command.СгенерироватьПользовательскийКлюч</CommandName>
-																	<ExtendedTooltip name="КнопкаСгенерироватьКлючРасширеннаяПодсказка" id="184"/>
-																</Button>
-															</ChildItems>
-														</UsualGroup>
-													</ChildItems>
-												</UsualGroup>
-												<UsualGroup name="ГруппаУправлениеПодключением" id="5">
-													<Group>AlwaysHorizontal</Group>
-													<Representation>None</Representation>
-													<ExtendedTooltip name="ГруппаУправлениеПодключениемРасширеннаяПодсказка" id="6"/>
-													<ChildItems>
-														<Button name="КнопкаПодключиться" id="7">
-															<Type>UsualButton</Type>
-															<CommandName>Form.Command.Подключиться</CommandName>
-															<ExtendedTooltip name="КнопкаПодключитьсяРасширеннаяПодсказка" id="8"/>
-														</Button>
-														<Button name="КнопкаОтключиться" id="9">
-															<Type>UsualButton</Type>
-															<CommandName>Form.Command.Отключиться</CommandName>
-															<ExtendedTooltip name="КнопкаОтключитьсяРасширеннаяПодсказка" id="10"/>
-														</Button>
-														<CheckBoxField name="ФлагАвтостартПриОткрытии" id="228">
-															<DataPath>АвтостартПриОткрытии</DataPath>
-															<Title><v8:item><v8:lang>ru</v8:lang><v8:content>Автостарт</v8:content></v8:item></Title>
-															<ExtendedTooltip name="ФлагАвтостартПриОткрытииРасширеннаяПодсказка" id="229">
-																<Title><v8:item><v8:lang>ru</v8:lang><v8:content>При открытии обработки запускать встроенный сервер или подключаться к прокси. Используются сохранённые настройки выбранного режима.</v8:content></v8:item></Title>
-															</ExtendedTooltip>
-															<Events><Event name="ПриИзменении">АвтостартПриОткрытииПриИзменении</Event></Events>
-														</CheckBoxField>
-														<UsualGroup name="ГруппаСтатус" id="11">
-															<Group>Horizontal</Group>
-															<Grouping>Horizontal</Grouping>
-															<Representation>NormalSeparation</Representation>
-															<ShowTitle>false</ShowTitle>
-															<ExtendedTooltip name="ГруппаСтатусРасширеннаяПодсказка" id="12"/>
-															<ChildItems>
-																<Decoration name="ИндикаторПодключения" id="13">
-																	<Type>Label</Type>
-																	<Title>
-																		<v8:item>
-																			<v8:lang>ru</v8:lang>
-																			<v8:content>●</v8:content>
-																		</v8:item>
-																	</Title>
-																	<ExtendedTooltip name="ИндикаторПодключенияРасширеннаяПодсказка" id="14"/>
-																</Decoration>
-																<InputField name="СтатусПоле" id="15">
-																	<DataPath>Статус</DataPath>
-																	<TitleLocation>None</TitleLocation>
-																	<Title>
-																		<v8:item>
-																			<v8:lang>ru</v8:lang>
-																			<v8:content>Статус</v8:content>
-																		</v8:item>
-																	</Title>
-																	<ReadOnly>true</ReadOnly>
-																	<Width>40</Width>
-																	<ExtendedTooltip name="СтатусПолеРасширеннаяПодсказка" id="16"/>
-																</InputField>
-
-
-															</ChildItems>
-														</UsualGroup>
-													</ChildItems>
-												</UsualGroup>
+													<TitleLocation>None</TitleLocation>
+													<HorizontalStretch>false</HorizontalStretch>
+													<OpenButton>true</OpenButton>
+													<PasswordMode>true</PasswordMode>
+													<ExtendedTooltip name="ПарольПерезапускаРасширеннаяПодсказка" id="169">
+														<Title>
+															<v8:item>
+																<v8:lang>ru</v8:lang>
+																<v8:content>Пароль текущего пользователя</v8:content>
+															</v8:item>
+														</Title>
+													</ExtendedTooltip>
+													<Events>
+														<Event name="Opening">ПарольПерезапускаОткрытиеЗначения</Event>
+													</Events>
+												</InputField>
+											</ChildItems>
+										</UsualGroup>
+										<UsualGroup name="ГруппаДопКлючаПерезапуска" id="178">
+											<ShowTitle>false</ShowTitle>
+											<Group>AlwaysHorizontal</Group>
+											<Representation>None</Representation>
+											<ExtendedTooltip name="ГруппаДопКлючаПерезапускаРасширеннаяПодсказка" id="179"/>
+											<ChildItems>
+												<InputField name="ПользовательскийКлючШифрования" id="180">
+													<DataPath>ПользовательскийКлючШифрования</DataPath>
+													<Width>21</Width>
+													<HorizontalStretch>false</HorizontalStretch>
+													<Title>
+														<v8:item>
+															<v8:lang>ru</v8:lang>
+															<v8:content>Доп. ключ шифрования</v8:content>
+														</v8:item>
+													</Title>
+													<ExtendedTooltip name="ПользовательскийКлючШифрованияРасширеннаяПодсказка" id="181">
+														<Title>
+															<v8:item>
+																<v8:lang>ru</v8:lang>
+																<v8:content>Дополнительный ключ шифрования пароля, передаваемого между старой и новой сессией при перезапуске. Добавляется к базовому ключу — чем сложнее ключ, тем надёжнее защита пароля в файле параметров запуска.</v8:content>
+															</v8:item>
+														</Title>
+													</ExtendedTooltip>
+													<Events>
+														<Event name="ПриИзменении">ПользовательскийКлючШифрованияПриИзменении</Event>
+													</Events>
+												</InputField>
+												<Button name="КнопкаСгенерироватьКлюч" id="183">
+													<Type>UsualButton</Type>
+													<Title>
+														<v8:item>
+															<v8:lang>ru</v8:lang>
+															<v8:content>Сгенерировать</v8:content>
+														</v8:item>
+													</Title>
+													<CommandName>Form.Command.СгенерироватьПользовательскийКлюч</CommandName>
+													<ExtendedTooltip name="КнопкаСгенерироватьКлючРасширеннаяПодсказка" id="184"/>
+												</Button>
 											</ChildItems>
 										</UsualGroup>
 									</ChildItems>
 								</UsualGroup>
-								<UsualGroup name="ГруппаЛог" id="17">
-									<Title>
-										<v8:item>
-											<v8:lang>ru</v8:lang>
-											<v8:content>Журнал событий</v8:content>
-										</v8:item>
-									</Title>
-									<Group>Vertical</Group>
-									<Representation>NormalSeparation</Representation>
-									<ExtendedTooltip name="ГруппаЛогРасширеннаяПодсказка" id="18"/>
+								<UsualGroup name="ГруппаУправлениеПодключением" id="5">
+									<Group>AlwaysHorizontal</Group>
+									<Representation>None</Representation>
+									<ExtendedTooltip name="ГруппаУправлениеПодключениемРасширеннаяПодсказка" id="6"/>
 									<ChildItems>
-										<InputField name="ЛогПоле" id="19">
-											<DataPath>Лог</DataPath>
-											<TitleLocation>None</TitleLocation>
-											<ReadOnly>true</ReadOnly>
-											<MultiLine>true</MultiLine>
-											<Height>10</Height>
-											<Width>80</Width>
-											<ExtendedTooltip name="ЛогПолеРасширеннаяПодсказка" id="20"/>
-										</InputField>
-										<UsualGroup name="ГруппаЛогПанель" id="186">
-											<Group>AlwaysHorizontal</Group>
-											<Representation>None</Representation>
+										<Button name="КнопкаПодключиться" id="7">
+											<Type>UsualButton</Type>
+											<CommandName>Form.Command.Подключиться</CommandName>
+											<ExtendedTooltip name="КнопкаПодключитьсяРасширеннаяПодсказка" id="8"/>
+										</Button>
+										<Button name="КнопкаОтключиться" id="9">
+											<Type>UsualButton</Type>
+											<CommandName>Form.Command.Отключиться</CommandName>
+											<ExtendedTooltip name="КнопкаОтключитьсяРасширеннаяПодсказка" id="10"/>
+										</Button>
+										<CheckBoxField name="ФлагАвтостартПриОткрытии" id="228">
+											<DataPath>АвтостартПриОткрытии</DataPath>
+											<Title><v8:item><v8:lang>ru</v8:lang><v8:content>Автостарт</v8:content></v8:item></Title>
+											<ExtendedTooltip name="ФлагАвтостартПриОткрытииРасширеннаяПодсказка" id="229">
+												<Title><v8:item><v8:lang>ru</v8:lang><v8:content>При открытии обработки запускать встроенный сервер или подключаться к прокси. Используются сохранённые настройки выбранного режима.</v8:content></v8:item></Title>
+											</ExtendedTooltip>
+											<Events><Event name="ПриИзменении">АвтостартПриОткрытииПриИзменении</Event></Events>
+										</CheckBoxField>
+										<UsualGroup name="ГруппаСтатус" id="11">
+											<Group>Horizontal</Group>
+											<Grouping>Horizontal</Grouping>
+											<Representation>NormalSeparation</Representation>
 											<ShowTitle>false</ShowTitle>
-											<ExtendedTooltip name="ГруппаЛогПанельРасширеннаяПодсказка" id="187"/>
+											<ExtendedTooltip name="ГруппаСтатусРасширеннаяПодсказка" id="12"/>
 											<ChildItems>
-												<Button name="КнопкаОчиститьЖурнал" id="30">
-													<Type>UsualButton</Type>
-													<CommandName>Form.Command.ОчиститьЖурнал</CommandName>
-													<ExtendedTooltip name="КнопкаОчиститьЖурналРасширеннаяПодсказка" id="31"/>
-												</Button>
-												<LabelDecoration name="НадписьНашаСборка" id="282">
-													<TextColor>web:Blue</TextColor>
+												<Decoration name="ИндикаторПодключения" id="13">
+													<Type>Label</Type>
 													<Title>
 														<v8:item>
 															<v8:lang>ru</v8:lang>
-															<v8:content>Fork</v8:content>
+															<v8:content>●</v8:content>
 														</v8:item>
 													</Title>
-													<ToolTip>
-														<v8:item>
-															<v8:lang>ru</v8:lang>
-															<v8:content>https://github.com/serezhenkov-lab/1c-mcp-toolkit</v8:content>
-														</v8:item>
-													</ToolTip>
-													<Hyperlink>true</Hyperlink>
-													<Events>
-														<Event name="Click">НадписьВерсияНажатие</Event>
-													</Events>
-													<ContextMenu name="НадписьНашаСборкаКонтекстноеМеню" id="283"/>
-													<ExtendedTooltip name="НадписьНашаСборкаРасширеннаяПодсказка" id="284"/>
-												</LabelDecoration>
-												<LabelDecoration name="НадписьВерсия" id="188">
+													<ExtendedTooltip name="ИндикаторПодключенияРасширеннаяПодсказка" id="14"/>
+												</Decoration>
+												<InputField name="СтатусПоле" id="15">
+													<DataPath>Статус</DataPath>
+													<TitleLocation>None</TitleLocation>
 													<Title>
 														<v8:item>
 															<v8:lang>ru</v8:lang>
-															<v8:content>Toolkit</v8:content>
+															<v8:content>Статус</v8:content>
 														</v8:item>
 													</Title>
-													<ToolTip>
-														<v8:item>
-															<v8:lang>ru</v8:lang>
-															<v8:content>https://github.com/ROCTUP/1c-mcp-toolkit</v8:content>
-														</v8:item>
-													</ToolTip>
-													<AutoMaxWidth>false</AutoMaxWidth>
-													<HorizontalStretch>true</HorizontalStretch>
-													<HorizontalAlign>Right</HorizontalAlign>
-													<TextColor>web:Blue</TextColor>
-													<Hyperlink>true</Hyperlink>
-													<Events>
-														<Event name="Click">НадписьВерсияНажатие</Event>
-													</Events>
-													<ContextMenu name="НадписьВерсияКонтекстноеМеню" id="189"/>
-													<ExtendedTooltip name="НадписьВерсияРасширеннаяПодсказка" id="190"/>
-												</LabelDecoration>
+													<ReadOnly>true</ReadOnly>
+													<Width>40</Width>
+													<ExtendedTooltip name="СтатусПолеРасширеннаяПодсказка" id="16"/>
+												</InputField>
+
+
 											</ChildItems>
 										</UsualGroup>
 									</ChildItems>
@@ -976,9 +902,161 @@
 							</ChildItems>
 						</UsualGroup>
 					</ChildItems>
-				</Page>
+				</UsualGroup>
+				<UsualGroup name="ГруппаЛог" id="17">
+					<Title>
+						<v8:item>
+							<v8:lang>ru</v8:lang>
+							<v8:content>Журнал событий</v8:content>
+						</v8:item>
+					</Title>
+					<Group>Vertical</Group>
+					<Representation>NormalSeparation</Representation>
+					<ExtendedTooltip name="ГруппаЛогРасширеннаяПодсказка" id="18"/>
+					<ChildItems>
+						<Table name="ТаблицаЖурнала" id="19">
+							<DataPath>ЖурналВызовов</DataPath>
+							<TitleLocation>None</TitleLocation>
+							<CommandBarLocation>None</CommandBarLocation>
+							<ReadOnly>true</ReadOnly>
+							<HorizontalStretch>true</HorizontalStretch>
+							<VerticalStretch>true</VerticalStretch>
+							<Events>
+								<Event name="Selection">ТаблицаЖурналаВыбор</Event>
+								<Event name="OnActivateRow">ТаблицаЖурналаПриАктивизацииСтроки</Event>
+							</Events>
+							<ChildItems>
+								<LabelField name="ЖурналВремя" id="600">
+									<DataPath>ЖурналВызовов.Время</DataPath>
+									<Title>
+										<v8:item>
+											<v8:lang>ru</v8:lang>
+											<v8:content>Время</v8:content>
+										</v8:item>
+									</Title>
+									<Width>5</Width>
+									<HorizontalStretch>false</HorizontalStretch>
+								</LabelField>
+								<LabelField name="ЖурналСобытие" id="601">
+									<DataPath>ЖурналВызовов.Событие</DataPath>
+									<Title>
+										<v8:item>
+											<v8:lang>ru</v8:lang>
+											<v8:content>Команда / событие</v8:content>
+										</v8:item>
+									</Title>
+									<Width>14</Width>
+									<HorizontalStretch>false</HorizontalStretch>
+								</LabelField>
+								<LabelField name="ЖурналСтатус" id="602">
+									<DataPath>ЖурналВызовов.Статус</DataPath>
+									<Title>
+										<v8:item>
+											<v8:lang>ru</v8:lang>
+											<v8:content>Статус</v8:content>
+										</v8:item>
+									</Title>
+									<Width>11</Width>
+									<HorizontalStretch>false</HorizontalStretch>
+								</LabelField>
+								<LabelField name="ЖурналДлительность" id="603">
+									<DataPath>ЖурналВызовов.Длительность</DataPath>
+									<Title>
+										<v8:item>
+											<v8:lang>ru</v8:lang>
+											<v8:content>Длительность</v8:content>
+										</v8:item>
+									</Title>
+									<Width>8</Width>
+									<HorizontalStretch>false</HorizontalStretch>
+								</LabelField>
+								<LabelField name="ЖурналИтог" id="604">
+									<DataPath>ЖурналВызовов.Итог</DataPath>
+									<Title>
+										<v8:item>
+											<v8:lang>ru</v8:lang>
+											<v8:content>Результат</v8:content>
+										</v8:item>
+									</Title>
+									<Width>18</Width>
+									<HorizontalStretch>true</HorizontalStretch>
+								</LabelField>
+							</ChildItems>
+						</Table>
+						<UsualGroup name="ГруппаЛогПанель" id="186">
+							<Group>AlwaysHorizontal</Group>
+							<Representation>None</Representation>
+							<ShowTitle>false</ShowTitle>
+							<ExtendedTooltip name="ГруппаЛогПанельРасширеннаяПодсказка" id="187"/>
+							<ChildItems>
+								<Button name="КнопкаОчиститьЖурнал" id="30">
+									<Type>UsualButton</Type>
+									<CommandName>Form.Command.ОчиститьЖурнал</CommandName>
+									<ExtendedTooltip name="КнопкаОчиститьЖурналРасширеннаяПодсказка" id="31"/>
+								</Button>
+								<CheckBoxField name="ФлажокСлежения" id="610">
+									<DataPath>СледитьЗаКомандами</DataPath>
+									<Title>
+										<v8:item>
+											<v8:lang>ru</v8:lang>
+											<v8:content>Следить за командами</v8:content>
+										</v8:item>
+									</Title>
+									<Events>
+										<Event name="OnChange">СледитьЗаКомандамиПриИзменении</Event>
+									</Events>
+								</CheckBoxField>
+								<LabelDecoration name="НадписьНашаСборка" id="282">
+									<TextColor>web:Blue</TextColor>
+									<Title>
+										<v8:item>
+											<v8:lang>ru</v8:lang>
+											<v8:content>Fork</v8:content>
+										</v8:item>
+									</Title>
+									<ToolTip>
+										<v8:item>
+											<v8:lang>ru</v8:lang>
+											<v8:content>https://github.com/serezhenkov-lab/1c-mcp-toolkit</v8:content>
+										</v8:item>
+									</ToolTip>
+									<Hyperlink>true</Hyperlink>
+									<Events>
+										<Event name="Click">НадписьВерсияНажатие</Event>
+									</Events>
+									<ContextMenu name="НадписьНашаСборкаКонтекстноеМеню" id="283"/>
+									<ExtendedTooltip name="НадписьНашаСборкаРасширеннаяПодсказка" id="284"/>
+								</LabelDecoration>
+								<LabelDecoration name="НадписьВерсия" id="188">
+									<Title>
+										<v8:item>
+											<v8:lang>ru</v8:lang>
+											<v8:content>Toolkit</v8:content>
+										</v8:item>
+									</Title>
+									<ToolTip>
+										<v8:item>
+											<v8:lang>ru</v8:lang>
+											<v8:content>https://github.com/ROCTUP/1c-mcp-toolkit</v8:content>
+										</v8:item>
+									</ToolTip>
+									<AutoMaxWidth>false</AutoMaxWidth>
+									<HorizontalStretch>true</HorizontalStretch>
+									<HorizontalAlign>Right</HorizontalAlign>
+									<TextColor>web:Blue</TextColor>
+									<Hyperlink>true</Hyperlink>
+									<Events>
+										<Event name="Click">НадписьВерсияНажатие</Event>
+									</Events>
+									<ContextMenu name="НадписьВерсияКонтекстноеМеню" id="189"/>
+									<ExtendedTooltip name="НадписьВерсияРасширеннаяПодсказка" id="190"/>
+								</LabelDecoration>
+							</ChildItems>
+						</UsualGroup>
+					</ChildItems>
+				</UsualGroup>
 			</ChildItems>
-		</Pages>
+		</UsualGroup>
 	</ChildItems>
 	<Attributes>
 		<Attribute name="ПараллельноеВыполнение" id="236"><Type><v8:Type>xs:boolean</v8:Type></Type></Attribute>
@@ -1020,6 +1098,24 @@
 				</v8:StringQualifiers>
 			</Type>
 		</Attribute>
+		<Attribute name="ПоследнийАдресHTTP" id="905">
+			<Type>
+				<v8:Type>xs:string</v8:Type>
+				<v8:StringQualifiers>
+					<v8:Length>0</v8:Length>
+					<v8:AllowedLength>Variable</v8:AllowedLength>
+				</v8:StringQualifiers>
+			</Type>
+		</Attribute>
+		<Attribute name="КаталогОбменаПрокси" id="904">
+			<Type>
+				<v8:Type>xs:string</v8:Type>
+				<v8:StringQualifiers>
+					<v8:Length>0</v8:Length>
+					<v8:AllowedLength>Variable</v8:AllowedLength>
+				</v8:StringQualifiers>
+			</Type>
+		</Attribute>
 		<Attribute name="АдресВстроенногоСервераОтображение" id="199">
 			<Type>
 				<v8:Type>xs:string</v8:Type>
@@ -1042,13 +1138,71 @@
 				<v8:Type>xs:boolean</v8:Type>
 			</Type>
 		</Attribute>
-		<Attribute name="Лог" id="5">
+		<Attribute name="ЖурналВызовов" id="5">
 			<Type>
-				<v8:Type>xs:string</v8:Type>
-				<v8:StringQualifiers>
-					<v8:Length>0</v8:Length>
-					<v8:AllowedLength>Variable</v8:AllowedLength>
-				</v8:StringQualifiers>
+				<v8:Type>v8:ValueTable</v8:Type>
+			</Type>
+			<Columns>
+				<Column name="Время" id="1">
+					<Title>
+						<v8:item>
+							<v8:lang>ru</v8:lang>
+							<v8:content>Время</v8:content>
+						</v8:item>
+					</Title>
+					<Type>
+						<v8:Type>xs:string</v8:Type>
+					</Type>
+				</Column>
+				<Column name="Событие" id="2">
+					<Title>
+						<v8:item>
+							<v8:lang>ru</v8:lang>
+							<v8:content>Команда / событие</v8:content>
+						</v8:item>
+					</Title>
+					<Type>
+						<v8:Type>xs:string</v8:Type>
+					</Type>
+				</Column>
+				<Column name="Статус" id="3">
+					<Title>
+						<v8:item>
+							<v8:lang>ru</v8:lang>
+							<v8:content>Статус</v8:content>
+						</v8:item>
+					</Title>
+					<Type>
+						<v8:Type>xs:string</v8:Type>
+					</Type>
+				</Column>
+				<Column name="Длительность" id="4">
+					<Title>
+						<v8:item>
+							<v8:lang>ru</v8:lang>
+							<v8:content>Длительность</v8:content>
+						</v8:item>
+					</Title>
+					<Type>
+						<v8:Type>xs:string</v8:Type>
+					</Type>
+				</Column>
+				<Column name="Итог" id="5">
+					<Title>
+						<v8:item>
+							<v8:lang>ru</v8:lang>
+							<v8:content>Результат</v8:content>
+						</v8:item>
+					</Title>
+					<Type>
+						<v8:Type>xs:string</v8:Type>
+					</Type>
+				</Column>
+			</Columns>
+		</Attribute>
+		<Attribute name="СледитьЗаКомандами" id="610">
+			<Type>
+				<v8:Type>xs:boolean</v8:Type>
 			</Type>
 		</Attribute>
 		<Attribute name="АвтоРазрешитьЗаписать" id="6">
@@ -1071,6 +1225,16 @@
 			</Type>
 		</Attribute>
 		<Attribute name="РежимПодключения" id="9">
+			<Type>
+				<v8:Type>xs:decimal</v8:Type>
+				<v8:NumberQualifiers>
+					<v8:Digits>1</v8:Digits>
+					<v8:FractionDigits>0</v8:FractionDigits>
+					<v8:AllowedSign>Nonnegative</v8:AllowedSign>
+				</v8:NumberQualifiers>
+			</Type>
+		</Attribute>
+		<Attribute name="ВариантПодключения" id="903">
 			<Type>
 				<v8:Type>xs:decimal</v8:Type>
 				<v8:NumberQualifiers>

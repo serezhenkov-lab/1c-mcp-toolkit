@@ -74,7 +74,7 @@
 												<Presentation>
 													<v8:item>
 														<v8:lang>ru</v8:lang>
-														<v8:content>Прокси</v8:content>
+														<v8:content>Прокси HTTP</v8:content>
 													</v8:item>
 												</Presentation>
 												<Value xsi:type="xs:decimal">0</Value>

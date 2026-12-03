@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<Form xmlns="http://v8.1c.ru/8.3/xcf/logform" xmlns:app="http://v8.1c.ru/8.2/managed-application/core" xmlns:cfg="http://v8.1c.ru/8.1/data/enterprise/current-config" xmlns:dcscor="http://v8.1c.ru/8.1/data-composition-system/core" xmlns:dcsset="http://v8.1c.ru/8.1/data-composition-system/settings" xmlns:ent="http://v8.1c.ru/8.1/data/enterprise" xmlns:lf="http://v8.1c.ru/8.2/managed-application/logform" xmlns:style="http://v8.1c.ru/8.1/data/ui/style" xmlns:sys="http://v8.1c.ru/8.1/data/ui/fonts/system" xmlns:v8="http://v8.1c.ru/8.1/data/core" xmlns:v8ui="http://v8.1c.ru/8.1/data/ui" xmlns:web="http://v8.1c.ru/8.1/data/ui/colors/web" xmlns:win="http://v8.1c.ru/8.1/data/ui/colors/windows" xmlns:xr="http://v8.1c.ru/8.3/xcf/readable" xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" version="2.20">
+	<CommandBarLocation>None</CommandBarLocation>
+	<AutoCommandBar name="ФормаКоманднаяПанель" id="-1"/>
+	<ChildItems>
+		<InputField name="ПолеИдВызова" id="1"><DataPath>ИдВызова</DataPath><Title><v8:item><v8:lang>ru</v8:lang><v8:content>ID вызова</v8:content></v8:item></Title><ReadOnly>true</ReadOnly></InputField>
+		<InputField name="ПолеНачало" id="2"><DataPath>Начало</DataPath><Title><v8:item><v8:lang>ru</v8:lang><v8:content>Начало</v8:content></v8:item></Title><ReadOnly>true</ReadOnly></InputField>
+		<InputField name="ПолеОкончание" id="3"><DataPath>Окончание</DataPath><Title><v8:item><v8:lang>ru</v8:lang><v8:content>Завершение</v8:content></v8:item></Title><ReadOnly>true</ReadOnly></InputField>
+		<InputField name="ПолеСостояние" id="4"><DataPath>Состояние</DataPath><Title><v8:item><v8:lang>ru</v8:lang><v8:content>Статус</v8:content></v8:item></Title><ReadOnly>true</ReadOnly></InputField>
+		<InputField name="ПолеЗапрос" id="5"><DataPath>Запрос</DataPath><Title><v8:item><v8:lang>ru</v8:lang><v8:content>Запрос</v8:content></v8:item></Title><ReadOnly>true</ReadOnly><MultiLine>true</MultiLine><Width>80</Width><Height>8</Height><VerticalStretch>true</VerticalStretch></InputField>
+		<InputField name="ПолеОтвет" id="6"><DataPath>Ответ</DataPath><Title><v8:item><v8:lang>ru</v8:lang><v8:content>Ответ</v8:content></v8:item></Title><ReadOnly>true</ReadOnly><MultiLine>true</MultiLine><Width>80</Width><Height>8</Height><VerticalStretch>true</VerticalStretch></InputField>
+	</ChildItems>
+	<Attributes>
+		<Attribute name="ИдВызова" id="1"><Type><v8:Type>xs:string</v8:Type></Type></Attribute>
+		<Attribute name="Начало" id="2"><Type><v8:Type>xs:string</v8:Type></Type></Attribute>
+		<Attribute name="Окончание" id="3"><Type><v8:Type>xs:string</v8:Type></Type></Attribute>
+		<Attribute name="Состояние" id="4"><Type><v8:Type>xs:string</v8:Type></Type></Attribute>
+		<Attribute name="Запрос" id="5"><Type><v8:Type>xs:string</v8:Type></Type></Attribute>
+		<Attribute name="Ответ" id="6"><Type><v8:Type>xs:string</v8:Type></Type></Attribute>
+	</Attributes>
+</Form>

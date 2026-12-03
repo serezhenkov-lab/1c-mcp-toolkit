@@ -26,6 +26,7 @@
 		<ChildObjects>
 			<Form>Форма</Form>
 			<Form>ФормаУправленияСервером</Form>
+			<Form>ПодробностиЗаписиЖурнала</Form>
 			<Form>ФормаПодтверждения</Form>
 			<Template>MCPHttpTransport</Template>
 			<Template>ToonConverter</Template>
