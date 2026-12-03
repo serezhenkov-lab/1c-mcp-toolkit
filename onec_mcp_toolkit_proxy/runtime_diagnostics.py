@@ -33,10 +33,6 @@ def pop_error_trace(result):
     return trace
 
 
-def apply_error_trace_policy(diagnostics, anonymizer, tool):
-    trace = {key: diagnostics[key] for key in ERROR_TRACE_FIELDS if key in diagnostics}
-    if trace:
-        diagnostics.update(anonymizer.anonymize_response({"error": trace}, tool_name=tool)["error"])
 
 
 def normalize_execution_result(result):

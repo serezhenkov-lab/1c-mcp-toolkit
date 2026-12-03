@@ -54,7 +54,7 @@ cp native_components/MCPHttpTransport/build_macos/MCPHttpTransport.dylib \
    1c/MCPToolkit/MCPToolkit/Templates/MCPHttpTransport/Ext/Template.bin
 ```
 
-Аналогично для `QueryLineageAnalyzer`, `RegexHelper`, `SyntaxHelpReader`,
+Аналогично для `QueryLineageAnalyzer`, `SyntaxHelpReader`,
 `ToonConverter`. После замены `Template.bin` пересохраните `.epf` в Конфигураторе
 (на любой ОС — `.epf` кроссплатформенный, маковый только встроенный бинарник):
 

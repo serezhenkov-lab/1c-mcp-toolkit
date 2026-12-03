@@ -7,10 +7,4 @@ services:
       - PORT=6003
       - TIMEOUT=180 # Timeout for waiting 1C response    
       - RESPONSE_FORMAT=toon  # Формат ответов: toon (по умолчанию) или json
-      - ANONYMIZATION_ENABLED=false      
-      - ANONYMIZATION_RADICAL_MODE=false
-      - ANONYMIZATION_NER_ENABLED=false
-      - ANONYMIZATION_DICTIONARY_ENABLED=true
-      - ANONYMIZATION_TOKENMAP_MAX=10000 # Soft cap on the token map size (per channel)
-      - DEANONYMIZATION_API_ENABLED=false # Restore text through /api/deanonymize
     restart: unless-stopped

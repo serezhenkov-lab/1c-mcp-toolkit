@@ -22,7 +22,6 @@ class Consumer:
     mode: str
     identity: tuple = ()
     tools: frozenset = HOST_TOOLS
-    anon_confirm: bool = False
     lease: str = field(default_factory=lambda: uuid.uuid4().hex)
     generation: str = field(default_factory=lambda: uuid.uuid4().hex.upper())
     seen: float = field(default_factory=time.monotonic)
@@ -31,10 +30,6 @@ class Consumer:
     last_seen_at: datetime | None = None
     connection_details: dict | None = None
     connection_observed_at: float | None = None
-
-    @property
-    def cache_key(self):
-        return (self.channel, self.generation) if self.mode == 'server_host' else self.channel
 
     @property
     def diagnostics_enabled(self):
@@ -98,17 +93,12 @@ class ConsumerRegistry:
         consumer.retired = True
         from .command_queue import channel_command_queue
         channel_command_queue.invalidate_consumer(consumer)
-        from .anonymizer.registry import AnonymizerRegistry
-        from .anonymizer.dictionary_preloader import dictionary_preloader
-        AnonymizerRegistry._registry.pop(consumer.cache_key, None)
-        dictionary_preloader._matchers.pop(consumer.cache_key, None)
-        dictionary_preloader._loading_locks.pop(consumer.cache_key, None)
 
-    def bind(self, channel, mode, identity=(), tools=HOST_TOOLS, anon_confirm=False):
+    def bind(self, channel, mode, identity=(), tools=HOST_TOOLS):
         old = self.consumers.get(channel)
         if old and not old.retired:
             if old.mode == mode and old.identity == identity:
-                if old.tools != tools or old.anon_confirm != anon_confirm:
+                if old.tools != tools:
                     raise ConsumerChanged('Capabilities changed without a new owner')
                 old.seen = time.monotonic()
                 return old
@@ -129,7 +119,7 @@ class ConsumerRegistry:
             if now - old.seen < LEASE_SECONDS or busy:
                 raise ConsumerChanged('Channel already has an active 1C consumer')
         self.retire(old)
-        value = Consumer(channel, mode, identity, frozenset(tools), anon_confirm)
+        value = Consumer(channel, mode, identity, frozenset(tools))
         self.consumers[channel] = value
         for event in self.waiters.get(channel, ()):
             event.set()
@@ -163,14 +153,3 @@ consumer_registry = ConsumerRegistry()
 
 def check_current():
     consumer_registry.check(current_consumer.get())
-
-
-def cache_key(channel):
-    value = current_consumer.get()
-    if value is not None:
-        if value.channel != channel:
-            raise ConsumerChanged('Consumer channel mismatch')
-        consumer_registry.check(value)
-        return value.cache_key
-    value = consumer_registry.consumers.get(channel)
-    return value.cache_key if value and not value.retired else channel

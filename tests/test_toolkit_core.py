@@ -16,6 +16,9 @@ class ToolkitCoreTests(unittest.IsolatedAsyncioTestCase):
         for name in ("execute_code", "execute_query", "set_approval_mode", "get_screenshot"):
             self.assertIn(name, names)
             self.assertIn("/api/" + name, paths)
+        self.assertNotIn("submit_for_deanonymization", names)
+        self.assertTrue({"/api/deanonymize", "/api/submit_for_deanonymization",
+                         "/1c/anonymization_mappings"}.isdisjoint(paths))
         self.assertTrue({"execute_code_operation", "get_operation"} <= names)
 
     def test_screenshot_accepts_current_window_only(self):

@@ -28,52 +28,14 @@ from .tools import (
     validate_find_references_to_object_params,
     validate_get_access_rights_params,
     GetBslSyntaxHelpParams,
-    SubmitForDeanonymizationParams,
     GetScreenshotParams,
     SetApprovalModeParams,
 )
 from .channel_registry import ChannelRegistry, DEFAULT_CHANNEL, CHANNEL_ID_PATTERN
-from .anonymizer.registry import AnonymizerRegistry
-from .anonymizer.token_mapper import TOKEN_RE
 
 logger = logging.getLogger(__name__)
 
 
-async def deanonymize_handler(request: Request) -> JSONResponse:
-    """Restore text locally; this route is deliberately not an MCP tool."""
-    def reply(value, status=200):
-        return JSONResponse(value, status_code=status, headers={"Cache-Control": "no-store"})
-
-    if not settings.deanonymization_api_enabled:
-        return reply({"success": False, "error": "Not Found"}, 404)
-    if request.method != "POST":
-        return reply({"success": False, "error": "Method not allowed"}, 405)
-    if request.headers.get("content-type", "").split(";", 1)[0].strip().lower() != "application/json":
-        return reply({"success": False, "error": "Content-Type must be application/json"}, 415)
-    # Never use scope['channel']: ChannelMiddleware can bind it to an MCP session.
-    channels = request.query_params.getlist("channel")
-    channel = channels[0] if channels else DEFAULT_CHANNEL
-    if len(channels) > 1 or not CHANNEL_ID_PATTERN.fullmatch(channel):
-        return reply({"success": False, "error": "Invalid channel"}, 400)
-    try:
-        body, parse_error = await _parse_json_body_with_encoding_detection(request)
-        if parse_error:
-            return reply({"success": False, "error": "Expected a JSON object"}, 400)
-        if set(body) != {"text"} or not isinstance(body["text"], str):
-            return reply({"success": False, "error": "Expected only the string field text"}, 422)
-        # No awaits between selecting the current owner and reading its mapping.
-        anon = AnonymizerRegistry.get_if_exists(channel)
-        if anon is None:
-            unresolved = {}
-            for match in TOKEN_RE.finditer(body["text"]):
-                unresolved.setdefault(match.group(0).upper(), match.group(0))
-            text, missing = body["text"], list(unresolved.values())
-        else:
-            text, missing = anon.mapper.detokenize_with_unresolved(body["text"])
-        return reply({"success": True, "text": text, "unresolved_tokens": missing})
-    except Exception:
-        # Neither input nor restored data belongs in an error or command journal.
-        return reply({"success": False, "error": "Text restoration failed"}, 500)
 
 
 def _get_channel(request: Request) -> str:
@@ -1273,44 +1235,6 @@ async def get_bsl_syntax_help_handler(request: Request) -> JSONResponse:
     return JSONResponse(content=result)
 
 
-async def submit_for_deanonymization_handler(request: Request) -> JSONResponse:
-    """
-    Handle submit_for_deanonymization requests.
-
-    Validates: Requirements 7.1, 7.2, 8.1, 8.5
-    - 7.1: Channel routing
-    - 7.2: Default channel
-    - 8.1: JSON parse error
-    - 8.5: Content-Type check
-
-    Tool appends de-anonymized text to form field.
-    Returns {"received": true} on success (not {"success": true, "data": ...}).
-    """
-    content_type_error = _check_content_type(request)
-    if content_type_error:
-        return content_type_error
-
-    # Используем encoding detection как остальные POST handlers
-    body, parse_error = await _parse_json_body_with_encoding_detection(request)
-    if parse_error:
-        return parse_error
-
-    # Валидация через Pydantic model
-    try:
-        validated = SubmitForDeanonymizationParams(**body)
-        body = validated.model_dump(exclude_none=True)  # Используем валидированные данные
-    except ValidationError as e:
-        return _validation_error_response(e)
-
-    # Единый контракт: HTTP 200 + success:false при отключенной анонимизации
-    if not settings.anonymization_enabled:
-        return JSONResponse(
-            content={"success": False, "error": "Tool is not available: anonymization is disabled"}
-        )
-
-    channel = _get_channel(request)
-    result = await _execute_1c_command("submit_for_deanonymization", body, channel=channel)
-    return JSONResponse(content=result)
 
 
 async def get_screenshot_handler(request: Request) -> JSONResponse:

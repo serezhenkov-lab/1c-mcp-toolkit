@@ -58,8 +58,6 @@ class CommandResult(BaseModel):
     # Cursor pagination fields for get_event_log
     last_date: Optional[str] = None                  # Cursor - last record date
     next_same_second_offset: Optional[int] = None    # Accumulated offset for next page
-    # submit_for_deanonymization acknowledgement field
-    received: Optional[bool] = None
     # Screenshot result fields for get_screenshot
     image_base64: Optional[str] = None
     mime_type: Optional[str] = None

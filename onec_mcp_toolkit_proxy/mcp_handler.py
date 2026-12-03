@@ -26,7 +26,6 @@ from pydantic import Field, ValidationError, BeforeValidator
 
 from .command_queue import channel_command_queue
 from .config import settings
-from .anonymizer import AnonymizerRegistry
 from .response_formatter import format_tool_result, is_toon_available
 from .tools import (
     ExecuteQueryParams,
@@ -58,31 +57,6 @@ if settings.response_format == "toon" and not is_toon_available():
     )
 
 
-def _strip_internal_execute_query_schema_fields(result: Dict[str, Any]) -> Dict[str, Any]:
-    """Remove internal precise-anonymization fields from outward-facing execute_query schema."""
-    if not isinstance(result, dict):
-        return result
-    schema = result.get("schema")
-    if not isinstance(schema, dict):
-        return result
-    columns = schema.get("columns")
-    if not isinstance(columns, list):
-        return result
-
-    cleaned = dict(result)
-    cleaned_schema = dict(schema)
-    cleaned_columns: List[Dict[str, Any]] = []
-    for column in columns:
-        if not isinstance(column, dict):
-            cleaned_columns.append(column)
-            continue
-        cleaned_column = dict(column)
-        cleaned_column.pop("anonymization_mode", None)
-        cleaned_column.pop("reference_presentation_mode", None)
-        cleaned_columns.append(cleaned_column)
-    cleaned_schema["columns"] = cleaned_columns
-    cleaned["schema"] = cleaned_schema
-    return cleaned
 
 
 # Create the MCP server instance
@@ -119,7 +93,7 @@ async def _execute_1c_command(tool: str, params: Dict[str, Any], channel: str = 
     from .consumer_registry import consumer_registry, current_consumer, ConsumerChanged
     duration = float(timeout if timeout is not None else settings.timeout)
     async def bound_call():
-        # Bound the initial wait only; dictionary commands have their own timeouts.
+        # Bound the wait for an executor separately from the command timeout.
         with anyio.fail_after(duration):
             owner = await consumer_registry.wait(channel)
         token = current_consumer.set(owner)
@@ -131,17 +105,12 @@ async def _execute_1c_command(tool: str, params: Dict[str, Any], channel: str = 
                         'get_screenshot': 'нет клиентского интерфейса для захвата экрана',
                         'restart_1c_session': 'нет клиентского сеанса для закрытия или перезапуска',
                         'close_1c_session': 'нет клиентского сеанса для закрытия или перезапуска',
-                        'submit_for_deanonymization': 'нет пользовательского интерфейса для подтверждения деанонимизации',
                     }.get(tool, 'эта команда не поддерживается при серверном запуске')
                     return {'success': False, 'error': f'Инструмент {tool} недоступен: обработка работает на сервере 1С, {reason}.'}
                 if tool == 'execute_code' and params.get('execution_context') == 'client':
                     return {'success': False, 'error': 'execute_code с execution_context="client" недоступен: обработка работает на сервере 1С. Поддерживается только execution_context="server".'}
                 if tool not in owner.tools:
                     return {'success': False, 'error': f'Инструмент {tool} недоступен в текущем серверном подключении.'}
-                if owner.anon_confirm and tool not in ('get_metadata', 'get_link_of_object', 'get_bsl_syntax_help'):
-                    return {'success': False, 'error': 'Для передачи данных требуется подтверждение анонимизации в клиентском режиме.'}
-                if tool != "get_bsl_syntax_help":
-                    (await AnonymizerRegistry.get_async(channel)).mapper.validate_tokens(params)
             result = await _execute_bound_1c_command(tool, params, channel, duration)
             consumer_registry.check(owner)
             return result
@@ -151,8 +120,8 @@ async def _execute_1c_command(tool: str, params: Dict[str, Any], channel: str = 
         return await bound_call()
     except (TimeoutError, asyncio.TimeoutError):
         return {'success': False, 'error': 'Timeout waiting for the 1C consumer or its response'}
-    except (ConsumerChanged, ValueError):
-        return {'success': False, 'error': '1C owner changed or anonymization token is unknown; request fresh data'}
+    except ConsumerChanged:
+        return {'success': False, 'error': '1C owner changed; request fresh data'}
     except Exception:
         logger.exception('Failed to finalize 1C command')
         return {'success': False, 'error': 'Proxy could not safely process the command; no source data returned'}
@@ -191,41 +160,8 @@ async def _execute_bound_1c_command(tool: str, params: Dict[str, Any], channel: 
     
     from .consumer_registry import current_consumer
     owner = current_consumer.get()
-    server_help = owner is not None and owner.mode == 'server_host' and tool == 'get_bsl_syntax_help'
-
-    # Documentation is literal in server-host mode; ordinary clients retain their policy.
-    _do_anon = (
-        settings.anonymization_enabled
-        and not server_help
-        and tool in settings.anonymization_tools
-    )
-    requested_schema = bool(params.get("include_schema", False)) if tool == "execute_query" else False
-
-    # De-tokenize params before sending to 1C
-    if _do_anon:
-        anon = await AnonymizerRegistry.get_async(channel)
-        await AnonymizerRegistry.ensure_dictionary_loaded(channel)
-        params = anon.detokenize_params_for_tool(params, tool)
-        # Request-boundary eviction: prune AFTER detokenization so tokens this
-        # request references are LRU-touched (and survive) before old ones are
-        # evicted. Mandatory finalizer — runs for every anonymized tool-call,
-        # regardless of tool or whether params existed. No-op when cap is 0.
-        anon.prune()
-
-    if not _do_anon:
-        from .consumer_registry import current_consumer
-        owner = current_consumer.get()
-        if owner is not None and owner.mode == 'server_host' and not server_help:
-            anon = await AnonymizerRegistry.get_async(channel)
-            params = anon.detokenize_params_for_tool(params, tool)
-            anon.prune()
 
     params_for_1c = dict(params)
-    if _do_anon and tool == "execute_query":
-        # Schema is needed internally for anonymization even when the agent did not
-        # request it. Visibility in the final response is handled after anonymization.
-        params_for_1c["include_schema"] = True
-
     # Add command to channel queue
     # Preparation does not consume the timeout of the command itself.
     command_id = await channel_command_queue.add_command(channel, tool, params_for_1c, timeout=effective_timeout)
@@ -241,7 +177,7 @@ async def _execute_bound_1c_command(tool: str, params: Dict[str, Any], channel: 
         )
         logger.info(f"Command {command_id} completed successfully on channel '{channel}'")
         from .consumer_registry import check_current
-        from .runtime_diagnostics import ERROR_TRACE_FIELDS, apply_error_trace_policy, pop_error_trace, pop_execution_ms
+        from .runtime_diagnostics import ERROR_TRACE_FIELDS, pop_error_trace, pop_execution_ms
         check_current()
         diagnostics = {}
         if isinstance(result, dict) and any(field in result for field in ("execution_ms", *ERROR_TRACE_FIELDS)):
@@ -254,17 +190,6 @@ async def _execute_bound_1c_command(tool: str, params: Dict[str, Any], channel: 
                 diagnostics["execution_ms"] = execution_ms
         if isinstance(result, dict) and "base" in result:
             source_metadata = {"base": result["base"]}
-
-        # Anonymize response before formatting
-        if _do_anon:
-            result = anon.anonymize_response(result, tool_name=tool)
-            apply_error_trace_policy(diagnostics, anon, tool)
-
-        if _do_anon and tool == "execute_query" and not requested_schema and isinstance(result, dict):
-            result = dict(result)
-            result.pop("schema", None)
-        elif _do_anon and tool == "execute_query" and requested_schema and isinstance(result, dict):
-            result = _strip_internal_execute_query_schema_fields(result)
 
         from .consumer_registry import current_consumer
         owner = current_consumer.get()
@@ -1523,7 +1448,7 @@ async def restart_1c_session(ctx: Context) -> Dict[str, Any]:
     """Restart the current 1C session — the session that executes 1C tool calls.
     A restart is typically required after updating the 1C configuration (metadata, extensions, BSL code)
     so the new session picks up the changes. The new session starts automatically with the same database
-    and connection settings; anonymization state is preserved. The current session shuts down once the new one is ready.
+    and connection settings. The current session shuts down once the new one is ready.
 
     IMPORTANT: Do NOT call this tool on your own initiative. Only invoke it when explicitly instructed —
     either by the user directly or as a defined step in a pipeline or task specification.
@@ -1551,47 +1476,6 @@ async def close_1c_session(ctx: Context) -> Dict[str, Any]:
     return result
 
 
-if settings.anonymization_enabled:
-    @mcp.tool()
-    async def submit_for_deanonymization(ctx: Context, text: str) -> Dict[str, Any]:
-        """
-        Submit the final user-facing response for de-anonymization display.
-
-        You MUST call this tool if, and only if, your final response to the user contains
-        anonymization tokens in the form [CATEGORY-NNNNN], for example [ORG-00001],
-        [PER-00042], [INN-00001].
-
-        Call this tool exactly once, immediately before sending the final response to the user.
-        Pass the complete final response text in the "text" parameter.
-        Do NOT call this tool for intermediate reasoning, drafts, or raw tool outputs.
-
-        This tool does NOT return de-anonymized text to you.
-        It only confirms receipt, for example {"received": true}.
-        After calling this tool, send your original final response with tokens unchanged.
-        The user will see the de-anonymized version in their interface.
-        """
-        channel = _get_channel_from_context(ctx)
-        result = await _execute_1c_command("submit_for_deanonymization", {"text": text}, channel=channel)
-        return result
-
-
-def _apply_anonymization_notice_to_tools() -> None:
-    if not settings.anonymization_enabled:
-        return
-    notice = (
-        "\n\nNOTE: Anonymization is enabled for this tool. "
-        "Some returned values (person names, organization names, TINs, and other "
-        "personal data) are replaced with anonymous tokens in the format "
-        "[CATEGORY-NNNNN] (e.g. [ORG-00001], [PER-00042], [INN-00001]). "
-        "Tokens are stable within the current session. "
-        "Do not attempt to interpret these tokens as meaningful data. "
-        "Tokens can be passed as query parameters in subsequent requests."
-    )
-    for tool in mcp._tool_manager.list_tools():
-        if tool.name in settings.anonymization_tools:
-            tool.description = (tool.description or "") + notice
-
-_apply_anonymization_notice_to_tools()
 
 
 @mcp._mcp_server.list_tools()
@@ -1607,9 +1491,6 @@ async def _list_channel_tools():
         for tool in tools:
             if tool.name == 'execute_code':
                 tool.inputSchema['properties']['execution_context']['enum'] = ['server']
-            if settings.anonymization_enabled and tool.name in settings.anonymization_tools:
-                description = (tool.description or '').split('\n\nNOTE: Anonymization is enabled for this tool.')[0]
-                tool.description = description + '\nAnonymization tokens use [CATEGORY-GENERATION-NNNNN]. Pass tokens unchanged in subsequent requests. Request fresh data after a restart; tokens from another generation are rejected.'
     return tools
 
 

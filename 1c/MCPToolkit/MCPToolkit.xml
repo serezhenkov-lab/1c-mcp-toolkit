@@ -26,16 +26,10 @@
 		<ChildObjects>
 			<Form>Форма</Form>
 			<Form>ФормаУправленияСервером</Form>
-			<Form>ФормаНастройкиТочнойАнонимизации</Form>
 			<Form>ФормаПодтверждения</Form>
-			<Form>ФормаПодтверждениеАнонимизации</Form>
 			<Template>MCPHttpTransport</Template>
-			<Template>НастройкиТочнойАнонимизацииПоУмолчанию</Template>
 			<Template>ToonConverter</Template>
 			<Template>QueryLineageAnalyzer</Template>
-			<Template>RegexHelper</Template>
-			<Template>НастройкиRegexПоУмолчанию</Template>
-			<Template>MarkdownViewer</Template>
 			<Template>SyntaxHelpReader</Template>
 			<Template>ScreenCapture</Template>
 			<Template>MCPToolkitLauncher</Template>

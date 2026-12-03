@@ -2,12 +2,11 @@
 name: calling-1c-rest-api-via-curl
 description: >
   Access a 1C:Enterprise database through the 1C MCP Toolkit REST API using curl.
-  Provides 12 endpoints under /api/ for querying data (execute_query), exploring metadata
+  Provides endpoints under /api/ for querying data (execute_query), exploring metadata
   (get_metadata), reading event logs (get_event_log), checking access rights
   (get_access_rights), finding object references (find_references_to_object), navigating
   objects by link (get_object_by_link, get_link_of_object), executing 1C code
-  (execute_code), looking up BSL language reference (get_bsl_syntax_help), submitting
-  text for de-anonymization (submit_for_deanonymization, when anonymization is enabled),
+  (execute_code), looking up BSL language reference (get_bsl_syntax_help),
   and session management (restart_1c_session, close_1c_session).
   Use when the agent needs to interact with a 1C database via HTTP but does not speak MCP.
   Supports channel isolation for multi-database routing.
@@ -56,7 +55,6 @@ Every response is JSON with this structure:
 {"success": false, "error": "description"}
 ```
 
-Most endpoints follow this pattern. **Exception:** `submit_for_deanonymization` returns `{"received": true}` on success (no `data` field).
 
 Some endpoints add extra fields: `count`, `truncated`, `has_more`, `last_date`, `next_same_second_offset`, `configuration`, `schema`.
 
@@ -371,28 +369,9 @@ Response (one match): `{"success": true, "data": {"candidates": [...], "content"
 
 ---
 
-### 10. submit_for_deanonymization — `POST /api/submit_for_deanonymization`
-
-Submit the final user-facing response for de-anonymization display. **Available only when anonymization is enabled.** Returns `{"received": true}` on success (not `{"success": true, "data": ...}`).
-
-**When to use:** MUST call if, and only if, your final response contains anonymization tokens `[CATEGORY-NNNNN]` (e.g., `[ORG-00001]`, `[PER-00042]`, `[INN-00001]`). Call exactly once, immediately before the final response. Do NOT call for intermediate steps.
-
-Key params: `text` (**required**, string) — the complete final response text containing anonymization tokens.
-
-```sh
-curl -sS --noproxy $BASE_HOST "$BASE_URL/api/submit_for_deanonymization?channel=$CHANNEL" $J \
-  -d '{"text":"Компания [ORG-00001], ИНН [INN-00001], директор: [PER-00001]"}'
-```
-
-Response: `{"received": true}`
-
-Error: `{"success": false, "error": "Tool is not available: anonymization is disabled"}`
-
----
-
 ### 11. restart_1c_session — `POST /api/restart_1c_session`
 
-Restart the current 1C session (picks up configuration changes). No parameters. New session starts automatically with same settings; anonymization state preserved. Old session shuts down after new one is ready.
+Restart the current 1C session (picks up configuration changes). No parameters. New session starts automatically with same settings. Old session shuts down after new one is ready.
 
 > **IMPORTANT**: Only call when explicitly instructed by the user or pipeline spec — never autonomously.
 

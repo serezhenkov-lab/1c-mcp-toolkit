@@ -3,7 +3,7 @@ import json
 from pathlib import Path
 import tempfile
 import unittest
-from unittest.mock import patch, AsyncMock, MagicMock
+from unittest.mock import patch
 
 from onec_mcp_toolkit_proxy.command_queue import ChannelCommandQueue
 from onec_mcp_toolkit_proxy.operation_journal import OperationJournal, OperationError
@@ -194,39 +194,18 @@ class QueueTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(self.q.operation_store().snapshot('a', op)['status'], 'unknown')
             self.assertFalse(await self.q.set_result(op, {'success': True}))
 
-    async def test_result_policy_never_queries_or_returns_raw_without_dictionary(self):
-        op = await self.q.add_operation('a', 'key', 'execute_code', {})
+    async def test_operation_returns_literal_token_text(self):
+        operation = await self.q.add_operation('a', 'key', 'execute_code', {})
         await self.q.get_next_command('a', 0)
-        await self.q.set_result(op, {'success': True, 'data': 'private'})
-        anon = MagicMock()
-        anon._dict_matcher = None
-        with patch.object(operation_api, 'channel_command_queue', self.q), \
-             patch.object(operation_api.settings, 'anonymization_enabled', True), \
-             patch.object(operation_api.settings, 'anonymization_tools', ['execute_code']), \
-             patch.object(operation_api.settings, 'anonymization_dictionary_enabled', True), \
-             patch.object(operation_api.AnonymizerRegistry, 'get_async', AsyncMock(return_value=anon)), \
-             patch.object(operation_api.AnonymizerRegistry, 'ensure_dictionary_loaded', AsyncMock()) as preload:
-            result = await operation_api.operation_status('a', op)
-            self.assertEqual(result['error'], 'operation_result_policy_not_ready')
-            preload.assert_not_called()
-            anon.anonymize_response.assert_not_called()
-            anon._dict_matcher = object()
-            anon.anonymize_response.return_value = {'success': True, 'data': 'TOKEN'}
-            result = await operation_api.operation_status('a', op)
-            self.assertEqual(result['result']['data'], 'TOKEN')
-            self.assertEqual(self.q.operation_store().snapshot('a', op)['result']['data'], 'private')
+        await self.q.set_result(operation, {'success': True, 'data': '[EMAIL-00001]'})
+        with patch.object(operation_api, 'channel_command_queue', self.q):
+            snapshot = await operation_api.operation_status('a', operation)
+        self.assertEqual(snapshot['result']['data'], '[EMAIL-00001]')
 
     async def test_server_host_permissions_are_not_bypassed(self):
-        anon = MagicMock()
-        anon.detokenize_params_for_tool.side_effect = lambda params, tool: params
-        with patch.object(operation_api, 'channel_command_queue', self.q), \
-             patch.object(consumer_registry, 'consumers', {}), \
-             patch.object(operation_api.AnonymizerRegistry, 'get_async', AsyncMock(return_value=anon)):
+        with patch.object(operation_api, 'channel_command_queue', self.q), patch.object(consumer_registry, 'consumers', {}):
             owner = consumer_registry.bind('a', 'server_host', tools=frozenset())
             self.assertEqual((await operation_api.execute_operation('a', 'key', 'Результат = 1;'))['error'], 'tool_unavailable')
-            owner.tools = frozenset({'execute_code'})
-            owner.anon_confirm = True
-            self.assertEqual((await operation_api.execute_operation('a', 'key', 'Результат = 1;'))['error'], 'anonymization_confirmation_required')
             self.assertIsNone(await self.q.get_next_command('a', 0))
 
     async def test_approval_events_order_channel_and_rejected_result(self):

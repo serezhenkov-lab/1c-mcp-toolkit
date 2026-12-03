@@ -53,14 +53,11 @@ from .rest_api import (
     find_references_to_object_handler,
     get_access_rights_handler,
     get_bsl_syntax_help_handler,
-    submit_for_deanonymization_handler,
-    deanonymize_handler,
     get_screenshot_handler,
     restart_1c_session_handler,
     close_1c_session_handler,
     set_approval_mode_handler,
 )
-from .anonymizer.registry import AnonymizerRegistry
 from .consumer_registry import consumer_registry, ConsumerChanged
 from .host_api import register_host, poll_host, host_states, release_host, host_of
 
@@ -423,7 +420,6 @@ async def receive_result(request: Request) -> JSONResponse:
         "extension",
         "last_date",                 # Cursor for get_event_log pagination
         "next_same_second_offset",   # Accumulated offset for compound cursor
-        "received",                  # submit_for_deanonymization acknowledgement
         "image_base64",              # get_screenshot: base64-encoded PNG
         "mime_type",                 # get_screenshot: MIME type of the image
         "window_rect",               # get_screenshot: captured window rectangle
@@ -518,33 +514,6 @@ async def health_check(request: Request) -> JSONResponse:
     return JSONResponse(content=response_data)
 
 
-async def anonymization_mappings(request: Request) -> JSONResponse:
-    """
-    Return anonymization token mappings for the specified channel.
-    Used by 1C processing to display the mapping table.
-    """
-    raw_channel = request.query_params.get("channel", DEFAULT_CHANNEL)
-    channel = ChannelRegistry.validate_channel_id(raw_channel)
-
-    owner = consumer_registry.consumers.get(channel)
-    host_meta = ({'generation': owner.generation, 'finalization_owner': 'proxy'}
-                 if owner and not owner.retired and owner.mode == 'server_host' else {})
-    if not settings.anonymization_enabled:
-        return JSONResponse(content={
-            "enabled": False, "mappings": [], "stats": {}, "count": 0, **host_meta
-        })
-    anon = AnonymizerRegistry.get_if_exists(channel)
-    if anon is None:
-        return JSONResponse(content={
-            "enabled": True, "mappings": [], "stats": {}, "count": 0, **host_meta
-        })
-
-    mappings = anon.mapper.get_mappings()
-    stats = anon.mapper.get_stats()
-
-    return JSONResponse(content={
-        "enabled": True, "mappings": mappings, "stats": stats, "count": len(mappings), **host_meta,
-    })
 
 
 async def mcp_debug(request: Request) -> JSONResponse:
@@ -586,10 +555,8 @@ routes = [
     Route("/1c/commands/status", command_states, methods=["GET"]),
     Route("/1c/status", channel_status, methods=["GET"]),
     Route("/1c/result", receive_result, methods=["POST"]),
-    Route("/1c/anonymization_mappings", anonymization_mappings, methods=["GET"]),
     Route("/health", health_check, methods=["GET"]),
     # REST API routes
-    Route("/api/deanonymize", deanonymize_handler, methods=["GET", "POST"]),
     Route("/api/execute_query", execute_query_handler, methods=["POST"]),
     Route("/api/execute_code", execute_code_handler, methods=["POST"]),
     Route("/api/get_metadata", get_metadata_handler, methods=["GET", "POST"]),
@@ -599,7 +566,6 @@ routes = [
     Route("/api/find_references_to_object", find_references_to_object_handler, methods=["POST"]),
     Route("/api/get_access_rights", get_access_rights_handler, methods=["POST"]),
     Route("/api/get_bsl_syntax_help", get_bsl_syntax_help_handler, methods=["POST"]),
-    Route("/api/submit_for_deanonymization", submit_for_deanonymization_handler, methods=["POST"]),
     Route("/api/get_screenshot", get_screenshot_handler, methods=["POST"]),
     Route("/api/restart_1c_session", restart_1c_session_handler, methods=["POST"]),
     Route("/api/close_1c_session", close_1c_session_handler, methods=["POST"]),

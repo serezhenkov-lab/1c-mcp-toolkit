@@ -31,23 +31,15 @@ async def register_host(request):
         tools = body.get('tools')
         if not isinstance(tools, list) or any(not isinstance(t, str) or t not in HOST_TOOLS for t in tools):
             raise ValueError('Invalid server-host capabilities')
-        anon_confirm = body.get('anon_confirm', False)
-        if type(anon_confirm) is not bool:
+        # Legacy hosts requiring a confirmation dialog cannot use this proxy.
+        if body.get('anon_confirm', False) is not False:
             raise ValueError('Invalid confirmation policy')
-        owner = consumer_registry.bind(channel_of(request), 'server_host', identity, frozenset(tools), anon_confirm)
+        owner = consumer_registry.bind(channel_of(request), 'server_host', identity, frozenset(tools))
         consumer_registry.record_activity(owner)
         channel_command_queue._channels.setdefault(owner.channel, CommandQueue())
         from .config import settings
-        # Do not hand out a lease until cold model imports have finished. Some
-        # native imports hold the GIL even in a worker thread; an already waiting
-        # short 1C poll could otherwise time out before its handler starts.
-        # Registration retries share the same owner and initialization task.
-        if settings.anonymization_enabled:
-            from .anonymizer.registry import AnonymizerRegistry
-            await AnonymizerRegistry.get_async(owner.channel)
-            consumer_registry.check(owner)
         return JSONResponse({'version': 1, 'finalization_owner': 'proxy', 'lease': owner.lease,
-                             'generation': owner.generation, 'anonymization': settings.anonymization_enabled,
+                             'generation': owner.generation, 'anonymization': False,
                              'format': settings.response_format})
     except ConsumerChanged as exc:
         return JSONResponse({'error': str(exc)}, status_code=409)

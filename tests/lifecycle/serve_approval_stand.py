@@ -7,7 +7,7 @@ root = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(root))
 run = root / '.local/lifecycle-approval'
 os.environ.update(OPERATION_JOURNAL_DIR=str(run / 'journal'), PORT='17654',
-                  ANONYMIZATION_ENABLED='false', FILE_BRIDGE_ROOT='')
+                  FILE_BRIDGE_ROOT='')
 if '--file' in sys.argv:
     os.environ.update(OPERATION_JOURNAL_DIR=str(run / 'journal-file'), FILE_BRIDGE_ROOT=str(run / 'bridge'),
                       FILE_BRIDGE_CHANNELS='lifecycle-approval')

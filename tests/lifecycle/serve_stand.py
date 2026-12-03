@@ -10,7 +10,6 @@ sys.path.insert(0, str(root))
 run = root / '.local/lifecycle'
 os.environ['OPERATION_JOURNAL_DIR'] = str(run / 'journal')
 os.environ['PORT'] = '17653'
-os.environ['ANONYMIZATION_ENABLED'] = 'false'
 os.environ['FILE_BRIDGE_ROOT'] = ''
 from onec_mcp_toolkit_proxy.server import app
 from starlette.responses import JSONResponse

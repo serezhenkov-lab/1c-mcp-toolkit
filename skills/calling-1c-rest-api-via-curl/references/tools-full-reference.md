@@ -948,61 +948,9 @@ Fields `content_page`, `content_total_pages`, `content_has_more` are present **o
 
 ---
 
-## 10. submit_for_deanonymization — `POST /api/submit_for_deanonymization`
-
-Submit the final user-facing response for de-anonymization display. **Available only when anonymization is enabled.**
-
-> **Note:** This tool returns `{"received": true}` on success (not `{"success": true, "data": ...}`).
-
-### Parameters
-
-| Parameter | Type | Required | Default | Constraints | Description |
-|-----------|------|----------|---------|-------------|-------------|
-| `text` | string | Yes | - | String (empty allowed) | The complete final response text containing anonymization tokens |
-
-### Examples
-
-```sh
-curl -sS --noproxy $BASE_HOST "$BASE_URL/api/submit_for_deanonymization?channel=$CHANNEL" $J \
-  -d '{"text":"Компания [ORG-00001], ИНН [INN-00001], директор: [PER-00001]"}'
-```
-
-Response (success):
-```json
-{
-  "received": true
-}
-```
-
-Error (anonymization disabled):
-```json
-{
-  "success": false,
-  "error": "Tool is not available: anonymization is disabled"
-}
-```
-
-Error (missing or invalid parameter):
-```json
-{
-  "success": false,
-  "error": "Ошибка валидации параметров: Field 'text': ..."
-}
-```
-
-Error (wrong method, built-in mode):
-```json
-{
-  "success": false,
-  "error": "Method not allowed: submit_for_deanonymization requires POST"
-}
-```
-
----
-
 ## 11. restart_1c_session — `POST /api/restart_1c_session`
 
-Restart the current 1C session. A new session starts automatically with the same database and connection settings; anonymization state is preserved. The old session shuts down once the new one is ready.
+Restart the current 1C session. A new session starts automatically with the same database and connection settings. The old session shuts down once the new one is ready.
 
 > **IMPORTANT**: Do NOT call on your own initiative. Only invoke when explicitly instructed by the user or as a defined step in a pipeline specification.
 

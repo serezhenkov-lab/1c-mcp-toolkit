@@ -30,7 +30,6 @@ jobs:
         component:
           - MCPHttpTransport
           - QueryLineageAnalyzer
-          - RegexHelper
           - SyntaxHelpReader
           - ToonConverter
     steps:

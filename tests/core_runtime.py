@@ -15,6 +15,7 @@ async def check(url, check_diagnostics):
             await client.initialize()
             tools = {item.name for item in (await client.list_tools()).tools}
             assert {"execute_code", "execute_query", "set_approval_mode", "get_screenshot"} <= tools
+            assert "submit_for_deanonymization" not in tools
             assert not any(name.startswith("test_") for name in tools)
 
             async def call(tool, **params):
@@ -36,8 +37,13 @@ async def check(url, check_diagnostics):
                 assert reply["success"], reply
                 return reply["data"]
 
+            literal = "[EMAIL-00001]"
+            raw = await call("execute_query", query="ВЫБРАТЬ &Текст КАК Email", params={"Текст": literal})
+            assert raw["success"] and raw["data"] == [{"Email": literal}], raw
+            assert "schema" not in raw or raw["schema"] is None, raw
             for context in ("client", "server"):
                 assert await code("Результат = 6 * 7;", context) == 42
+                assert await code('Результат = "[EMAIL-00001]";', context) == literal
             failure = await call("execute_query", query="ВЫБРАТЬ (")
             assert not failure["success"] and failure["error"], failure
             await query()

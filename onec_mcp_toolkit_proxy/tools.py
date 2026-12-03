@@ -1880,7 +1880,7 @@ RESTART_1C_SESSION_SCHEMA = {
         "Restart the current 1C session — the session that executes 1C tool calls. "
         "A restart is typically required after updating the 1C configuration (metadata, extensions, BSL code) "
         "so the new session picks up the changes. The new session starts automatically with the same database "
-        "and connection settings; anonymization state is preserved. The current session shuts down once the new one is ready. "
+        "and connection settings. The current session shuts down once the new one is ready. "
         "IMPORTANT: Do NOT call this tool on your own initiative. Only invoke it when explicitly instructed — "
         "either by the user directly or as a defined step in a pipeline or task specification. "
         "Never infer that a restart is needed and call it autonomously."
@@ -2187,8 +2187,3 @@ def validate_get_access_rights_params(
         rights_filter=rights_filter,
         roles_filter=roles_filter
     )
-
-
-class SubmitForDeanonymizationParams(BaseModel):
-    """Parameters for submit_for_deanonymization tool."""
-    text: str

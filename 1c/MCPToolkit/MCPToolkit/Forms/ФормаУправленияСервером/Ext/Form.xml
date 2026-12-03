@@ -167,7 +167,7 @@
 									<Title>
 										<v8:item>
 											<v8:lang>ru</v8:lang>
-											<v8:content>MCP-инструменты, анонимизация и формат ответов настраиваются на прокси.</v8:content>
+											<v8:content>MCP-инструменты и формат ответов настраиваются на прокси.</v8:content>
 										</v8:item>
 									</Title>
 									<Width>70</Width>
@@ -360,7 +360,7 @@
 								<Title>
 									<v8:item>
 										<v8:lang>ru</v8:lang>
-										<v8:content>Добавляет в ответ инструмента адрес информационной базы без логина и пароля. Адрес базы не анонимизируется.</v8:content>
+										<v8:content>Добавляет в ответ инструмента адрес информационной базы без логина и пароля.</v8:content>
 									</v8:item>
 								</Title>
 							</ExtendedTooltip>
@@ -671,97 +671,6 @@
 								</CheckBoxField>
 							</ChildItems>
 						</UsualGroup>
-						<UsualGroup name="ГруппаАнонимизации" id="331">
-							<Group>Vertical</Group>
-							<Title>
-								<v8:item>
-									<v8:lang>ru</v8:lang>
-									<v8:content>Анонимизация</v8:content>
-								</v8:item>
-							</Title>
-							<Representation>None</Representation>
-							<ShowTitle>true</ShowTitle>
-							<ExtendedTooltip name="ГруппаАнонимизацииПодсказка" id="332"/>
-							<ChildItems>
-								<CheckBoxField name="ПолеАнонимизация" id="9">
-									<DataPath>Анонимизация</DataPath>
-									<Title>
-										<v8:item>
-											<v8:lang>ru</v8:lang>
-											<v8:content>Использовать анонимизацию</v8:content>
-										</v8:item>
-									</Title>
-									<ExtendedTooltip name="ПодсказкаАнонимизация" id="10"/>
-									<Events>
-										<Event name="ПриИзменении">НастройкаПриИзменении</Event>
-									</Events>
-								</CheckBoxField>
-								<CheckBoxField name="ПолеАгрессивнаяАнонимизация" id="11">
-									<DataPath>АгрессивнаяАнонимизация</DataPath>
-									<Title>
-										<v8:item>
-											<v8:lang>ru</v8:lang>
-											<v8:content>Агрессивная анонимизация</v8:content>
-										</v8:item>
-									</Title>
-									<ExtendedTooltip name="ПодсказкаАгрессивнаяАнонимизация" id="12"/>
-									<Events>
-										<Event name="ПриИзменении">НастройкаПриИзменении</Event>
-									</Events>
-								</CheckBoxField>
-								<CheckBoxField name="ПолеДеанонимизацияЧерезAPI" id="377">
-									<DataPath>ДеанонимизацияЧерезAPI</DataPath>
-									<Title>
-										<v8:item>
-											<v8:lang>ru</v8:lang>
-											<v8:content>Деанонимизация через API</v8:content>
-										</v8:item>
-									</Title>
-									<ExtendedTooltip name="ПодсказкаДеанонимизацияЧерезAPI" id="378">
-										<Title>
-											<v8:item>
-												<v8:lang>ru</v8:lang>
-												<v8:content>Разрешает внешним приложениям заменять токены анонимизации исходными значениями.</v8:content>
-											</v8:item>
-										</Title>
-									</ExtendedTooltip>
-									<Events>
-										<Event name="ПриИзменении">НастройкаПриИзменении</Event>
-									</Events>
-								</CheckBoxField>
-								<InputField name="ПолеСводкаАнонимизации" id="327">
-									<DataPath>СводкаАнонимизации</DataPath>
-									<Title>
-										<v8:item>
-											<v8:lang>ru</v8:lang>
-											<v8:content/>
-										</v8:item>
-									</Title>
-									<ReadOnly>true</ReadOnly>
-									<TitleLocation>None</TitleLocation>
-									<Width>70</Width>
-									<ExtendedTooltip name="ПодсказкаСводкаАнонимизации" id="328"/>
-								</InputField>
-								<InputField name="ПолеСравнениеАнонимизации" id="329">
-									<DataPath>СравнениеАнонимизации</DataPath>
-									<Title>
-										<v8:item>
-											<v8:lang>ru</v8:lang>
-											<v8:content/>
-										</v8:item>
-									</Title>
-									<ReadOnly>true</ReadOnly>
-									<TitleLocation>None</TitleLocation>
-									<Width>70</Width>
-									<ExtendedTooltip name="ПодсказкаСравнениеАнонимизации" id="330"/>
-								</InputField>
-								<Button name="КнопкаКопироватьПравила" id="214">
-									<Type>UsualButton</Type>
-									<CommandName>Form.Command.КопироватьПравила</CommandName>
-									<ExtendedTooltip name="ПодсказкаКопироватьПравила" id="215"/>
-								</Button>
-							</ChildItems>
-						</UsualGroup>
 						<UsualGroup name="ГруппаРасписания" id="337">
 							<Group>Vertical</Group>
 							<Title>
@@ -945,16 +854,6 @@
 				</v8:StringQualifiers>
 			</Type>
 		</Attribute>
-		<Attribute name="Анонимизация" id="6">
-			<Type>
-				<v8:Type>xs:boolean</v8:Type>
-			</Type>
-		</Attribute>
-		<Attribute name="АгрессивнаяАнонимизация" id="7">
-			<Type>
-				<v8:Type>xs:boolean</v8:Type>
-			</Type>
-		</Attribute>
 		<Attribute name="РазрешитьЗапись" id="10">
 			<Type>
 				<v8:Type>xs:boolean</v8:Type>
@@ -1112,16 +1011,6 @@
 				<v8:Type>xs:string</v8:Type>
 			</Type>
 		</Attribute>
-		<Attribute name="СводкаАнонимизации" id="50">
-			<Type>
-				<v8:Type>xs:string</v8:Type>
-			</Type>
-		</Attribute>
-		<Attribute name="СравнениеАнонимизации" id="51">
-			<Type>
-				<v8:Type>xs:string</v8:Type>
-			</Type>
-		</Attribute>
 		<Attribute name="ПотокЖурнала" id="52">
 			<Type>
 				<v8:Type>xs:string</v8:Type>
@@ -1155,11 +1044,6 @@
 		<Attribute name="РежимПодключенияКомпонент" id="376">
 			<Type>
 				<v8:Type>xs:string</v8:Type>
-			</Type>
-		</Attribute>
-		<Attribute name="ДеанонимизацияЧерезAPI" id="379">
-			<Type>
-				<v8:Type>xs:boolean</v8:Type>
 			</Type>
 		</Attribute>
 	</Attributes>
@@ -1268,15 +1152,6 @@
 				</v8:item>
 			</Title>
 			<Action>Обновить</Action>
-		</Command>
-		<Command name="КопироватьПравила" id="8">
-			<Title>
-				<v8:item>
-					<v8:lang>ru</v8:lang>
-					<v8:content>Скопировать правила анонимизации из клиентских настроек</v8:content>
-				</v8:item>
-			</Title>
-			<Action>КопироватьПравила</Action>
 		</Command>
 		<Command name="НастроитьРасписание" id="9">
 			<Title>
