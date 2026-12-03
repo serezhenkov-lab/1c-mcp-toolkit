@@ -150,17 +150,6 @@
 												<Event name="ПриИзменении">НастройкаПриИзменении</Event>
 											</Events>
 										</InputField>
-										<Button name="КнопкаСгенерироватьКанал" id="349">
-											<Type>UsualButton</Type>
-											<Title>
-												<v8:item>
-													<v8:lang>ru</v8:lang>
-													<v8:content>Сгенерировать</v8:content>
-												</v8:item>
-											</Title>
-											<CommandName>Form.Command.СгенерироватьКанал</CommandName>
-											<ExtendedTooltip name="КнопкаСгенерироватьКаналПодсказка" id="350"/>
-										</Button>
 									</ChildItems>
 								</UsualGroup>
 								<LabelDecoration name="НадписьНастройкиПрокси" id="224">
@@ -1062,9 +1051,6 @@
 				</v8:item>
 			</ToolTip>
 			<Action>ОбновитьАдресаСервера</Action>
-		</Command>
-		<Command name="СгенерироватьКанал" id="10">
-			<Action>СгенерироватьКанал</Action>
 		</Command>
 		<Command name="СгенерироватьТокен" id="11">
 			<Action>СгенерироватьТокен</Action>

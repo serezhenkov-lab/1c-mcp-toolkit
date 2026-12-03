@@ -110,7 +110,7 @@ Harness размещает прокси, изолированное окруже
 `1629166-catest` и адрес:
 
 ```text
-file://\\tsclient\C\1C\tools\ai\mcp\1c-mcp-toolkit\exchange\1629166-catest
+file://\\tsclient\C\1C\tools\ai\mcp\1c-mcp-toolkit\exchange
 ```
 
 MCP проекта подключается к:
