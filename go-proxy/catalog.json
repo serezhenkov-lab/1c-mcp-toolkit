@@ -182,7 +182,7 @@
   },
   {
     "name": "execute_code",
-    "description": "\nExecute arbitrary code in 1C language.\n\nThe execution context is controlled by the execution_context parameter:\n- 'server' (default): code runs in НаСервереБезКонтекста — DB access, 1C objects, no form context.\n- 'client': code runs in НаКлиенте — form attributes (ЭтаФорма), UI functions, no DB queries.\n\nThe result is returned from the 'Результат' (Result) variable as JSON or TOON format.\n\nImportant limitations (code is executed as a statement block, not a full module):\n- Do NOT declare procedures/functions (`Процедура/Функция`) inside the snippet.\n- Do NOT use `Возврат` (Return). Instead assign a value to `Результат`.\n\nThe connected 1C processing decides whether to deny, ask, or allow execution.\n\nArgs:\n    ctx: MCP Context (injected automatically)\n    code: The 1C code to execute. Use 'Результат = ...' to return a value.\n    execution_context: Optional['server'|'client'], default='server'.\n\nReturns:\n    Dictionary with:\n    - success: Boolean indicating if the code executed successfully\n    - data: The value of 'Результат' variable in JSON or TOON format (if successful)\n    - error: Error message with line number (if failed)\n\nExample:\n    execute_code(code=\"Результат = ТекущаяДата();\")\n    execute_code(code=\"Результат = ЭтаФорма.Наименование;\", execution_context=\"client\")\n",
+    "description": "\nExecute arbitrary code in 1C language.\n\nThe execution context is controlled by the execution_context parameter:\n- 'server' (default): code runs in НаСервереБезКонтекста — DB access, 1C objects, no form context.\n- 'client': code runs in НаКлиенте — form attributes (ЭтаФорма), UI functions, no DB queries.\n\nThe result is returned from the 'Результат' (Result) variable as JSON or TOON format.\n\nImportant limitations (code is executed as a statement block, not a full module):\n- Do NOT declare procedures/functions (`Процедура/Функция`) inside the snippet.\n- Do NOT use `Возврат` (Return). Instead assign a value to `Результат`.\n\nThe connected 1C processing decides whether to deny, ask, or allow execution.\n\nArgs:\n    ctx: MCP Context (injected automatically)\n    code: The 1C code to execute. Use 'Результат = ...' to return a value.\n    execution_context: Optional['server'|'client'], default='server'.\n\nReturns:\n    Dictionary with:\n    - success: Boolean indicating if the code executed successfully\n    - data: The value of 'Результат' variable in JSON or TOON format (if successful)\n    - messages: Current call's 1C message texts for server code run through the open form, including on error, when capture is available\n    - error: Error message with line number (if failed)\n\nExample:\n    execute_code(code=\"Результат = ТекущаяДата();\")\n    execute_code(code=\"Результат = ЭтаФорма.Наименование;\", execution_context=\"client\")\n",
     "inputSchema": {
       "properties": {
         "code": {
@@ -209,6 +209,14 @@
       "properties": {
         "result": {
           "additionalProperties": true,
+          "properties": {
+            "messages": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
+          },
           "title": "Result",
           "type": "object"
         }
