@@ -1,0 +1,142 @@
+[
+  {
+    "visible_before_stop": {
+      "id": "<UUID-1>",
+      "tool": "debug_wait_for_stop",
+      "status": "Выполняется",
+      "duration": "",
+      "time": "14:02:42",
+      "started": "06.12.2026 14:02:42",
+      "finished": "",
+      "request": "{\n    \"session_number\": 1,\n    \"arguments\": {}\n}",
+      "response": "",
+      "summary": "Сеанс 1С № 1"
+    }
+  },
+  {
+    "finished_rows": [
+      {
+        "id": "<UUID-2>",
+        "tool": "debug_status",
+        "status": "Выполнено",
+        "duration": "15 мс",
+        "time": "14:02:42",
+        "started": "06.12.2026 14:02:42",
+        "finished": "06.12.2026 14:02:42",
+        "request": "{\n    \"session_number\": 1,\n    \"arguments\": {}\n}",
+        "response": "{\n    \"success\": true,\n    \"http_status\": 200,\n    \"execution_ms\": 15,\n    \"data\": {\n        \"target\": {\n            \"target_type\": \"Client\",\n            \"target_id\": \"<UUID-3>\",\n            \"session_number\": 1\n        },\n        \"available\": true,\n        \"attached\": false\n    }\n}",
+        "summary": "Сеанс 1С № 1. Отладка доступна"
+      },
+      {
+        "id": "<UUID-4>",
+        "tool": "debug_attach",
+        "status": "Выполнено",
+        "duration": "19 мс",
+        "time": "14:02:42",
+        "started": "06.12.2026 14:02:42",
+        "finished": "06.12.2026 14:02:42",
+        "request": "{\n    \"session_number\": 1,\n    \"arguments\": {}\n}",
+        "response": "{\n    \"success\": true,\n    \"http_status\": 200,\n    \"execution_ms\": 19,\n    \"data\": {\n        \"target_type\": \"Client\",\n        \"target_id\": \"<UUID-3>\",\n        \"session_number\": 1\n    }\n}",
+        "summary": "Сеанс 1С № 1. Предмет отладки подключён"
+      },
+      {
+        "id": "<UUID-5>",
+        "tool": "debug_set_breakpoint",
+        "status": "Выполнено",
+        "duration": "2 мс",
+        "time": "14:02:42",
+        "started": "06.12.2026 14:02:42",
+        "finished": "06.12.2026 14:02:42",
+        "request": "{\n    \"session_number\": 1,\n    \"arguments\": {\n        \"object_id\": \"<UUID-6>\",\n        \"line\": 9\n    }\n}",
+        "response": "{\n    \"success\": true,\n    \"http_status\": 200,\n    \"execution_ms\": 2,\n    \"data\": {\n        \"object_id\": \"<UUID-6>\",\n        \"line\": 9\n    }\n}",
+        "summary": "Сеанс 1С № 1. Точка на строке 9"
+      },
+      {
+        "id": "<UUID-1>",
+        "tool": "debug_wait_for_stop",
+        "status": "Выполнено",
+        "duration": "3145 мс",
+        "time": "14:02:42",
+        "started": "06.12.2026 14:02:42",
+        "finished": "06.12.2026 14:02:45",
+        "request": "{\n    \"session_number\": 1,\n    \"arguments\": {}\n}",
+        "response": "{\n    \"success\": true,\n    \"http_status\": 200,\n    \"execution_ms\": 3145,\n    \"data\": {\n        \"target_id\": \"<UUID-3>\",\n        \"frame\": {\n            \"module\": {\n                \"property_id\": \"<UUID-7>\",\n                \"object_id\": \"<UUID-6>\"\n            },\n            \"line\": 9\n        },\n        \"configured_breakpoint\": true\n    }\n}",
+        "summary": "Сеанс 1С № 1. Остановка на строке 9"
+      },
+      {
+        "id": "<UUID-8>",
+        "tool": "debug_get_call_stack",
+        "status": "Выполнено",
+        "duration": "4 мс",
+        "time": "14:02:45",
+        "started": "06.12.2026 14:02:45",
+        "finished": "06.12.2026 14:02:45",
+        "request": "{\n    \"session_number\": 1,\n    \"arguments\": {}\n}",
+        "response": "{\n    \"success\": true,\n    \"http_status\": 200,\n    \"execution_ms\": 4,\n    \"data\": {\n        \"frames\": [\n            {\n                \"module\": {\n                    \"property_id\": \"<UUID-7>\",\n                    \"object_id\": \"<UUID-6>\"\n                },\n                \"line\": 9\n            },\n            {\n                \"module\": {\n                    \"property_id\": \"<UUID-7>\",\n                    \"object_id\": \"<UUID-6>\"\n                },\n                \"line\": 2\n            },\n            {\n                \"module\": {\n                    \"property_id\": \"<UUID-9>\",\n                    \"object_id\": \"<UUID-10>\"\n                },\n                \"line\": 29\n            }\n        ],\n        \"frame_count\": 3\n    }\n}",
+        "summary": "Сеанс 1С № 1. Кадров в стеке 3"
+      },
+      {
+        "id": "<UUID-11>",
+        "tool": "debug_get_variables",
+        "status": "Выполнено",
+        "duration": "55 мс",
+        "time": "14:02:45",
+        "started": "06.12.2026 14:02:45",
+        "finished": "06.12.2026 14:02:45",
+        "request": "{\n    \"session_number\": 1,\n    \"arguments\": {}\n}",
+        "response": "{\n    \"success\": true,\n    \"http_status\": 200,\n    \"execution_ms\": 55,\n    \"data\": {\n        \"variables\": [\n            {\n                \"type\": \"Число\",\n                \"name\": \"Количество\"\n            },\n            {\n                \"type\": \"Строка\",\n                \"name\": \"Метка\"\n            },\n            {\n                \"type\": \"Число\",\n                \"name\": \"Удвоено\"\n            },\n            {\n                \"type\": \"Строка\",\n                \"name\": \"Описание\"\n            }\n        ],\n        \"variable_count\": 4,\n        \"frame\": {\n            \"module\": {\n                \"property_id\": \"<UUID-7>\",\n                \"object_id\": \"<UUID-6>\"\n            },\n            \"line\": 9\n        },\n        \"delivery\": \"response\"\n    }\n}",
+        "summary": "Сеанс 1С № 1. Локальных переменных 4"
+      },
+      {
+        "id": "<UUID-12>",
+        "tool": "debug_continue",
+        "status": "Выполнено",
+        "duration": "5 мс",
+        "time": "14:02:45",
+        "started": "06.12.2026 14:02:45",
+        "finished": "06.12.2026 14:02:45",
+        "request": "{\n    \"session_number\": 1,\n    \"arguments\": {}\n}",
+        "response": "{\n    \"success\": true,\n    \"http_status\": 200,\n    \"execution_ms\": 5,\n    \"data\": {\n        \"success\": true\n    }\n}",
+        "summary": "Сеанс 1С № 1"
+      },
+      {
+        "id": "<UUID-13>",
+        "tool": "debug_clear_breakpoint",
+        "status": "Выполнено",
+        "duration": "27 мс",
+        "time": "14:02:45",
+        "started": "06.12.2026 14:02:45",
+        "finished": "06.12.2026 14:02:46",
+        "request": "{\n    \"session_number\": 1,\n    \"arguments\": {}\n}",
+        "response": "{\n    \"success\": true,\n    \"http_status\": 200,\n    \"execution_ms\": 27,\n    \"data\": {\n        \"success\": true\n    }\n}",
+        "summary": "Сеанс 1С № 1"
+      },
+      {
+        "id": "<UUID-14>",
+        "tool": "debug_detach",
+        "status": "Выполнено",
+        "duration": "6 мс",
+        "time": "14:02:46",
+        "started": "06.12.2026 14:02:46",
+        "finished": "06.12.2026 14:02:46",
+        "request": "{\n    \"session_number\": 1,\n    \"arguments\": {}\n}",
+        "response": "{\n    \"success\": true,\n    \"http_status\": 200,\n    \"execution_ms\": 6,\n    \"data\": {\n        \"success\": true\n    }\n}",
+        "summary": "Сеанс 1С № 1"
+      },
+      {
+        "id": "<UUID-15>",
+        "tool": "debug_get_variables",
+        "status": "Ошибка",
+        "duration": "16 мс",
+        "time": "14:02:46",
+        "started": "06.12.2026 14:02:46",
+        "finished": "06.12.2026 14:02:46",
+        "request": "{\n    \"session_number\": 1,\n    \"arguments\": {}\n}",
+        "response": "{\n    \"success\": false,\n    \"http_status\": 200,\n    \"execution_ms\": 16,\n    \"error\": \"attach from this embedded MCP session first\"\n}",
+        "summary": "Сеанс 1С № 1. attach from this embedded MCP session first"
+      }
+    ],
+    "result_after_continue": "PILOT-OK:42",
+    "ordinary_query": 9042
+  }
+]

@@ -45,6 +45,7 @@ const wchar_t* MCPHttpTransportComponent::method_names_en_[] = {
     L"SendSSEEventAndWait",
     L"ConfigureDebug",
     L"SetDebugToken",
+    L"DrainDebugJournal",
 };
 
 const wchar_t* MCPHttpTransportComponent::method_names_ru_[] = {
@@ -63,6 +64,7 @@ const wchar_t* MCPHttpTransportComponent::method_names_ru_[] = {
     L"ОтправитьSSEСобытиеИОжидать",
     L"НастроитьОтладку",
     L"УстановитьТокенОтладки",
+    L"ЗабратьЖурналОтладки",
 };
 
 // ============================================================================
@@ -269,6 +271,7 @@ long MCPHttpTransportComponent::GetNParams(const long lMethodNum) {
         case eMethodSendSSEEventAndWait: return 5;
         case eMethodConfigureDebug: return 3;
         case eMethodSetDebugToken: return 1;
+        case eMethodDrainDebugJournal: return 0;
         case eMethodStop:             return 0;
         case eMethodSendResponse:     return 4;  // requestId, statusCode, headersJson, body
         case eMethodSendSSEEvent:     return 4;  // requestId, eventData, headersJson, eventType
@@ -373,6 +376,8 @@ bool MCPHttpTransportComponent::CallFunction(const long lMethodNum, tVariant* pv
             TV_BOOL(pvarRetValue) = transport_.SetDebugToken(WStringToUTF8(GetWStringFromVariant(&paParams[0])));
             return true;
         }
+        case eMethodDrainDebugJournal:
+            return SetWStringToVariant(pvarRetValue, UTF8ToWString(transport_.DrainDebugJournal()));
         case eMethodStop: {
             bool result = transport_.Stop();
             TV_VT(pvarRetValue) = VTYPE_BOOL;

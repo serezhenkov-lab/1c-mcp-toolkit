@@ -11,6 +11,7 @@
 #include <mutex>
 #include <memory>
 #include <unordered_set>
+#include <deque>
 
 // Forward declare httplib types to avoid including heavy header here
 namespace httplib {
@@ -40,6 +41,7 @@ public:
     std::string WaitNextEvent(int timeout_ms);
     std::string ConfigureDebug(int proxy_port, int session_number, const std::string& token);
     bool SetDebugToken(const std::string& token);
+    std::string DrainDebugJournal();
 
     // Stop HTTP server
     bool Stop();
@@ -85,6 +87,8 @@ private:
     // Route handlers
     void HandleMCPPost(const httplib::Request& req, httplib::Response& res);
     bool HandleDebugCall(const httplib::Request& req, httplib::Response& res);
+    bool BeginDebugJournal(const std::string& id, std::string event);
+    void FinishDebugJournal(const std::string& id, std::string event);
     void TrackDebugSession(const httplib::Request& req, const httplib::Response& res);
     void CloseDebugSession(const httplib::Request& req);
     void HandleMCPGet(const httplib::Request& req, httplib::Response& res);
@@ -167,6 +171,14 @@ private:
     std::mutex debug_mutex_;
     DebugBinding debug_;
     std::unordered_set<std::string> debug_sessions_;
+    struct DebugJournalCall {
+        std::string id;
+        std::string started;
+        std::string finished;
+        bool announced = false;
+    };
+    std::deque<DebugJournalCall> debug_journal_;
+    unsigned debug_journal_dropped_ = 0;
 
     std::atomic<int> request_timeout_sec_{180};
     std::atomic<int> max_concurrent_{10};

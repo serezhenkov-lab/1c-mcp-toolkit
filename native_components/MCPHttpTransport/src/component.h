@@ -79,6 +79,7 @@ private:
         eMethodSendSSEEventAndWait,
         eMethodConfigureDebug,
         eMethodSetDebugToken,
+        eMethodDrainDebugJournal,
         eMethodLast
     };
 
