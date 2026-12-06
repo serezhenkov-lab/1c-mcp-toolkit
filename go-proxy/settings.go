@@ -18,6 +18,7 @@ var validChannel = regexp.MustCompile("^[A-Za-z0-9_-]{1,64}$")
 type settings struct {
 	Port              int      `json:"port"`
 	Channels          []string `json:"channels"`
+	debugPort         int
 	exchange, journal string
 }
 
@@ -31,6 +32,7 @@ func readSettings() (settings, error) {
 	flag.StringVar(&fileName, "file-channel", "", "override configured file channels with one channel")
 	flag.StringVar(&root, "exchange", "", "file exchange root (default: exchange beside config)")
 	flag.StringVar(&journalPath, "journal-copy", "", "path to operations.sqlite3")
+	flag.IntVar(&cfg.debugPort, "debug-dbgs-port", 0, "enable experimental /debug/mcp for a local dbgs port")
 	flag.Parse()
 	exe, err := os.Executable()
 	if err != nil {
@@ -55,6 +57,9 @@ func readSettings() (settings, error) {
 	}
 	if cfg.Port < 1 || cfg.Port > 65535 {
 		return cfg, errors.New("invalid port")
+	}
+	if cfg.debugPort < 0 || cfg.debugPort > 65535 || cfg.debugPort == cfg.Port {
+		return cfg, errors.New("invalid debug-dbgs-port")
 	}
 	if httpName != "" && !validChannel.MatchString(httpName) {
 		return cfg, errors.New("invalid HTTP channel")

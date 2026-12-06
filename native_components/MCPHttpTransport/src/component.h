@@ -77,6 +77,8 @@ private:
         eMethodWaitMilliseconds,
         eMethodSendResponseAndWait,
         eMethodSendSSEEventAndWait,
+        eMethodConfigureDebug,
+        eMethodSetDebugToken,
         eMethodLast
     };
 

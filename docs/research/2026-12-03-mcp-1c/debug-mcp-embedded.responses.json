@@ -1,0 +1,161 @@
+[
+  {
+    "catalog_a": [
+      "close_1c_session",
+      "debug_attach",
+      "debug_clear_breakpoint",
+      "debug_continue",
+      "debug_detach",
+      "debug_get_call_stack",
+      "debug_get_variables",
+      "debug_set_breakpoint",
+      "debug_status",
+      "debug_wait_for_stop",
+      "execute_code",
+      "execute_query",
+      "find_references_to_object",
+      "get_access_rights",
+      "get_bsl_syntax_help",
+      "get_event_log",
+      "get_link_of_object",
+      "get_metadata",
+      "get_object_by_link",
+      "get_screenshot",
+      "restart_1c_session",
+      "set_approval_mode"
+    ],
+    "catalog_b": [
+      "close_1c_session",
+      "debug_attach",
+      "debug_clear_breakpoint",
+      "debug_continue",
+      "debug_detach",
+      "debug_get_call_stack",
+      "debug_get_variables",
+      "debug_set_breakpoint",
+      "debug_status",
+      "debug_wait_for_stop",
+      "execute_code",
+      "execute_query",
+      "find_references_to_object",
+      "get_access_rights",
+      "get_bsl_syntax_help",
+      "get_event_log",
+      "get_link_of_object",
+      "get_metadata",
+      "get_object_by_link",
+      "get_screenshot",
+      "restart_1c_session",
+      "set_approval_mode"
+    ]
+  },
+  {
+    "ordinary_query_via_a_mcp": 9042
+  },
+  {
+    "status_a": {
+      "attached": false,
+      "available": true,
+      "target": {
+        "target_id": "<UUID-1>",
+        "target_type": "Client",
+        "session_number": 1
+      }
+    },
+    "status_b": {
+      "attached": false,
+      "available": true,
+      "target": {
+        "target_id": "<UUID-2>",
+        "target_type": "Client",
+        "session_number": 2
+      }
+    }
+  },
+  {
+    "attached_using_a_mcp": {
+      "target_id": "<UUID-1>",
+      "target_type": "Client",
+      "session_number": 1
+    }
+  },
+  {
+    "b_rejected_a_mcp_session_id": 404,
+    "b_cannot_continue_a": true
+  },
+  {
+    "a_stop": {
+      "target_id": "<UUID-1>",
+      "frame": {
+        "module": {
+          "object_id": "<UUID-3>",
+          "property_id": "<UUID-4>"
+        },
+        "line": 9
+      },
+      "configured_breakpoint": true
+    },
+    "a_stack": {
+      "frames": [
+        {
+          "module": {
+            "object_id": "<UUID-3>",
+            "property_id": "<UUID-4>"
+          },
+          "line": 9
+        },
+        {
+          "module": {
+            "object_id": "<UUID-3>",
+            "property_id": "<UUID-4>"
+          },
+          "line": 2
+        },
+        {
+          "module": {
+            "object_id": "<UUID-5>",
+            "property_id": "<UUID-6>"
+          },
+          "line": 29
+        }
+      ]
+    },
+    "a_locals": {
+      "frame": {
+        "module": {
+          "object_id": "<UUID-3>",
+          "property_id": "<UUID-4>"
+        },
+        "line": 9
+      },
+      "variables": [
+        {
+          "name": "Количество",
+          "type": "Число",
+          "value": "21"
+        },
+        {
+          "name": "Метка",
+          "type": "Строка",
+          "value": "\"PILOT\""
+        },
+        {
+          "name": "Удвоено",
+          "type": "Число",
+          "value": "42"
+        },
+        {
+          "name": "Описание",
+          "type": "Строка",
+          "value": "\"PILOT-OK\""
+        }
+      ],
+      "delivery": "response"
+    },
+    "b_completed_while_a_stopped": "PILOT-OK:42"
+  },
+  {
+    "a_after_mcp_continue": "PILOT-OK:42",
+    "a_after_mcp_detach": "PILOT-OK:42"
+  }
+]

@@ -43,6 +43,8 @@ const wchar_t* MCPHttpTransportComponent::method_names_en_[] = {
     L"WaitMilliseconds",
     L"SendResponseAndWait",
     L"SendSSEEventAndWait",
+    L"ConfigureDebug",
+    L"SetDebugToken",
 };
 
 const wchar_t* MCPHttpTransportComponent::method_names_ru_[] = {
@@ -59,6 +61,8 @@ const wchar_t* MCPHttpTransportComponent::method_names_ru_[] = {
     L"ОжидатьМиллисекунды",
     L"ОтправитьОтветИОжидать",
     L"ОтправитьSSEСобытиеИОжидать",
+    L"НастроитьОтладку",
+    L"УстановитьТокенОтладки",
 };
 
 // ============================================================================
@@ -263,6 +267,8 @@ long MCPHttpTransportComponent::GetNParams(const long lMethodNum) {
         case eMethodWaitMilliseconds: return 1;
         case eMethodSendResponseAndWait: return 5;
         case eMethodSendSSEEventAndWait: return 5;
+        case eMethodConfigureDebug: return 3;
+        case eMethodSetDebugToken: return 1;
         case eMethodStop:             return 0;
         case eMethodSendResponse:     return 4;  // requestId, statusCode, headersJson, body
         case eMethodSendSSEEvent:     return 4;  // requestId, eventData, headersJson, eventType
@@ -348,6 +354,25 @@ bool MCPHttpTransportComponent::CallFunction(const long lMethodNum, tVariant* pv
             return true;
         }
 
+        case eMethodConfigureDebug: {
+            if (lSizeArray != 3 || TV_VT(&paParams[2]) != VTYPE_PWSTR) return false;
+            const auto number = [](tVariant& value) -> int {
+                if (TV_VT(&value) == VTYPE_I4) return TV_I4(&value);
+                if (TV_VT(&value) == VTYPE_R8 && TV_R8(&value) >= 1
+                    && TV_R8(&value) <= 2147483647 && std::floor(TV_R8(&value)) == TV_R8(&value))
+                    return static_cast<int>(TV_R8(&value));
+                return 0;
+            };
+            const auto catalog = transport_.ConfigureDebug(number(paParams[0]), number(paParams[1]),
+                WStringToUTF8(GetWStringFromVariant(&paParams[2])));
+            return SetWStringToVariant(pvarRetValue, UTF8ToWString(catalog));
+        }
+        case eMethodSetDebugToken: {
+            if (lSizeArray != 1 || TV_VT(&paParams[0]) != VTYPE_PWSTR) return false;
+            TV_VT(pvarRetValue) = VTYPE_BOOL;
+            TV_BOOL(pvarRetValue) = transport_.SetDebugToken(WStringToUTF8(GetWStringFromVariant(&paParams[0])));
+            return true;
+        }
         case eMethodStop: {
             bool result = transport_.Stop();
             TV_VT(pvarRetValue) = VTYPE_BOOL;

@@ -4,6 +4,7 @@
 // Define before including httplib
 #define CPPHTTPLIB_NO_EXCEPTIONS
 #include "httplib.h"
+#include <nlohmann/json.hpp>
 
 #include <sstream>
 #include <random>
@@ -29,6 +30,34 @@
 #endif
 
 namespace mcp {
+
+namespace {
+constexpr auto debug_path = "/internal/embedded-debug";
+
+bool DebugAuthorized(const httplib::Request& req, const std::string& token) {
+    if (token.empty()) return req.remote_addr == "127.0.0.1" || req.remote_addr == "::1";
+    auto authorization = req.get_header_value("Authorization");
+    if (authorization.size() < 7) return false;
+    auto scheme = authorization.substr(0, 7);
+    std::transform(scheme.begin(), scheme.end(), scheme.begin(),
+                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    const auto first = authorization.find_first_not_of(" \t", 7);
+    const auto last = authorization.find_last_not_of(" \t");
+    return scheme == "bearer " && first != std::string::npos
+        && authorization.compare(first, last - first + 1, token) == 0;
+}
+
+void ConfigureDebugClient(httplib::Client& client, int read_timeout) {
+    client.set_connection_timeout(1);
+    client.set_read_timeout(read_timeout);
+    client.set_write_timeout(3);
+}
+
+httplib::Headers DebugHeaders(int session_number, const std::string& binding_id, const std::string& session) {
+    return {{"X-Toolkit-Debug-Session", std::to_string(session_number)},
+            {"X-Toolkit-Debug-Binding", binding_id}, {"Mcp-Session-Id", session}};
+}
+} // namespace
 
 HttpTransport::HttpTransport() = default;
 
@@ -80,6 +109,7 @@ bool HttpTransport::StartLocked(int port, const std::string& bind_address,
 
     // DELETE /mcp — session termination (accepts /mcp and /mcp/)
     server_->Delete(R"(/mcp/?)", [this](const httplib::Request& req, httplib::Response& res) {
+        CloseDebugSession(req);
         HandleRequest(req, res, "REQUEST");
     });
 
@@ -157,6 +187,18 @@ bool HttpTransport::StopLocked() {
 
     server_.reset();
     running_.store(false);
+    DebugBinding binding;
+    {
+        std::lock_guard<std::mutex> lock(debug_mutex_);
+        binding = std::move(debug_);
+        debug_ = {};
+        debug_sessions_.clear();
+    }
+    if (binding.proxy_port) {
+        httplib::Client client("127.0.0.1", binding.proxy_port);
+        ConfigureDebugClient(client, 9);
+        client.Delete(debug_path, DebugHeaders(binding.session_number, binding.id, ""));
+    }
     return true;
 }
 
@@ -289,7 +331,91 @@ std::string HttpTransport::GetLocalAddresses() {
 // Route handlers
 // ============================================================================
 
+std::string HttpTransport::ConfigureDebug(int proxy_port, int session_number, const std::string& token) {
+    if (proxy_port < 1 || proxy_port > 65535 || proxy_port == port_ || session_number < 1) return {};
+    httplib::Client client("127.0.0.1", proxy_port);
+    ConfigureDebugClient(client, 2);
+    auto catalog = client.Get(debug_path);
+    if (!catalog || catalog->status != 200) return {};
+    const auto document = nlohmann::json::parse(catalog->body, nullptr, false);
+    if (!document.is_object() || !document.contains("tools") || !document["tools"].is_array()) return {};
+    std::lock_guard<std::mutex> lock(debug_mutex_);
+    if (stopped_ || debug_.proxy_port) return {};
+    debug_ = {proxy_port, session_number, GenerateUUID(), token};
+    return catalog->body;
+}
+
+bool HttpTransport::SetDebugToken(const std::string& token) {
+    std::lock_guard<std::mutex> lock(debug_mutex_);
+    if (!debug_.proxy_port) return false;
+    debug_.token = token;
+    return true;
+}
+
+bool HttpTransport::HandleDebugCall(const httplib::Request& req, httplib::Response& res) {
+    DebugBinding binding;
+    bool valid_session = false;
+    const auto session = req.get_header_value("Mcp-Session-Id");
+    {
+        std::lock_guard<std::mutex> lock(debug_mutex_);
+        if (!debug_.proxy_port) return false;
+        binding = debug_;
+        valid_session = debug_sessions_.count(session) != 0;
+    }
+    const auto document = nlohmann::json::parse(req.body, nullptr, false);
+    if (!document.is_object() || !document.contains("method") || document["method"] != "tools/call"
+        || !document.contains("params") || !document["params"].is_object()) return false;
+    const auto& params = document["params"];
+    if (!params.contains("name") || !params["name"].is_string()
+        || params["name"].get_ref<const std::string&>().rfind("debug_", 0) != 0) return false;
+    if (!DebugAuthorized(req, binding.token)) {
+        res.set_header("WWW-Authenticate", "Bearer");
+        SendErrorResponse(res, 401, "Unauthorized");
+        return true;
+    }
+    if (!valid_session) {
+        SendErrorResponse(res, 404, "Unknown MCP session");
+        return true;
+    }
+    httplib::Client client("127.0.0.1", binding.proxy_port);
+    ConfigureDebugClient(client, 23);
+    auto result = client.Post(debug_path, DebugHeaders(binding.session_number, binding.id, session),
+                              req.body, "application/json");
+    if (!result) {
+        SendErrorResponse(res, 503, "Toolkit debug proxy unavailable");
+        return true;
+    }
+    res.status = result->status;
+    res.set_header("Mcp-Session-Id", session);
+    res.set_content(result->body, result->get_header_value("Content-Type"));
+    return true;
+}
+
+void HttpTransport::TrackDebugSession(const httplib::Request& req, const httplib::Response& res) {
+    if (res.status != 200 || req.has_header("Mcp-Session-Id") || !res.has_header("Mcp-Session-Id")) return;
+    std::lock_guard<std::mutex> lock(debug_mutex_);
+    debug_sessions_.insert(res.get_header_value("Mcp-Session-Id"));
+}
+
+void HttpTransport::CloseDebugSession(const httplib::Request& req) {
+    const auto session = req.get_header_value("Mcp-Session-Id");
+    DebugBinding binding;
+    {
+        std::lock_guard<std::mutex> lock(debug_mutex_);
+        if (!debug_.proxy_port) {
+            debug_sessions_.erase(session);
+            return;
+        }
+        if (!DebugAuthorized(req, debug_.token) || !debug_sessions_.erase(session)) return;
+        binding = debug_;
+    }
+    httplib::Client client("127.0.0.1", binding.proxy_port);
+    ConfigureDebugClient(client, 9);
+    client.Delete(debug_path, DebugHeaders(binding.session_number, binding.id, session));
+}
+
 void HttpTransport::HandleMCPPost(const httplib::Request& req, httplib::Response& res) {
+    if (HandleDebugCall(req, res)) return;
     auto pending = Admit(req, res, true);
     if (!pending) return;
     if (!Deliver("MCP_POST", pending)) {
@@ -301,6 +427,7 @@ void HttpTransport::HandleMCPPost(const httplib::Request& req, httplib::Response
 
     // Wait for 1C decision (blocks this httplib thread)
     bool deferred_cleanup = WaitForResponse(pending, res);
+    TrackDebugSession(req, res);
 
     if (!deferred_cleanup) {
         // Normal response or timeout — clean up immediately

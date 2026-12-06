@@ -56,6 +56,22 @@ set(HTTPLIB_PATCHED_DIR "${CMAKE_CURRENT_BINARY_DIR}/patched-httplib")
 file(MAKE_DIRECTORY "${HTTPLIB_PATCHED_DIR}")
 file(WRITE "${HTTPLIB_PATCHED_DIR}/httplib.h" "${HTTPLIB_SOURCE}")
 
+set(MCP_JSON_INCLUDE "${CMAKE_CURRENT_SOURCE_DIR}/../QueryLineageAnalyzer/include")
+if(NOT EXISTS "${MCP_JSON_INCLUDE}/nlohmann/json.hpp")
+    set(MCP_JSON_INCLUDE "${CMAKE_CURRENT_BINARY_DIR}/json-include")
+    if(NOT EXISTS "${MCP_JSON_INCLUDE}/nlohmann/json.hpp")
+        file(DOWNLOAD
+            "https://raw.githubusercontent.com/nlohmann/json/v3.12.0/single_include/nlohmann/json.hpp"
+            "${MCP_JSON_INCLUDE}/nlohmann/json.hpp" STATUS MCP_JSON_DOWNLOAD TLS_VERIFY ON)
+        list(GET MCP_JSON_DOWNLOAD 0 MCP_JSON_STATUS)
+        if(NOT MCP_JSON_STATUS EQUAL 0)
+            file(REMOVE "${MCP_JSON_INCLUDE}/nlohmann/json.hpp")
+            message(FATAL_ERROR "Failed to download nlohmann/json: ${MCP_JSON_DOWNLOAD}")
+        endif()
+    endif()
+endif()
+include_directories("${MCP_JSON_INCLUDE}")
+
 # Sources
 set(SOURCES
     src/dllmain.cpp

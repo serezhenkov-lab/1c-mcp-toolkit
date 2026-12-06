@@ -111,6 +111,12 @@ func run() error {
 	stream := mcp.NewStreamableHTTPHandler(serverFor, &mcp.StreamableHTTPOptions{JSONResponse: true})
 	sse := mcp.NewSSEHandler(serverFor, nil)
 	mux := http.NewServeMux()
+	if cfg.debugPort != 0 {
+		debugger := newLocalDebugger(cfg.debugPort)
+		defer debugger.close()
+		mux.Handle("/debug/mcp", debugger.handler(ctx))
+		mux.HandleFunc("/internal/embedded-debug", debugger.embeddedHTTP(ctx))
+	}
 	mux.HandleFunc("GET /health", func(w http.ResponseWriter, r *http.Request) {
 		state := object{"status": "healthy", "implementation": "toolkit-proxy-go", "mcp_endpoint": "/mcp", "file_channels": len(fileNames)}
 		pending, active, sessions := 0, 0, 0

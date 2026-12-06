@@ -10,6 +10,7 @@
 #include <atomic>
 #include <mutex>
 #include <memory>
+#include <unordered_set>
 
 // Forward declare httplib types to avoid including heavy header here
 namespace httplib {
@@ -37,6 +38,8 @@ public:
     bool StartQueued(int port, const std::string& bind_address);
     // timeout_ms is validated by Native API; callers must use [0, MaxWaitMs].
     std::string WaitNextEvent(int timeout_ms);
+    std::string ConfigureDebug(int proxy_port, int session_number, const std::string& token);
+    bool SetDebugToken(const std::string& token);
 
     // Stop HTTP server
     bool Stop();
@@ -81,6 +84,9 @@ private:
     std::shared_ptr<PendingRequest> Admit(const httplib::Request& req, httplib::Response& res, bool counted);
     // Route handlers
     void HandleMCPPost(const httplib::Request& req, httplib::Response& res);
+    bool HandleDebugCall(const httplib::Request& req, httplib::Response& res);
+    void TrackDebugSession(const httplib::Request& req, const httplib::Response& res);
+    void CloseDebugSession(const httplib::Request& req);
     void HandleMCPGet(const httplib::Request& req, httplib::Response& res);
     void HandleLegacySSEMessage(const httplib::Request& req, httplib::Response& res);
     void HandleRequest(const httplib::Request& req, httplib::Response& res,
@@ -151,6 +157,16 @@ private:
 
     PendingRequestStore store_;
     ExternalEventCallback event_callback_;
+
+    struct DebugBinding {
+        int proxy_port = 0;
+        int session_number = 0;
+        std::string id;
+        std::string token;
+    };
+    std::mutex debug_mutex_;
+    DebugBinding debug_;
+    std::unordered_set<std::string> debug_sessions_;
 
     std::atomic<int> request_timeout_sec_{180};
     std::atomic<int> max_concurrent_{10};
