@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/xml"
 	"fmt"
 	"io"
 	"net/http"
@@ -10,6 +11,36 @@ import (
 	"sync/atomic"
 	"testing"
 )
+
+func TestDBGSRequestUsesInfobaseAlias(t *testing.T) {
+	for _, test := range []struct{ configured, want string }{
+		{"", "DefAlias"},
+		{"COPY_UPP_TEST_7", "COPY_UPP_TEST_7"},
+		{"Тест & проверка", "Тест & проверка"},
+	} {
+		t.Run(test.want, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				var request struct {
+					Alias string `xml:"infoBaseAlias"`
+				}
+				if err := xml.NewDecoder(r.Body).Decode(&request); err != nil {
+					t.Error(err)
+					http.Error(w, "invalid request", http.StatusBadRequest)
+					return
+				}
+				if request.Alias != test.want {
+					t.Errorf("alias = %q, want %q", request.Alias, test.want)
+				}
+				_, _ = io.WriteString(w, "<response/>")
+			}))
+			defer server.Close()
+			session := dbgsSession{client: dbgsClient{endpoint: server.URL, alias: test.configured, http: server.Client()}}
+			if _, err := session.targets(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+}
 
 func TestDebugLocalsFromResponseAndEvent(t *testing.T) {
 	const target = "e37e1d3c-4c8c-498d-ac22-0b2d8e29babc"

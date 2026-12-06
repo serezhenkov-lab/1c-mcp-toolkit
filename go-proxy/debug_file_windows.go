@@ -72,6 +72,7 @@ func (t dbgsFileTransport) RoundTrip(req *http.Request) (*http.Response, error) 
 type fileDebugger struct {
 	localDebugger
 	lane   *lane
+	alias  string
 	dir    string
 	number int
 }
@@ -108,7 +109,7 @@ func (d *fileDebugger) prepare(ctx context.Context) error {
 		return errors.New("file channel returned an invalid 1C session number")
 	}
 	d.number = int(value)
-	d.client = dbgsClient{endpoint: "http://127.0.0.1/e1crdbg/rdbg", http: &http.Client{
+	d.client = dbgsClient{endpoint: "http://127.0.0.1/e1crdbg/rdbg", alias: d.alias, http: &http.Client{
 		Transport: dbgsFileTransport{dir: d.dir}, Timeout: 8 * time.Second,
 	}}
 	return nil

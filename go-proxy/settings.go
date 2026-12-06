@@ -16,8 +16,9 @@ import (
 var validChannel = regexp.MustCompile("^[A-Za-z0-9_-]{1,64}$")
 
 type settings struct {
-	Port              int      `json:"port"`
-	Channels          []string `json:"channels"`
+	Port              int               `json:"port"`
+	Channels          []string          `json:"channels"`
+	DebugFileAliases  map[string]string `json:"debug_file_aliases,omitempty"`
 	debugPort         int
 	debugFile         bool
 	exchange, journal string

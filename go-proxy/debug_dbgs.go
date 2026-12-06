@@ -25,6 +25,7 @@ const (
 
 type dbgsClient struct {
 	endpoint string
+	alias    string
 	http     *http.Client
 }
 
@@ -121,10 +122,16 @@ func (c dbgsClient) post(ctx context.Context, query url.Values, body string, res
 }
 
 func (s *dbgsSession) request(ctx context.Context, command, payload string, response any) error {
+	alias := s.client.alias
+	if alias == "" {
+		alias = "DefAlias"
+	}
+	var escapedAlias bytes.Buffer
+	_ = xml.EscapeText(&escapedAlias, []byte(alias))
 	body := `<?xml version="1.0" encoding="UTF-8"?>` +
 		`<request xmlns="` + dbgsRequestNS + `" xmlns:bd="` + dbgsDataNS +
 		`" xmlns:calc="` + dbgsCalculationNS + `" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">` +
-		`<infoBaseAlias>DefAlias</infoBaseAlias><idOfDebuggerUI>` + s.debugger +
+		`<infoBaseAlias>` + escapedAlias.String() + `</infoBaseAlias><idOfDebuggerUI>` + s.debugger +
 		`</idOfDebuggerUI>` + payload + `</request>`
 	return s.client.post(ctx, url.Values{"cmd": {command}}, body, response)
 }
