@@ -19,6 +19,7 @@ type settings struct {
 	Port              int      `json:"port"`
 	Channels          []string `json:"channels"`
 	debugPort         int
+	debugFile         bool
 	exchange, journal string
 }
 
@@ -33,6 +34,7 @@ func readSettings() (settings, error) {
 	flag.StringVar(&root, "exchange", "", "file exchange root (default: exchange beside config)")
 	flag.StringVar(&journalPath, "journal-copy", "", "path to operations.sqlite3")
 	flag.IntVar(&cfg.debugPort, "debug-dbgs-port", 0, "enable experimental /debug/mcp for a local dbgs port")
+	flag.BoolVar(&cfg.debugFile, "debug-file", false, "enable debug tools on configured file channels")
 	flag.Parse()
 	exe, err := os.Executable()
 	if err != nil {

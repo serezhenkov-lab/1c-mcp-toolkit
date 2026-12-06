@@ -4,6 +4,7 @@
 #include "AddInDefBase.h"
 #include "IMemoryManager.h"
 #include "http_transport.h"
+#include "file_debug.h"
 
 #include <string>
 #include <vector>
@@ -80,6 +81,7 @@ private:
         eMethodConfigureDebug,
         eMethodSetDebugToken,
         eMethodDrainDebugJournal,
+        eMethodStartFileDebug,
         eMethodLast
     };
 
@@ -106,6 +108,8 @@ private:
     IAddInDefBase* addin_base_ = nullptr;
     IMemoryManager* mem_manager_ = nullptr;
     HttpTransport transport_;
+    std::mutex file_debug_mutex_;
+    FileDebugRelay file_debug_;
 
     // Property/method name tables
     static const wchar_t* prop_names_en_[];

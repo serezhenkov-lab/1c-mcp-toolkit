@@ -1,0 +1,188 @@
+[
+  {
+    "ordinary_client_session_numbers": {
+      "a": 2,
+      "b": 1
+    }
+  },
+  {
+    "status_a": {
+      "attached": false,
+      "available": true,
+      "target": {
+        "target_id": "<UUID-1>",
+        "target_type": "Client",
+        "session_number": 2
+      }
+    }
+  },
+  {
+    "status_b": {
+      "attached": false,
+      "available": true,
+      "target": {
+        "target_id": "<UUID-2>",
+        "target_type": "Client",
+        "session_number": 1
+      }
+    }
+  },
+  {
+    "attach": {
+      "target_id": "<UUID-1>",
+      "target_type": "Client",
+      "session_number": 2
+    }
+  },
+  {
+    "breakpoint": {
+      "object_id": "<UUID-3>",
+      "line": 9
+    }
+  },
+  {
+    "stop": {
+      "target_id": "<UUID-1>",
+      "frame": {
+        "module": {
+          "object_id": "<UUID-3>",
+          "property_id": "<UUID-4>"
+        },
+        "line": 9
+      },
+      "configured_breakpoint": true
+    }
+  },
+  {
+    "stack": {
+      "frames": [
+        {
+          "module": {
+            "object_id": "<UUID-3>",
+            "property_id": "<UUID-4>"
+          },
+          "line": 9
+        },
+        {
+          "module": {
+            "object_id": "<UUID-3>",
+            "property_id": "<UUID-4>"
+          },
+          "line": 2
+        },
+        {
+          "module": {
+            "object_id": "",
+            "property_id": ""
+          },
+          "line": 1
+        },
+        {
+          "module": {
+            "type": "ExtMDModule",
+            "object_id": "<UUID-5>",
+            "property_id": "<UUID-6>",
+            "url": "file://<test-dir>/MCPToolkit__26_12_6_1415.epf"
+          },
+          "line": 4022
+        },
+        {
+          "module": {
+            "type": "ExtMDModule",
+            "object_id": "<UUID-5>",
+            "property_id": "<UUID-6>",
+            "url": "file://<test-dir>/MCPToolkit__26_12_6_1415.epf"
+          },
+          "line": 1678
+        },
+        {
+          "module": {
+            "type": "ExtMDModule",
+            "object_id": "<UUID-5>",
+            "property_id": "<UUID-6>",
+            "url": "file://<test-dir>/MCPToolkit__26_12_6_1415.epf"
+          },
+          "line": 2039
+        },
+        {
+          "module": {
+            "type": "ExtMDModule",
+            "object_id": "<UUID-5>",
+            "property_id": "<UUID-6>",
+            "url": "file://<test-dir>/MCPToolkit__26_12_6_1415.epf"
+          },
+          "line": 1447
+        }
+      ]
+    }
+  },
+  {
+    "variables": {
+      "frame": {
+        "module": {
+          "object_id": "<UUID-3>",
+          "property_id": "<UUID-4>"
+        },
+        "line": 9
+      },
+      "variables": [
+        {
+          "name": "Количество",
+          "type": "Число",
+          "value": "21"
+        },
+        {
+          "name": "Метка",
+          "type": "Строка",
+          "value": "\"PILOT\""
+        },
+        {
+          "name": "Удвоено",
+          "type": "Число",
+          "value": "42"
+        },
+        {
+          "name": "Описание",
+          "type": "Строка",
+          "value": "\"PILOT-OK\""
+        }
+      ],
+      "delivery": "response"
+    }
+  },
+  {
+    "another_channel_cannot_continue": true
+  },
+  {
+    "second_client_completed_while_first_stopped": {
+      "result": {
+        "data": "SECOND-OK:20",
+        "diagnostics": {
+          "execution_ms": 1
+        },
+        "success": true
+      }
+    }
+  },
+  {
+    "continue": {
+      "success": true
+    }
+  },
+  {
+    "first_client_completed": {
+      "result": {
+        "data": "PILOT-OK:42",
+        "diagnostics": {
+          "execution_ms": 13440
+        },
+        "success": true
+      }
+    }
+  },
+  {
+    "detach": {
+      "success": true
+    }
+  }
+]

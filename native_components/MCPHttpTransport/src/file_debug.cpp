@@ -1,0 +1,129 @@
+#include "file_debug.h"
+
+#define CPPHTTPLIB_NO_EXCEPTIONS
+#include "httplib.h"
+#include <nlohmann/json.hpp>
+
+#include <chrono>
+#include <fstream>
+#include <string>
+#include <unordered_set>
+
+namespace mcp {
+namespace {
+using json = nlohmann::json;
+namespace fs = std::filesystem;
+
+constexpr auto request_suffix = ".dbgs-request";
+constexpr auto response_suffix = ".dbgs-response";
+constexpr size_t request_limit = 6 * (64 << 10) + 4096;
+constexpr size_t response_limit = 4 << 20;
+
+bool IsUUID(const std::string& value) {
+    if (value.size() != 36) return false;
+    for (size_t i = 0; i < value.size(); ++i) {
+        const auto ch = value[i];
+        if (i == 8 || i == 13 || i == 18 || i == 23) {
+            if (ch != '-') return false;
+        } else if (!((ch >= '0' && ch <= '9') || (ch >= 'a' && ch <= 'f'))) {
+            return false;
+        }
+    }
+    return true;
+}
+
+json ContactDBGS(httplib::Client& client, const json& request) {
+    const std::string command = request.at("cmd");
+    const std::string debugger = request.at("dbgui");
+    const std::string body = request.at("body");
+    static const std::unordered_set<std::string> commands{
+        "attachDebugUI", "detachDebugUI", "getDbgAllTargetStates", "attachDetachDbgTargets",
+        "setBreakpoints", "pingDebugUIParams", "evalLocalVariables", "step"
+    };
+    if (!commands.count(command) || body.size() > (64 << 10) ||
+        (command == "pingDebugUIParams" ? !IsUUID(debugger) : !debugger.empty())) {
+        return {{"error", "Invalid dbgs file request"}};
+    }
+    std::string endpoint = "/e1crdbg/rdbg?cmd=" + command;
+    if (!debugger.empty()) endpoint += "&dbgui=" + debugger;
+    const httplib::Headers headers{{"User-Agent", "1CV8"}, {"Accept", "application/xml"}};
+    const auto response = client.Post(endpoint, headers, body, "application/xml; charset=utf-8");
+    if (!response) return {{"error", "Cannot reach dbgs on remote loopback"}};
+    if (response->body.size() > response_limit) return {{"error", "dbgs response exceeds 4 MiB"}};
+    return {{"status", response->status}, {"body", response->body}};
+}
+
+void Answer(const fs::path& path, const fs::path& response, httplib::Client& client) {
+    std::error_code error;
+    const auto size = fs::file_size(path, error);
+    if (error) return;
+    json request;
+    if (size <= request_limit) {
+        std::ifstream stream(path, std::ios::binary);
+        if (!stream) return;
+        std::string data(static_cast<size_t>(size), '\0');
+        if (!stream.read(data.data(), data.size())) return;
+        request = json::parse(data, nullptr, false);
+    }
+    // Claim before calling dbgs. A timeout can delete a request that has not been claimed.
+    if (!fs::remove(path, error)) return;
+    json answer;
+    try {
+        answer = ContactDBGS(client, request);
+    } catch (const json::exception&) {
+        answer = {{"error", "Invalid dbgs file request"}};
+    }
+    auto temporary = response;
+    temporary += ".tmp";
+    {
+        std::ofstream stream(temporary, std::ios::binary);
+        stream << answer.dump(-1, ' ', false, json::error_handler_t::replace);
+        stream.close();
+        if (!stream) {
+            fs::remove(temporary, error);
+            return;
+        }
+    }
+    fs::rename(temporary, response, error);
+    if (error) fs::remove(temporary, error);
+}
+} // namespace
+
+FileDebugRelay::~FileDebugRelay() { Stop(); }
+
+bool FileDebugRelay::Start(const fs::path& directory, int port) {
+    Stop();
+    std::error_code error;
+    if (port < 1 || port > 65535 || !fs::is_regular_file(directory / "active", error)) return false;
+    stopped_.store(false);
+    worker_ = std::thread(&FileDebugRelay::Run, this, directory, port);
+    return true;
+}
+
+void FileDebugRelay::Stop() {
+    stopped_.store(true);
+    if (worker_.joinable()) worker_.join();
+}
+
+void FileDebugRelay::Run(fs::path directory, int port) {
+    httplib::Client client("127.0.0.1", port);
+    client.set_connection_timeout(2);
+    client.set_read_timeout(3);
+    client.set_write_timeout(2);
+    while (!stopped_.load()) {
+        std::error_code error;
+        if (!fs::exists(directory / "active", error) && !error) break;
+        fs::directory_iterator entry(directory, error), end;
+        for (; !error && entry != end && !stopped_.load(); entry.increment(error)) {
+            // Paths on the redirected drive are wide on Windows. Only ASCII wire filenames are accepted.
+            const auto path = entry->path();
+            if (path.extension() != request_suffix) continue;
+            const auto stem = path.stem().u8string();
+            if (!IsUUID(stem)) continue;
+            Answer(path, directory / (stem + response_suffix), client);
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(75));
+    }
+}
+
+} // namespace mcp

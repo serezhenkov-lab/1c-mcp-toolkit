@@ -74,9 +74,15 @@ func run() error {
 	defer j.close()
 	var workers sync.WaitGroup
 	defer func() { cancel(); workers.Wait() }()
+	fileDebuggers := map[string]*fileDebugger{}
 	for _, l := range lanes {
 		workers.Add(1)
 		go func() { defer workers.Done(); l.serveFiles(ctx, cfg.exchange, j) }()
+		if cfg.debugFile {
+			d := &fileDebugger{lane: l}
+			fileDebuggers[l.name] = d
+			defer d.close()
+		}
 	}
 	channel := func(r *http.Request) string {
 		name := r.URL.Query().Get("channel")
@@ -104,6 +110,9 @@ func run() error {
 		s := servers[l.name]
 		if s == nil {
 			s = toolServer(l, j, index)
+			if d := fileDebuggers[l.name]; d != nil {
+				d.mount(s)
+			}
 			servers[l.name] = s
 		}
 		return s

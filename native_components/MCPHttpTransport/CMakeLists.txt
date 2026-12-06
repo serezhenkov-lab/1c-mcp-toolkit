@@ -76,6 +76,7 @@ include_directories("${MCP_JSON_INCLUDE}")
 set(SOURCES
     src/dllmain.cpp
     src/component.cpp
+    src/file_debug.cpp
     src/http_transport.cpp
     src/pending_requests.cpp
     src/sse_stream.cpp
@@ -83,6 +84,7 @@ set(SOURCES
 
 set(HEADERS
     src/component.h
+    src/file_debug.h
     src/http_transport.h
     src/pending_requests.h
     src/sse_stream.h
@@ -141,6 +143,7 @@ if(MCPHTTPTRANSPORT_SMOKE_TEST)
     add_executable(mcp_smoke_test
         tests/smoke_test.cpp
         src/component.cpp
+        src/file_debug.cpp
         src/http_transport.cpp
         src/pending_requests.cpp
         src/sse_stream.cpp
@@ -164,6 +167,7 @@ if(MCPHTTPTRANSPORT_SMOKE_TEST)
     add_executable(mcp_queue_test
         tests/queue_test.cpp
         src/component.cpp
+        src/file_debug.cpp
         src/http_transport.cpp
         src/pending_requests.cpp
         src/sse_stream.cpp
