@@ -14,15 +14,15 @@ import (
 )
 
 var embeddedDebugTools = []struct{ name, description string }{
-	{"debug_status", "Check availability of debugging for this 1C client."},
-	{"debug_attach", "Attach the debugger to this 1C client session."},
+	{"debug_status", "Check debugging availability for this session's client or file-mode server context."},
+	{"debug_attach", "Attach to this session's client or file-mode server context."},
 	{"debug_set_breakpoint", "Set a breakpoint in a common module of the main configuration."},
-	{"debug_wait_for_stop", "Wait up to 20 seconds for this client to stop."},
+	{"debug_wait_for_stop", "Wait up to 20 seconds for the attached target to stop."},
 	{"debug_get_call_stack", "Read the stopped call stack with the innermost frame first."},
 	{"debug_get_variables", "Read local variables of the stopped frame."},
-	{"debug_continue", "Continue this stopped client."},
+	{"debug_continue", "Continue the stopped target."},
 	{"debug_clear_breakpoint", "Remove the breakpoint."},
-	{"debug_detach", "Remove the breakpoint, resume the client if stopped, and detach."},
+	{"debug_detach", "Remove the breakpoint, resume the target if stopped, and detach."},
 }
 
 func embeddedDebugCatalog() object {
@@ -32,6 +32,12 @@ func embeddedDebugCatalog() object {
 		if t.name == "debug_set_breakpoint" {
 			schema["properties"] = object{"object_id": object{"type": "string", "format": "uuid"}, "line": object{"type": "integer", "minimum": 1}}
 			schema["required"] = []string{"object_id", "line"}
+		}
+		if t.name == "debug_status" || t.name == "debug_attach" {
+			schema["properties"] = object{"target_type": object{
+				"type": "string", "enum": []string{debugFileServerTarget},
+				"description": "Select server code in a file infobase. Omit for client code.",
+			}}
 		}
 		tools = append(tools, object{"name": t.name, "description": t.description, "inputSchema": schema})
 	}
@@ -108,11 +114,22 @@ func (d *localDebugger) callEmbedded(ctx context.Context, owner string, number i
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	if name == "debug_status" {
-		return d.embeddedStatus(ctx, owner, number), nil
-	}
-	if name == "debug_attach" {
-		return d.attachFor(ctx, owner, number)
+	if name == "debug_status" || name == "debug_attach" {
+		var options debugTargetOptions
+		if len(args) > 0 {
+			decoder := json.NewDecoder(bytes.NewReader(args))
+			decoder.DisallowUnknownFields()
+			if err := decoder.Decode(&options); err != nil {
+				return nil, errors.New("expected optional target_type")
+			}
+		}
+		if name == "debug_status" {
+			if err := options.validate(); err != nil {
+				return nil, err
+			}
+			return d.embeddedStatus(ctx, owner, number, options), nil
+		}
+		return d.attachFor(ctx, owner, number, options)
 	}
 	if d.session == nil || d.owner != owner || d.session.target.Number != number {
 		return nil, errors.New("attach from this embedded MCP session first")
@@ -142,9 +159,12 @@ func (d *localDebugger) callEmbedded(ctx context.Context, owner string, number i
 	return nil, errors.New("unknown debug tool")
 }
 
-func (d *localDebugger) embeddedStatus(ctx context.Context, owner string, number int) object {
+func (d *localDebugger) embeddedStatus(ctx context.Context, owner string, number int, options debugTargetOptions) object {
 	if d.session != nil {
 		if d.owner == owner && d.session.target.Number == number {
+			if options.TargetType != "" && options.TargetType != d.session.target.Type {
+				return object{"available": false, "session_number": number, "reason": "detach before selecting a different debug target type"}
+			}
 			return object{"available": true, "attached": true, "target": d.session.target}
 		}
 		return object{"available": false, "session_number": number, "reason": "another MCP session owns the debugger"}
@@ -154,7 +174,7 @@ func (d *localDebugger) embeddedStatus(ctx context.Context, owner string, number
 		return object{"available": false, "session_number": number, "reason": err.Error()}
 	}
 	defer s.closeUI()
-	target, err := s.findClient(ctx, number)
+	target, err := s.findTarget(ctx, number, options)
 	if err != nil {
 		return object{"available": false, "session_number": number, "reason": err.Error()}
 	}

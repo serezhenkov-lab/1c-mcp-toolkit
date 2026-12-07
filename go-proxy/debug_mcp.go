@@ -24,6 +24,19 @@ type localDebugger struct {
 	frames     []dbgsFrame
 }
 
+const debugFileServerTarget = "ServerEmulation"
+
+type debugTargetOptions struct {
+	TargetType string `json:"target_type,omitempty" jsonschema:"Use ServerEmulation for server code in a file infobase. Omit for client code."`
+}
+
+func (o debugTargetOptions) validate() error {
+	if o.TargetType != "" && o.TargetType != debugFileServerTarget {
+		return errors.New("target_type must be ServerEmulation or omitted")
+	}
+	return nil
+}
+
 type debugBreakpoint struct {
 	ObjectID string `json:"object_id" jsonschema:"UUID of a common module in the main configuration"`
 	Line     int    `json:"line" jsonschema:"Executable line in the module, starting at 1"`
@@ -55,14 +68,14 @@ func newLocalDebugger(port int) *localDebugger {
 
 func (d *localDebugger) handler(lifetime context.Context) http.Handler {
 	server := mcp.NewServer(&mcp.Implementation{Name: "1C MCP Toolkit Debug Prototype", Version: "0.1.0"}, nil)
-	addDebugTool(lifetime, server, d, "debug_attach", "Attach to the only local debug client of the file infobase.", d.attach)
+	addDebugTool(lifetime, server, d, "debug_attach", "Attach to the only local client or its file-mode server context.", d.attach)
 	addDebugTool(lifetime, server, d, "debug_set_breakpoint", "Replace the breakpoint in a common module of the main configuration.", d.setBreakpoint)
-	addDebugTool(lifetime, server, d, "debug_wait_for_stop", "Wait up to 20 seconds for the attached client to stop.", d.waitForStop)
+	addDebugTool(lifetime, server, d, "debug_wait_for_stop", "Wait up to 20 seconds for the attached target to stop.", d.waitForStop)
 	addDebugTool(lifetime, server, d, "debug_get_call_stack", "Read the stopped call stack, with the innermost frame first.", d.callStack)
-	addDebugTool(lifetime, server, d, "debug_get_variables", "Read local variables of the frame where the client stopped.", d.variables)
-	addDebugTool(lifetime, server, d, "debug_continue", "Resume the stopped client.", d.resume)
+	addDebugTool(lifetime, server, d, "debug_get_variables", "Read local variables of the stopped frame.", d.variables)
+	addDebugTool(lifetime, server, d, "debug_continue", "Resume the stopped target.", d.resume)
 	addDebugTool(lifetime, server, d, "debug_clear_breakpoint", "Remove the prototype's breakpoint.", d.clearBreakpoint)
-	addDebugTool(lifetime, server, d, "debug_detach", "Remove the breakpoint, resume the client if stopped, and detach.", d.detach)
+	addDebugTool(lifetime, server, d, "debug_detach", "Remove the breakpoint, resume the target if stopped, and detach.", d.detach)
 	return mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return server },
 		&mcp.StreamableHTTPOptions{JSONResponse: true, SessionTimeout: 5 * time.Minute})
 }
@@ -91,9 +104,9 @@ func addDebugTool[In, Out any](
 		})
 }
 
-func (d *localDebugger) attach(ctx context.Context, owner *mcp.ServerSession, _ struct{}) (dbgsTarget, error) {
+func (d *localDebugger) attach(ctx context.Context, owner *mcp.ServerSession, options debugTargetOptions) (dbgsTarget, error) {
 	existing := d.session
-	target, err := d.attachFor(ctx, owner.ID(), 0)
+	target, err := d.attachFor(ctx, owner.ID(), 0, options)
 	if err != nil || existing == d.session {
 		return target, err
 	}
@@ -109,12 +122,18 @@ func (d *localDebugger) attach(ctx context.Context, owner *mcp.ServerSession, _ 
 	return target, nil
 }
 
-func (d *localDebugger) attachFor(ctx context.Context, owner string, number int) (dbgsTarget, error) {
+func (d *localDebugger) attachFor(ctx context.Context, owner string, number int, options debugTargetOptions) (dbgsTarget, error) {
+	if err := options.validate(); err != nil {
+		return dbgsTarget{}, err
+	}
 	if d.session != nil {
-		if d.owner == owner {
-			return d.session.target, nil
+		if d.owner != owner {
+			return dbgsTarget{}, errors.New("another MCP session owns the debugger")
 		}
-		return dbgsTarget{}, errors.New("another MCP session owns the debugger")
+		if (d.session.target.Type == debugFileServerTarget) != (options.TargetType == debugFileServerTarget) {
+			return dbgsTarget{}, errors.New("detach before attaching to a different debug target type")
+		}
+		return d.session.target, nil
 	}
 	s := &dbgsSession{client: d.client, debugger: uuid.NewString()}
 	var attached bool
@@ -126,7 +145,7 @@ func (d *localDebugger) attachFor(ctx context.Context, owner string, number int)
 	if err := s.command(ctx, "attachDebugUI", "<options><foregroundAbility>true</foregroundAbility></options>"); err != nil {
 		return dbgsTarget{}, err
 	}
-	target, err := s.findClient(ctx, number)
+	target, err := s.findTarget(ctx, number, options)
 	if err != nil {
 		return dbgsTarget{}, err
 	}
@@ -146,7 +165,7 @@ func (s *dbgsSession) closeUI() {
 	}
 }
 
-func (s *dbgsSession) findClient(ctx context.Context, number int) (dbgsTarget, error) {
+func (s *dbgsSession) findTarget(ctx context.Context, number int, options debugTargetOptions) (dbgsTarget, error) {
 	targets, err := s.targets(ctx)
 	if err != nil {
 		return dbgsTarget{}, err
@@ -160,12 +179,31 @@ func (s *dbgsSession) findClient(ctx context.Context, number int) (dbgsTarget, e
 	if len(selected) != 1 {
 		return dbgsTarget{}, fmt.Errorf("expected exactly one client debug target for session %d, found %d", number, len(selected))
 	}
-	id, err := uuid.Parse(selected[0].ID)
+	target := selected[0]
+	if options.TargetType == debugFileServerTarget {
+		sessionID, sessionErr := uuid.Parse(target.SessionID)
+		baseID, baseErr := uuid.Parse(target.BaseID)
+		if sessionErr != nil || baseErr != nil || sessionID == uuid.Nil || baseID == uuid.Nil {
+			return dbgsTarget{}, errors.New("client debug target did not report valid session and infobase IDs")
+		}
+		selected = selected[:0]
+		for _, candidate := range targets {
+			if candidate.Type == debugFileServerTarget && candidate.Number == target.Number &&
+				strings.EqualFold(candidate.SessionID, target.SessionID) && strings.EqualFold(candidate.BaseID, target.BaseID) {
+				selected = append(selected, candidate)
+			}
+		}
+		if len(selected) != 1 {
+			return dbgsTarget{}, fmt.Errorf("expected exactly one %s debug target for session %d, found %d", debugFileServerTarget, target.Number, len(selected))
+		}
+		target = selected[0]
+	}
+	id, err := uuid.Parse(target.ID)
 	if err != nil || id == uuid.Nil {
 		return dbgsTarget{}, errors.New("dbgs returned an invalid target ID")
 	}
-	selected[0].ID = id.String()
-	return selected[0], nil
+	target.ID = id.String()
+	return target, nil
 }
 
 func (d *localDebugger) setBreakpoint(ctx context.Context, _ *mcp.ServerSession, bp debugBreakpoint) (debugBreakpoint, error) {
@@ -190,7 +228,7 @@ func (d *localDebugger) waitForStop(ctx context.Context, _ *mcp.ServerSession, _
 			return debugStop{}, err
 		}
 		d.frames = event.Frames
-		// In the local client event dbgs sends the outermost frame first.
+		// dbgs sends the outermost frame first.
 		slices.Reverse(d.frames)
 	}
 	frame := d.frames[0]
@@ -202,14 +240,14 @@ func (d *localDebugger) waitForStop(ctx context.Context, _ *mcp.ServerSession, _
 
 func (d *localDebugger) callStack(_ context.Context, _ *mcp.ServerSession, _ struct{}) (debugStack, error) {
 	if len(d.frames) == 0 {
-		return debugStack{}, errors.New("no stopped client call stack")
+		return debugStack{}, errors.New("no stopped call stack")
 	}
 	return debugStack{Frames: d.frames}, nil
 }
 
 func (d *localDebugger) variables(ctx context.Context, _ *mcp.ServerSession, _ struct{}) (debugLocals, error) {
 	if len(d.frames) == 0 {
-		return debugLocals{}, errors.New("no stopped client frame")
+		return debugLocals{}, errors.New("no stopped frame")
 	}
 	id := uuid.NewString()
 	evaluation, err := d.session.evaluateLocals(ctx, id)
@@ -248,7 +286,7 @@ func (d *localDebugger) waitEvent(ctx context.Context, match func(dbgsEvent) boo
 			}
 			if event.Kind == "targetQuit" || event.Kind == "DBGUIExtCmdInfoQuit" {
 				d.frames = nil
-				return dbgsEvent{}, errors.New("the local debug client closed")
+				return dbgsEvent{}, errors.New("the debug target closed")
 			}
 			if match(event) {
 				return event, nil
@@ -264,7 +302,7 @@ func (d *localDebugger) waitEvent(ctx context.Context, match func(dbgsEvent) boo
 
 func (d *localDebugger) resume(ctx context.Context, _ *mcp.ServerSession, _ struct{}) (debugOK, error) {
 	if len(d.frames) == 0 {
-		return debugOK{}, errors.New("no stopped client to continue")
+		return debugOK{}, errors.New("no stopped target to continue")
 	}
 	if err := d.session.resume(ctx); err != nil {
 		return debugOK{}, err

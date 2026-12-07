@@ -51,9 +51,11 @@ type dbgsSession struct {
 }
 
 type dbgsTarget struct {
-	ID     string `xml:"id" json:"target_id"`
-	Type   string `xml:"targetType" json:"target_type"`
-	Number int    `xml:"seanceNo" json:"session_number"`
+	ID        string `xml:"id" json:"target_id"`
+	Type      string `xml:"targetType" json:"target_type"`
+	Number    int    `xml:"seanceNo" json:"session_number"`
+	SessionID string `xml:"seanceId" json:"-"`
+	BaseID    string `xml:"infoBaseInstanceID" json:"-"`
 }
 
 type dbgsModule struct {

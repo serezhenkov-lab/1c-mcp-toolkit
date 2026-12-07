@@ -157,7 +157,7 @@ func TestDebugSelectClientBySessionNumber(t *testing.T) {
 			}))
 			defer server.Close()
 			session := dbgsSession{client: dbgsClient{endpoint: server.URL, http: server.Client()}}
-			got, err := session.findClient(t.Context(), tc.number)
+			got, err := session.findTarget(t.Context(), tc.number, debugTargetOptions{})
 			if tc.wantError {
 				if err == nil {
 					t.Fatalf("expected selection error, got %+v", got)
@@ -166,5 +166,60 @@ func TestDebugSelectClientBySessionNumber(t *testing.T) {
 				t.Fatalf("got %+v, %v", got, err)
 			}
 		})
+	}
+}
+
+func TestDebugSelectFileServerForClientSession(t *testing.T) {
+	const (
+		client = "e37e1d3c-4c8c-498d-ac22-0b2d8e29babc"
+		server = "ca8688ce-5167-47e1-a795-ad5914c4d414"
+		other  = "cec17c0e-9ff6-47d0-b8d5-0b02431a2b64"
+		seance = "a509d6a8-4b15-4fca-8079-929dd2c26661"
+		base   = "52a39b6e-a08c-4848-abcd-0bdd88408256"
+	)
+	targetXML := func(kind, id string, number int, seanceID, baseID string) string {
+		return fmt.Sprintf("<item><targetID><id>%s</id><seanceNo>%d</seanceNo><seanceId>%s</seanceId>"+
+			"<infoBaseInstanceID>%s</infoBaseInstanceID><targetType>%s</targetType></targetID></item>", id, number, seanceID, baseID, kind)
+	}
+	matchingServer := targetXML(debugFileServerTarget, server, 7, seance, base)
+	for _, tc := range []struct{ name, clientSessionID, response, want string }{
+		{"matching server", seance, matchingServer, server},
+		{"server absent", seance, "", ""},
+		{"ambiguous server", seance, matchingServer + targetXML(debugFileServerTarget, other, 7, seance, base), ""},
+		{"invalid client session UUID", "", matchingServer, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			endpoint := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Query().Get("cmd") != "getDbgAllTargetStates" {
+					t.Error("unexpected dbgs command")
+				}
+				io.WriteString(w, "<response>"+targetXML("ManagedClient", client, 7, tc.clientSessionID, base)+
+					targetXML(debugFileServerTarget, other, 7, other, base)+
+					targetXML(debugFileServerTarget, other, 7, seance, other)+
+					targetXML(debugFileServerTarget, other, 8, seance, base)+
+					targetXML("Server", other, 7, seance, base)+tc.response+"</response>")
+			}))
+			defer endpoint.Close()
+			session := dbgsSession{client: dbgsClient{endpoint: endpoint.URL, http: endpoint.Client()}}
+			got, err := session.findTarget(t.Context(), 7, debugTargetOptions{TargetType: debugFileServerTarget})
+			if tc.want == "" {
+				if err == nil {
+					t.Fatalf("expected selection error, got %+v", got)
+				}
+			} else if err != nil || got.ID != tc.want || got.Type != debugFileServerTarget || got.Number != 7 {
+				t.Fatalf("got %+v, %v", got, err)
+			}
+		})
+	}
+}
+
+func TestDebugAttachRequiresDetachBeforeChangingTargetType(t *testing.T) {
+	d := localDebugger{owner: "mcp-owner", session: &dbgsSession{target: dbgsTarget{Type: "ManagedClient"}}}
+	if _, err := d.attachFor(t.Context(), d.owner, 7, debugTargetOptions{TargetType: debugFileServerTarget}); err == nil {
+		t.Fatal("attach returned the client for a server target request")
+	}
+	target, err := d.attachFor(t.Context(), d.owner, 7, debugTargetOptions{})
+	if err != nil || target.Type != "ManagedClient" {
+		t.Fatalf("repeated client attach: got %+v, %v", target, err)
 	}
 }
