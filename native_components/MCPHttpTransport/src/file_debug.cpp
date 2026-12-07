@@ -48,7 +48,7 @@ json ContactDBGS(httplib::Client& client, const json& request) {
     if (!debugger.empty()) endpoint += "&dbgui=" + debugger;
     const httplib::Headers headers{{"User-Agent", "1CV8"}, {"Accept", "application/xml"}};
     const auto response = client.Post(endpoint, headers, body, "application/xml; charset=utf-8");
-    if (!response) return {{"error", "Cannot reach dbgs on remote loopback"}};
+    if (!response) return {{"error", "Cannot reach the configured dbgs from the 1C client host"}};
     if (response->body.size() > response_limit) return {{"error", "dbgs response exceeds 4 MiB"}};
     return {{"status", response->status}, {"body", response->body}};
 }
@@ -91,12 +91,14 @@ void Answer(const fs::path& path, const fs::path& response, httplib::Client& cli
 
 FileDebugRelay::~FileDebugRelay() { Stop(); }
 
-bool FileDebugRelay::Start(const fs::path& directory, int port) {
-    Stop();
+bool FileDebugRelay::Start(const fs::path& directory, std::string host, int port) {
     std::error_code error;
-    if (port < 1 || port > 65535 || !fs::is_regular_file(directory / "active", error)) return false;
+    if (port < 1 || port > 65535 || host.empty() || host.size() > 253 ||
+        host.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.-:") != std::string::npos ||
+        !fs::is_regular_file(directory / "active", error)) return false;
+    Stop();
     stopped_.store(false);
-    worker_ = std::thread(&FileDebugRelay::Run, this, directory, port);
+    worker_ = std::thread(&FileDebugRelay::Run, this, directory, host, port);
     return true;
 }
 
@@ -105,8 +107,8 @@ void FileDebugRelay::Stop() {
     if (worker_.joinable()) worker_.join();
 }
 
-void FileDebugRelay::Run(fs::path directory, int port) {
-    httplib::Client client("127.0.0.1", port);
+void FileDebugRelay::Run(fs::path directory, std::string host, int port) {
+    httplib::Client client(host, port);
     client.set_connection_timeout(2);
     client.set_read_timeout(3);
     client.set_write_timeout(2);

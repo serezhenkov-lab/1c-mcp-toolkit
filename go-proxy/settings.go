@@ -6,6 +6,8 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"net/netip"
+	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -14,14 +16,41 @@ import (
 )
 
 var validChannel = regexp.MustCompile("^[A-Za-z0-9_-]{1,64}$")
+var debugEndpointHost = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9.-]{0,252}$`)
+
+type fileDebugEndpoint struct {
+	host string
+	port int
+}
+
+func parseFileDebugEndpoint(address string) (fileDebugEndpoint, error) {
+	parsed, err := url.Parse(address)
+	if err != nil || parsed.Scheme != "http" || parsed.User != nil || parsed.RawQuery != "" || parsed.ForceQuery ||
+		parsed.Fragment != "" || parsed.RawFragment != "" || strings.Contains(address, "#") ||
+		(parsed.Path != "" && parsed.Path != "/") || parsed.RawPath != "" {
+		return fileDebugEndpoint{}, errors.New("expected an HTTP dbgs address, for example http://ca2:1550")
+	}
+	host := parsed.Hostname()
+	ip, ipErr := netip.ParseAddr(host)
+	if (ipErr != nil || ip.Zone() != "") && !debugEndpointHost.MatchString(host) {
+		return fileDebugEndpoint{}, errors.New("invalid dbgs host")
+	}
+	port, err := strconv.Atoi(parsed.Port())
+	if err != nil || port < 1 || port > 65535 {
+		return fileDebugEndpoint{}, errors.New("expected an explicit dbgs port between 1 and 65535")
+	}
+	return fileDebugEndpoint{host: host, port: port}, nil
+}
 
 type settings struct {
-	Port              int               `json:"port"`
-	Channels          []string          `json:"channels"`
-	DebugFileAliases  map[string]string `json:"debug_file_aliases,omitempty"`
-	debugPort         int
-	debugFile         bool
-	exchange, journal string
+	Port               int               `json:"port"`
+	Channels           []string          `json:"channels"`
+	DebugFileAliases   map[string]string `json:"debug_file_aliases,omitempty"`
+	DebugFileEndpoints map[string]string `json:"debug_file_endpoints,omitempty"`
+	debugPort          int
+	debugFile          bool
+	fileDebugEndpoints map[string]fileDebugEndpoint
+	exchange, journal  string
 }
 
 func readSettings() (settings, error) {
@@ -83,6 +112,17 @@ func readSettings() (settings, error) {
 			return cfg, fmt.Errorf("invalid or conflicting file channel %q", name)
 		}
 		seen[normalized] = true
+	}
+	cfg.fileDebugEndpoints = make(map[string]fileDebugEndpoint, len(cfg.DebugFileEndpoints))
+	for name, address := range cfg.DebugFileEndpoints {
+		if !validChannel.MatchString(name) {
+			return cfg, fmt.Errorf("invalid debug file channel %q", name)
+		}
+		endpoint, err := parseFileDebugEndpoint(address)
+		if err != nil {
+			return cfg, fmt.Errorf("dbgs for file channel %q: %w", name, err)
+		}
+		cfg.fileDebugEndpoints[name] = endpoint
 	}
 	if journalPath == "" {
 		dir := os.Getenv("OPERATION_JOURNAL_DIR")

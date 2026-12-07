@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"reflect"
 	"regexp"
+	"strings"
 	"sync/atomic"
 	"testing"
 )
@@ -169,7 +170,7 @@ func TestDebugSelectClientBySessionNumber(t *testing.T) {
 	}
 }
 
-func TestDebugSelectFileServerForClientSession(t *testing.T) {
+func TestDebugSelectServerForClientSession(t *testing.T) {
 	const (
 		client = "e37e1d3c-4c8c-498d-ac22-0b2d8e29babc"
 		server = "ca8688ce-5167-47e1-a795-ad5914c4d414"
@@ -179,14 +180,16 @@ func TestDebugSelectFileServerForClientSession(t *testing.T) {
 	)
 	targetXML := func(kind, id string, number int, seanceID, baseID string) string {
 		return fmt.Sprintf("<item><targetID><id>%s</id><seanceNo>%d</seanceNo><seanceId>%s</seanceId>"+
-			"<infoBaseInstanceID>%s</infoBaseInstanceID><targetType>%s</targetType></targetID></item>", id, number, seanceID, baseID, kind)
+			"<infoBaseInstanceID>%s</infoBaseInstanceID><infoBaseAlias>TestBase</infoBaseAlias>"+
+			"<targetType>%s</targetType></targetID></item>", id, number, seanceID, baseID, kind)
 	}
 	matchingServer := targetXML(debugFileServerTarget, server, 7, seance, base)
-	for _, tc := range []struct{ name, clientSessionID, response, want string }{
-		{"matching server", seance, matchingServer, server},
-		{"server absent", seance, "", ""},
-		{"ambiguous server", seance, matchingServer + targetXML(debugFileServerTarget, other, 7, seance, base), ""},
-		{"invalid client session UUID", "", matchingServer, ""},
+	for _, tc := range []struct{ name, targetType, clientSessionID, response, want string }{
+		{"matching file server", debugFileServerTarget, seance, matchingServer, server},
+		{"matching cluster server", debugClusterServerTarget, seance, targetXML(debugClusterServerTarget, server, 7, seance, base), server},
+		{"server absent", debugFileServerTarget, seance, "", ""},
+		{"ambiguous server", debugFileServerTarget, seance, matchingServer + targetXML(debugFileServerTarget, other, 7, seance, base), ""},
+		{"invalid client session UUID", debugFileServerTarget, "", matchingServer, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			endpoint := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -197,19 +200,43 @@ func TestDebugSelectFileServerForClientSession(t *testing.T) {
 					targetXML(debugFileServerTarget, other, 7, other, base)+
 					targetXML(debugFileServerTarget, other, 7, seance, other)+
 					targetXML(debugFileServerTarget, other, 8, seance, base)+
-					targetXML("Server", other, 7, seance, base)+tc.response+"</response>")
+					strings.Replace(targetXML(debugClusterServerTarget, other, 7, seance, base), "TestBase", "OtherBase", 1)+
+					targetXML("Server", other, 7, other, base)+tc.response+"</response>")
 			}))
 			defer endpoint.Close()
-			session := dbgsSession{client: dbgsClient{endpoint: endpoint.URL, http: endpoint.Client()}}
-			got, err := session.findTarget(t.Context(), 7, debugTargetOptions{TargetType: debugFileServerTarget})
+			session := dbgsSession{client: dbgsClient{endpoint: endpoint.URL, http: endpoint.Client(),
+				clusterServer: tc.targetType == debugClusterServerTarget, alias: "TestBase"}}
+			got, err := session.findTarget(t.Context(), 7, debugTargetOptions{TargetType: tc.targetType})
 			if tc.want == "" {
 				if err == nil {
 					t.Fatalf("expected selection error, got %+v", got)
 				}
-			} else if err != nil || got.ID != tc.want || got.Type != debugFileServerTarget || got.Number != 7 {
+			} else if err != nil || got.ID != tc.want || got.Type != tc.targetType || got.Number != 7 {
 				t.Fatalf("got %+v, %v", got, err)
 			}
 		})
+	}
+}
+
+func TestFileDebugProfileAddress(t *testing.T) {
+	for _, tc := range []struct {
+		address string
+		want    fileDebugEndpoint
+	}{
+		{"http://ca2:1550", fileDebugEndpoint{host: "ca2", port: 1550}},
+		{"http://[::1]:1550/", fileDebugEndpoint{host: "::1", port: 1550}},
+		{"http://user@ca2:1550", fileDebugEndpoint{}},
+		{"http://ca2:1550/e1crdbg", fileDebugEndpoint{}},
+		{"http://ca2:1550#", fileDebugEndpoint{}},
+		{"http://ca2:1550?", fileDebugEndpoint{}},
+		{"http://ca2:65536", fileDebugEndpoint{}},
+		{"http://ca2", fileDebugEndpoint{}},
+		{"https://ca2:1550", fileDebugEndpoint{}},
+	} {
+		got, err := parseFileDebugEndpoint(tc.address)
+		if got != tc.want || (err != nil) != (tc.want.port == 0) {
+			t.Errorf("parseFileDebugEndpoint(%q) = %+v, %v; want %+v", tc.address, got, err, tc.want)
+		}
 	}
 }
 

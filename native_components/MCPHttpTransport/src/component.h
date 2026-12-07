@@ -82,6 +82,7 @@ private:
         eMethodSetDebugToken,
         eMethodDrainDebugJournal,
         eMethodStartFileDebug,
+        eMethodStartFileDebugAt,
         eMethodLast
     };
 

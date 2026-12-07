@@ -47,6 +47,7 @@ const wchar_t* MCPHttpTransportComponent::method_names_en_[] = {
     L"SetDebugToken",
     L"DrainDebugJournal",
     L"StartFileDebug",
+    L"StartFileDebugAt",
 };
 
 const wchar_t* MCPHttpTransportComponent::method_names_ru_[] = {
@@ -67,6 +68,7 @@ const wchar_t* MCPHttpTransportComponent::method_names_ru_[] = {
     L"УстановитьТокенОтладки",
     L"ЗабратьЖурналОтладки",
     L"НачатьФайловуюОтладку",
+    L"НачатьФайловуюОтладкуПоАдресу",
 };
 
 // ============================================================================
@@ -276,6 +278,7 @@ long MCPHttpTransportComponent::GetNParams(const long lMethodNum) {
         case eMethodSetDebugToken: return 1;
         case eMethodDrainDebugJournal: return 0;
         case eMethodStartFileDebug: return 2;
+        case eMethodStartFileDebugAt: return 3;
         case eMethodStop:             return 0;
         case eMethodSendResponse:     return 4;  // requestId, statusCode, headersJson, body
         case eMethodSendSSEEvent:     return 4;  // requestId, eventData, headersJson, eventType
@@ -382,17 +385,22 @@ bool MCPHttpTransportComponent::CallFunction(const long lMethodNum, tVariant* pv
         }
         case eMethodDrainDebugJournal:
             return SetWStringToVariant(pvarRetValue, UTF8ToWString(transport_.DrainDebugJournal()));
-        case eMethodStartFileDebug: {
-            if (lSizeArray != 2 || TV_VT(&paParams[0]) != VTYPE_PWSTR) return false;
+        case eMethodStartFileDebug:
+        case eMethodStartFileDebugAt: {
+            const bool explicitHost = lMethodNum == eMethodStartFileDebugAt;
+            const int portIndex = explicitHost ? 2 : 1;
+            if (lSizeArray != portIndex + 1 || TV_VT(&paParams[0]) != VTYPE_PWSTR ||
+                (explicitHost && TV_VT(&paParams[1]) != VTYPE_PWSTR)) return false;
             double port = 0;
-            if (TV_VT(&paParams[1]) == VTYPE_I4) port = TV_I4(&paParams[1]);
-            else if (TV_VT(&paParams[1]) == VTYPE_R8) port = TV_R8(&paParams[1]);
+            if (TV_VT(&paParams[portIndex]) == VTYPE_I4) port = TV_I4(&paParams[portIndex]);
+            else if (TV_VT(&paParams[portIndex]) == VTYPE_R8) port = TV_R8(&paParams[portIndex]);
             if (!(port >= 1 && port <= 65535 && std::floor(port) == port)) return false;
+            const std::string host = explicitHost ? WStringToUTF8(GetWStringFromVariant(&paParams[1])) : "127.0.0.1";
             std::lock_guard<std::mutex> lock(file_debug_mutex_);
             TV_VT(pvarRetValue) = VTYPE_BOOL;
             TV_BOOL(pvarRetValue) = file_debug_.Start(
                 std::filesystem::u8path(WStringToUTF8(GetWStringFromVariant(&paParams[0]))),
-                static_cast<int>(port));
+                host, static_cast<int>(port));
             return true;
         }
         case eMethodStop: {

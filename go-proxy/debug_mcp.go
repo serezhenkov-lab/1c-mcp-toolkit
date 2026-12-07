@@ -24,17 +24,26 @@ type localDebugger struct {
 	frames     []dbgsFrame
 }
 
-const debugFileServerTarget = "ServerEmulation"
+const (
+	debugFileServerTarget    = "ServerEmulation"
+	debugClusterServerTarget = "Server"
+)
 
 type debugTargetOptions struct {
 	TargetType string `json:"target_type,omitempty" jsonschema:"Use ServerEmulation for server code in a file infobase. Omit for client code."`
 }
 
-func (o debugTargetOptions) validate() error {
-	if o.TargetType != "" && o.TargetType != debugFileServerTarget {
-		return errors.New("target_type must be ServerEmulation or omitted")
+func (o debugTargetOptions) validate(clusterServer bool) error {
+	switch o.TargetType {
+	case "", debugFileServerTarget:
+		return nil
+	case debugClusterServerTarget:
+		if clusterServer {
+			return nil
+		}
+		return errors.New("target_type Server requires a client-server base and a dbgs address in its RDP channel profile")
 	}
-	return nil
+	return errors.New("target_type must be Server, ServerEmulation or omitted")
 }
 
 type debugBreakpoint struct {
@@ -123,28 +132,32 @@ func (d *localDebugger) attach(ctx context.Context, owner *mcp.ServerSession, op
 }
 
 func (d *localDebugger) attachFor(ctx context.Context, owner string, number int, options debugTargetOptions) (dbgsTarget, error) {
-	if err := options.validate(); err != nil {
+	if err := options.validate(d.client.clusterServer); err != nil {
 		return dbgsTarget{}, err
 	}
 	if d.session != nil {
 		if d.owner != owner {
 			return dbgsTarget{}, errors.New("another MCP session owns the debugger")
 		}
-		if (d.session.target.Type == debugFileServerTarget) != (options.TargetType == debugFileServerTarget) {
+		attachedType := d.session.target.Type
+		if attachedType == "Client" || attachedType == "ManagedClient" {
+			attachedType = ""
+		}
+		if options.TargetType != attachedType {
 			return dbgsTarget{}, errors.New("detach before attaching to a different debug target type")
 		}
 		return d.session.target, nil
 	}
 	s := &dbgsSession{client: d.client, debugger: uuid.NewString()}
+	if err := s.command(ctx, "attachDebugUI", "<options><foregroundAbility>true</foregroundAbility></options>"); err != nil {
+		return dbgsTarget{}, err
+	}
 	var attached bool
 	defer func() {
 		if !attached {
 			s.closeUI()
 		}
 	}()
-	if err := s.command(ctx, "attachDebugUI", "<options><foregroundAbility>true</foregroundAbility></options>"); err != nil {
-		return dbgsTarget{}, err
-	}
 	target, err := s.findTarget(ctx, number, options)
 	if err != nil {
 		return dbgsTarget{}, err
@@ -172,6 +185,9 @@ func (s *dbgsSession) findTarget(ctx context.Context, number int, options debugT
 	}
 	var selected []dbgsTarget
 	for _, target := range targets {
+		if s.client.clusterServer && !strings.EqualFold(target.Alias, s.client.alias) {
+			continue
+		}
 		if (target.Type == "Client" || target.Type == "ManagedClient") && (number == 0 || target.Number == number) {
 			selected = append(selected, target)
 		}
@@ -180,7 +196,7 @@ func (s *dbgsSession) findTarget(ctx context.Context, number int, options debugT
 		return dbgsTarget{}, fmt.Errorf("expected exactly one client debug target for session %d, found %d", number, len(selected))
 	}
 	target := selected[0]
-	if options.TargetType == debugFileServerTarget {
+	if options.TargetType != "" {
 		sessionID, sessionErr := uuid.Parse(target.SessionID)
 		baseID, baseErr := uuid.Parse(target.BaseID)
 		if sessionErr != nil || baseErr != nil || sessionID == uuid.Nil || baseID == uuid.Nil {
@@ -188,13 +204,14 @@ func (s *dbgsSession) findTarget(ctx context.Context, number int, options debugT
 		}
 		selected = selected[:0]
 		for _, candidate := range targets {
-			if candidate.Type == debugFileServerTarget && candidate.Number == target.Number &&
+			if candidate.Type == options.TargetType && candidate.Number == target.Number &&
+				(!s.client.clusterServer || strings.EqualFold(candidate.Alias, s.client.alias)) &&
 				strings.EqualFold(candidate.SessionID, target.SessionID) && strings.EqualFold(candidate.BaseID, target.BaseID) {
 				selected = append(selected, candidate)
 			}
 		}
 		if len(selected) != 1 {
-			return dbgsTarget{}, fmt.Errorf("expected exactly one %s debug target for session %d, found %d", debugFileServerTarget, target.Number, len(selected))
+			return dbgsTarget{}, fmt.Errorf("expected exactly one %s debug target for session %d, found %d", options.TargetType, target.Number, len(selected))
 		}
 		target = selected[0]
 	}

@@ -79,7 +79,7 @@ func run() error {
 		workers.Add(1)
 		go func() { defer workers.Done(); l.serveFiles(ctx, cfg.exchange, j) }()
 		if cfg.debugFile {
-			d := &fileDebugger{lane: l, alias: cfg.DebugFileAliases[l.name]}
+			d := &fileDebugger{lane: l, alias: cfg.DebugFileAliases[l.name], endpoint: cfg.fileDebugEndpoints[l.name]}
 			fileDebuggers[l.name] = d
 			defer d.close()
 		}

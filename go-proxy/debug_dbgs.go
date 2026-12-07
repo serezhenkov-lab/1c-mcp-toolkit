@@ -24,9 +24,10 @@ const (
 )
 
 type dbgsClient struct {
-	endpoint string
-	alias    string
-	http     *http.Client
+	endpoint      string
+	alias         string
+	clusterServer bool
+	http          *http.Client
 }
 
 func newDBGSClient(port int) dbgsClient {
@@ -56,6 +57,7 @@ type dbgsTarget struct {
 	Number    int    `xml:"seanceNo" json:"session_number"`
 	SessionID string `xml:"seanceId" json:"-"`
 	BaseID    string `xml:"infoBaseInstanceID" json:"-"`
+	Alias     string `xml:"infoBaseAlias" json:"-"`
 }
 
 type dbgsModule struct {

@@ -14,8 +14,8 @@ import (
 )
 
 var embeddedDebugTools = []struct{ name, description string }{
-	{"debug_status", "Check debugging availability for this session's client or file-mode server context."},
-	{"debug_attach", "Attach to this session's client or file-mode server context."},
+	{"debug_status", "Check debugging availability for this 1C session and target type."},
+	{"debug_attach", "Attach to the selected debug target of this 1C session."},
 	{"debug_set_breakpoint", "Set a breakpoint in a common module of the main configuration."},
 	{"debug_wait_for_stop", "Wait up to 20 seconds for the attached target to stop."},
 	{"debug_get_call_stack", "Read the stopped call stack with the innermost frame first."},
@@ -25,7 +25,11 @@ var embeddedDebugTools = []struct{ name, description string }{
 	{"debug_detach", "Remove the breakpoint, resume the target if stopped, and detach."},
 }
 
-func embeddedDebugCatalog() object {
+func embeddedDebugCatalog(clusterServer bool) object {
+	targetTypes := []string{debugFileServerTarget}
+	if clusterServer {
+		targetTypes = append(targetTypes, debugClusterServerTarget)
+	}
 	tools := make([]object, 0, len(embeddedDebugTools))
 	for _, t := range embeddedDebugTools {
 		schema := object{"type": "object", "additionalProperties": false, "properties": object{}}
@@ -35,8 +39,8 @@ func embeddedDebugCatalog() object {
 		}
 		if t.name == "debug_status" || t.name == "debug_attach" {
 			schema["properties"] = object{"target_type": object{
-				"type": "string", "enum": []string{debugFileServerTarget},
-				"description": "Select server code in a file infobase. Omit for client code.",
+				"type": "string", "enum": targetTypes,
+				"description": "Select the server context. Omit for client code.",
 			}}
 		}
 		tools = append(tools, object{"name": t.name, "description": t.description, "inputSchema": schema})
@@ -49,7 +53,7 @@ const embeddedDebugOwnerPrefix = "embedded:"
 func (d *localDebugger) embeddedHTTP(lifetime context.Context) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodGet {
-			writeJSON(w, 200, embeddedDebugCatalog())
+			writeJSON(w, 200, embeddedDebugCatalog(false))
 			return
 		}
 		number, err := strconv.Atoi(r.Header.Get("X-Toolkit-Debug-Session"))
@@ -124,7 +128,7 @@ func (d *localDebugger) callEmbedded(ctx context.Context, owner string, number i
 			}
 		}
 		if name == "debug_status" {
-			if err := options.validate(); err != nil {
+			if err := options.validate(d.client.clusterServer); err != nil {
 				return nil, err
 			}
 			return d.embeddedStatus(ctx, owner, number, options), nil

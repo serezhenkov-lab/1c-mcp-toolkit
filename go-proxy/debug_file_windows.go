@@ -18,7 +18,7 @@ import (
 )
 
 // dbgsFileTransport keeps the debugger protocol in Go. Only HTTP exchanges
-// with remote loopback dbgs cross the file channel.
+// with the terminal's configured dbgs cross the file channel.
 type dbgsFileTransport struct {
 	dir string
 }
@@ -71,10 +71,11 @@ func (t dbgsFileTransport) RoundTrip(req *http.Request) (*http.Response, error) 
 
 type fileDebugger struct {
 	localDebugger
-	lane   *lane
-	alias  string
-	dir    string
-	number int
+	lane     *lane
+	alias    string
+	endpoint fileDebugEndpoint
+	dir      string
+	number   int
 }
 
 func (d *fileDebugger) prepare(ctx context.Context) error {
@@ -94,8 +95,12 @@ func (d *fileDebugger) prepare(ctx context.Context) error {
 	if err := publish(filepath.Join(binding, "active"), object{"version": 1}); err != nil {
 		return err
 	}
+	args := object{}
+	if d.endpoint.port != 0 {
+		args = object{"dbgs_host": d.endpoint.host, "dbgs_port": d.endpoint.port}
+	}
 	reply, err := l.send(ctx, &job{epoch: epoch, id: id, tool: "_debug_file_bind",
-		args: object{}, done: make(chan object, 1)})
+		args: args, done: make(chan object, 1)})
 	if err != nil {
 		return err
 	}
@@ -108,10 +113,23 @@ func (d *fileDebugger) prepare(ctx context.Context) error {
 	if value < 1 || value > 2147483647 {
 		return errors.New("file channel returned an invalid 1C session number")
 	}
+	autoAlias, _ := result["infobase_alias"].(string)
+	cluster, _ := result["clustered"].(bool)
+	if d.endpoint.port != 0 && result["profile_bound"] != true {
+		return errors.New("this Toolkit EPF does not support a dbgs address in the RDP channel profile")
+	}
+	if d.endpoint.port != 0 && autoAlias == "" {
+		return errors.New("this 1C session did not report an infobase alias")
+	}
+	alias := d.alias
+	if alias == "" {
+		alias = autoAlias
+	}
 	d.number = int(value)
-	d.client = dbgsClient{endpoint: "http://127.0.0.1/e1crdbg/rdbg", alias: d.alias, http: &http.Client{
-		Transport: dbgsFileTransport{dir: d.dir}, Timeout: 8 * time.Second,
-	}}
+	d.client = dbgsClient{endpoint: "http://127.0.0.1/e1crdbg/rdbg", alias: alias,
+		clusterServer: d.endpoint.port != 0 && cluster, http: &http.Client{
+			Transport: dbgsFileTransport{dir: d.dir}, Timeout: 8 * time.Second,
+		}}
 	return nil
 }
 
@@ -155,6 +173,10 @@ func (d *fileDebugger) call(ctx context.Context, req *mcp.CallToolRequest) (*mcp
 	owner := req.Session.ID()
 	existing := d.session
 	value, err := d.callEmbedded(ctx, owner, d.number, name, req.Params.Arguments)
+	if status, ok := value.(object); ok && name == "debug_status" && d.endpoint.port != 0 {
+		status["infobase_alias"] = d.client.alias
+		status["session_number"] = d.number
+	}
 	if existing == nil && d.session != nil {
 		session := d.session
 		go func() {
@@ -187,7 +209,7 @@ func fileDebugResult(value any, callErr error) (*mcp.CallToolResult, error) {
 }
 
 func (d *fileDebugger) mount(server *mcp.Server) {
-	for _, item := range embeddedDebugCatalog()["tools"].([]object) {
+	for _, item := range embeddedDebugCatalog(d.endpoint.port != 0)["tools"].([]object) {
 		server.AddTool(&mcp.Tool{Name: item["name"].(string), Description: item["description"].(string),
 			InputSchema: item["inputSchema"]}, d.call)
 	}
