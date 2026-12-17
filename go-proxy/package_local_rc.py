@@ -9,7 +9,7 @@ ROOT = Path(__file__).resolve().parents[1]
 OUT = ROOT / "build"
 RELEASE = "26.D17.L34"
 EPF = f"MCPToolkit__{RELEASE.replace('.', '_')}.epf"
-PROXY = ROOT / ".local/release-L34/toolkit-proxy.exe"
+PROXY = OUT / "toolkit-proxy__26_D17_L34.exe"
 SOURCES = {
     EPF: OUT / EPF,
     "toolkit-proxy.exe": PROXY,

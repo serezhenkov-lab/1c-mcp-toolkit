@@ -88,8 +88,8 @@ func (j *journal) observe(id string, body object) bool {
 		res, err = tx.Exec(`UPDATE operations SET state='running',event_seq=?,progress=?,progress_bytes=?,updated=unixepoch('subsec')
             WHERE id=? AND (progress IS NULL OR (json_extract(progress,'$.completed_count')<=json_extract(?,'$.completed_count')
             AND json_extract(progress,'$.elapsed_ms')<=json_extract(?,'$.elapsed_ms')))
-            AND (SELECT COALESCE(SUM(result_bytes+progress_bytes),0) FROM operations)-progress_bytes+?<=67108864`,
-			seq, payload, len(payload), id, payload, payload, len(payload))
+            AND (SELECT COALESCE(SUM(result_bytes+progress_bytes),0) FROM operations WHERE `+livePayload+`)-progress_bytes+?<=?`,
+			seq, payload, len(payload), id, payload, payload, len(payload), payloadLimit)
 	} else {
 		res, err = tx.Exec("UPDATE operations SET state=?,event_seq=?,updated=unixepoch('subsec') WHERE id=?", event, seq, id)
 	}

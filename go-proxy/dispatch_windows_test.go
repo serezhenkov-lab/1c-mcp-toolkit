@@ -164,6 +164,9 @@ func TestFileOperationIdentity(t *testing.T) {
 	if err = j.cleaned(l.name, filepath.Base(l.directory), id); err != nil {
 		t.Fatal(err)
 	}
+	if _, err = j.sweep(); err != nil {
+		t.Fatal(err)
+	}
 	dispatchCount(t, j, "SELECT count(*) FROM file_dispatch", 0)
 	l.available.Store(false)
 	if r, err := j.submit(context.Background(), l, args); err != nil || r["operation_id"] != id || r["status"] != "result_expired" {
@@ -211,10 +214,10 @@ func TestDispatchMigrationAndQuotas(t *testing.T) {
 	dispatchCount(t, j, "SELECT count(*) FROM file_dispatch WHERE cleaned=1", 10000)
 	dispatchCount(t, j, "SELECT count(*) FROM file_dispatch WHERE id IN ('1','2')", 2)
 	dispatchCount(t, j, "SELECT count(*) FROM file_dispatch WHERE id='3'", 0)
-	if _, _, err = j.reserve(l, lookupArgs{RequestID: "new"}, "", nil); err == nil || err.Error() != "operation_quota_exceeded" {
-		t.Fatal(err)
+	if _, created, e := j.reserve(l, lookupArgs{RequestID: "new"}, "", nil); e != nil || !created {
+		t.Fatal("expired results blocked admission", e)
 	}
-	// A full public journal must not consume the ordinary file queue.
+	// Historical keys must not consume the ordinary file queue.
 	cmd := fileJob("execute_query")
 	if err = l.dispatch(context.Background(), cmd, moveRequest); err != nil {
 		t.Fatal(err)
@@ -232,7 +235,8 @@ func TestDispatchMigrationAndQuotas(t *testing.T) {
 	if err != nil || snap["status"] != "result_expired" {
 		t.Fatal(snap, err)
 	}
-	dispatchCount(t, j, "SELECT count(*) FROM operations", 10000)
+	dispatchCount(t, j, "SELECT count(*) FROM operations", 10001)
+	dispatchCount(t, j, "SELECT count(*) FROM operations WHERE request_key='new' AND state='unknown'", 1)
 	dispatchCount(t, j, "SELECT count(*) FROM file_dispatch WHERE state='published'", 1)
 	if err = j.checkOutstanding("other"); err != nil {
 		t.Fatal(err)

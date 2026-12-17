@@ -76,8 +76,11 @@ func run() error {
 		return err
 	}
 	defer j.close()
+	j.interval = time.Duration(cfg.JournalCleanupInterval)
 	var workers sync.WaitGroup
 	defer func() { cancel(); workers.Wait() }()
+	workers.Add(1)
+	go func() { defer workers.Done(); j.maintain(ctx) }()
 	fileDebuggers := map[string]*fileDebugger{}
 	for _, l := range lanes {
 		workers.Add(1)
@@ -140,7 +143,7 @@ func run() error {
 		mux.HandleFunc("/internal/embedded-debug", debugger.embeddedHTTP(ctx))
 	}
 	mux.HandleFunc("GET /health", func(w http.ResponseWriter, r *http.Request) {
-		state := object{"status": "healthy", "implementation": "toolkit-proxy-go", "mcp_endpoint": "/mcp", "file_channels": len(fileNames)}
+		state := object{"journal": j.report(), "status": "healthy", "implementation": "toolkit-proxy-go", "mcp_endpoint": "/mcp", "file_channels": len(fileNames)}
 		pending, active, sessions := 0, 0, 0
 		sessionCounts := map[string]int{}
 		details := []object{}

@@ -20,13 +20,16 @@ import (
 )
 
 func (j *journal) recoverySchema() error {
-	for _, c := range [][2]string{{"file_channel", "target"}, {"file_channel", "revision"}, {"file_dispatch", "read_key"}, {"file_dispatch", "reason"}, {"file_dispatch", "receipt"}} {
+	for _, c := range [][2]string{{"file_channel", "target"}, {"file_channel", "revision"}, {"file_dispatch", "read_key"}, {"file_dispatch", "reason"}, {"file_dispatch", "receipt"}, {"file_dispatch", "ack_reaped"}} {
 		var present bool
 		if err := j.db.QueryRow("SELECT EXISTS(SELECT 1 FROM pragma_table_info(?) WHERE name=?)", c[0], c[1]).Scan(&present); err != nil {
 			return err
 		}
 		if !present {
 			kind := " TEXT NOT NULL DEFAULT ''"
+			if c[1] == "ack_reaped" {
+				kind = " INTEGER NOT NULL DEFAULT 0"
+			}
 			if c[1] == "revision" {
 				kind = " INTEGER NOT NULL DEFAULT 1"
 			}

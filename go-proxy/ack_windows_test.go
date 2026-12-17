@@ -49,12 +49,20 @@ func TestDurableAck(t *testing.T) {
 		if err != nil || m["id"] != cmd.id || m["sha256"] != base64.StdEncoding.EncodeToString(hash[:]) || m["session"] != filepath.Base(l.directory) || m["channel"] != l.name {
 			t.Fatal(m, err)
 		}
+		if _, err = j.db.Exec("UPDATE file_dispatch SET updated=0"); err != nil {
+			t.Fatal(err)
+		}
+		if _, err = j.sweep(); err != nil {
+			t.Fatal(err)
+		}
+		dispatchCount(t, j, "SELECT count(*) FROM file_dispatch WHERE cleaned=1 AND ack_reaped=0", 1)
 		if err = os.Rename(ack, prefix+".ack.received"); err != nil {
 			t.Fatal(err)
 		}
 		if err = restored.reconcile(root, j); err != nil {
 			t.Fatal(err)
 		}
+		dispatchCount(t, j, "SELECT count(*) FROM file_dispatch WHERE ack_reaped=1", 1)
 		if files, e := filepath.Glob(prefix + ".*"); e != nil || len(files) != 0 {
 			t.Fatal(files, e)
 		}
@@ -64,6 +72,7 @@ func TestDurableAck(t *testing.T) {
 		if err = restored.reconcile(root, j); err != nil {
 			t.Fatal(err)
 		}
+		dispatchCount(t, j, "SELECT count(*) FROM file_dispatch WHERE ack_reaped=0", 1)
 		if err = os.WriteFile(prefix+".response.json", append(raw, ' '), 0600); err != nil {
 			t.Fatal(err)
 		}

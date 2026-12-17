@@ -45,6 +45,12 @@ func (l *lane) acknowledge(d evidence, prefix string) error {
 	if !strings.HasPrefix(d.receipt, "v1:") {
 		return nil
 	}
+	// A duplicate late receipt may need a fresh acknowledgement.
+	if d.clean {
+		if err := requireTransition(l.files.db.Exec("UPDATE file_dispatch SET ack_reaped=0 WHERE channel=? AND session=? AND id=? AND receipt=?", l.name, d.sid, d.id, d.receipt)); err != nil {
+			return err
+		}
+	}
 	for _, suffix := range []string{".ack.json", ".ack.received"} {
 		if err := l.checkAck(d, prefix+suffix); !errors.Is(err, os.ErrNotExist) {
 			return err
@@ -70,7 +76,11 @@ func (l *lane) reapAck(dir, id string) error {
 	if err := l.checkAck(d, path); err != nil {
 		return err
 	}
-	return os.Remove(path)
+	if err := os.Remove(path); err != nil {
+		return err
+	}
+	// A crash before this update only retains extra evidence.
+	return requireTransition(l.files.db.Exec("UPDATE file_dispatch SET ack_reaped=1 WHERE channel=? AND session=? AND id=? AND receipt=? AND cleaned=1", l.name, d.sid, d.id, d.receipt))
 }
 
 func advertiseAck(dir, channel string) error {

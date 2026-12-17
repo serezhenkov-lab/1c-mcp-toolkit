@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"time"
 	"unicode/utf8"
 
@@ -18,8 +19,11 @@ import (
 )
 
 type journal struct {
-	db   *sql.DB
-	lock *os.File
+	db               *sql.DB
+	lock             *os.File
+	stats            atomic.Pointer[object]
+	sample, pressure chan struct{}
+	interval         time.Duration
 }
 
 func openJournal(path string) (*journal, error) {
@@ -39,7 +43,7 @@ func openJournal(path string) (*journal, error) {
 		return nil, err
 	}
 	db.SetMaxOpenConns(1)
-	j := &journal{db, l}
+	j := &journal{db: db, lock: l, interval: defaultCleanupInterval, sample: make(chan struct{}, 1), pressure: make(chan struct{}, 1)}
 	_, err = db.Exec(`PRAGMA synchronous=FULL; PRAGMA journal_mode=DELETE; PRAGMA max_page_count=32768;
     CREATE TABLE IF NOT EXISTS operations (
     id TEXT PRIMARY KEY, channel TEXT NOT NULL, request_key TEXT NOT NULL, fingerprint TEXT NOT NULL,
@@ -67,6 +71,9 @@ func openJournal(path string) (*journal, error) {
 		}
 	}
 	if err == nil {
+		_, err = db.Exec(retentionSchema)
+	}
+	if err == nil {
 		_, err = db.Exec("UPDATE operations SET state='unknown',error_code='executor_restarted',updated=unixepoch('subsec') WHERE state IN ('queued','running','awaiting_approval')")
 	}
 	if err != nil {
@@ -78,21 +85,24 @@ func openJournal(path string) (*journal, error) {
 func (j *journal) close() { j.db.Close(); j.lock.Close() }
 
 func (j *journal) snapshot(channel, id string) (object, error) {
-	_, err := j.db.Exec("UPDATE operations SET state='result_expired',error_code='result_expired',result=NULL,result_bytes=0,progress=NULL,progress_bytes=0 WHERE channel=? AND id=? AND expires<=unixepoch('subsec') AND state IN ('succeeded','failed','rejected')", channel, id)
-	if err != nil {
-		return nil, err
-	}
+	// Never require a write to read a known key, even when SQLite is full.
+	var expired bool
 	var key, state string
 	var created, updated float64
 	var expires sql.NullFloat64
 	var errmsg, result, progress, storedContext sql.NullString
 	var seq int
-	err = j.db.QueryRow("SELECT request_key,state,created,updated,expires,error_code,result,progress,event_seq,context FROM operations WHERE channel=? AND id=?", channel, id).Scan(&key, &state, &created, &updated, &expires, &errmsg, &result, &progress, &seq, &storedContext)
+	err := j.db.QueryRow("SELECT request_key,state,created,updated,expires,error_code,result,progress,event_seq,context,"+expiredResult+" FROM operations WHERE channel=? AND id=?", channel, id).Scan(&key, &state, &created, &updated, &expires, &errmsg, &result, &progress, &seq, &storedContext, &expired)
 	if errors.Is(err, sql.ErrNoRows) {
 		return object{"success": false, "error": "operation_not_found"}, nil
 	}
 	if err != nil {
 		return nil, err
+	}
+	if expired {
+		state = "result_expired"
+		errmsg = sql.NullString{String: state, Valid: true}
+		result.Valid, progress.Valid = false, false
 	}
 	out := object{"success": true, "operation_id": id, "request_id": key, "status": state, "created_at": created, "updated_at": updated, "error": nil, "result": nil, "progress": nil, "result_expires_at": nil, "result_ttl_seconds": 86400}
 	if expires.Valid {
@@ -195,16 +205,15 @@ func (j *journal) reserve(l *lane, a lookupArgs, denial string, opContext object
 	if !l.available.Load() {
 		return "", false, errors.New("consumer_unavailable")
 	}
-	_, err = tx.Exec("UPDATE operations SET state='result_expired',error_code='result_expired',result=NULL,result_bytes=0,progress=NULL,progress_bytes=0 WHERE expires<=unixepoch('subsec') AND state IN ('succeeded','failed','rejected')")
+	u, err := measure(tx)
 	if err != nil {
 		return "", false, err
 	}
-	var count, size int
-	if err = tx.QueryRow("SELECT COUNT(*),COALESCE(SUM(result_bytes+progress_bytes),0) FROM operations").Scan(&count, &size); err != nil {
-		return "", false, err
-	}
-	if count >= 10000 || size >= 64<<20 {
-		return "", false, errors.New("operation_quota_exceeded")
+	if reason := u.reason(); reason != "" {
+		if reason == "page_reserve" {
+			signalMaintenance(j.pressure)
+		}
+		return "", false, &quotaError{reason}
 	}
 	id = uuid.NewString()
 	info, _ := json.Marshal(opContext)
@@ -222,8 +231,18 @@ func (j *journal) submit(ctx context.Context, l *lane, a lookupArgs) (object, er
 	epoch, denial := l.permission("execute_code", object{"execution_context": a.ExecutionContext})
 	id, created, err := j.reserve(l, a, denial, l.operationContext(a.ExecutionContext))
 	if err != nil {
+		var sqliteErr interface{ Code() int }
+		if errors.As(err, &sqliteErr) && sqliteErr.Code()&255 == 13 { // SQLITE_FULL
+			signalMaintenance(j.pressure)
+			err = &quotaError{"sqlite_full"}
+		}
+		var quota *quotaError
+		if errors.As(err, &quota) {
+			l.refused("", quota.Error())
+			return object{"success": false, "error": quota.Error(), "reason": quota.reason}, nil
+		}
 		switch err.Error() {
-		case "file_channel_blocked", "file_channel_read_only", "request_conflict", "consumer_unavailable", "operation_quota_exceeded", "tool_unavailable", "client_context_unavailable":
+		case "file_channel_blocked", "file_channel_read_only", "request_conflict", "consumer_unavailable", "tool_unavailable", "client_context_unavailable":
 			l.refused("", err.Error())
 			return failure(err.Error()), nil
 		}
@@ -305,11 +324,11 @@ func finishOperation(tx *sql.Tx, id string, out object) error {
 		return err
 	}
 	var size int
-	if err = tx.QueryRow("SELECT COALESCE(SUM(result_bytes+progress_bytes),0) FROM operations WHERE id<>?", id).Scan(&size); err != nil {
+	if err = tx.QueryRow("SELECT COALESCE(SUM(result_bytes+progress_bytes),0) FROM operations WHERE "+livePayload+" AND id<>?", id).Scan(&size); err != nil {
 		return err
 	}
 	var result sql.Result
-	if len(raw) > 4<<20 || size+len(raw) > 64<<20 {
+	if len(raw) > 4<<20 || size+len(raw) > payloadLimit {
 		result, err = tx.Exec("UPDATE operations SET state='unknown',error_code='result_storage_quota',updated=unixepoch('subsec') WHERE id=? AND state IN ('running','awaiting_approval')", id)
 	} else {
 		result, err = tx.Exec("UPDATE operations SET state=?,result=?,result_bytes=?,updated=unixepoch('subsec'),expires=unixepoch('subsec')+86400,error_code=NULL,progress=NULL,progress_bytes=0 WHERE id=? AND state IN ('running','awaiting_approval')", state, string(raw), len(raw), id)

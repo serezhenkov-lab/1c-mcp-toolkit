@@ -170,11 +170,11 @@ func (j *journal) cleaned(channel, session, id string) error {
 	if _, err = tx.Exec(`UPDATE file_dispatch SET cleaned=1 WHERE channel=? AND session=? AND id=? AND (state='finished' OR reason='withdrawn')`, channel, session, id); err != nil {
 		return err
 	}
-	if _, err = tx.Exec(`DELETE FROM file_dispatch WHERE channel=? AND cleaned=1 AND updated<=unixepoch()-86400`, channel); err != nil {
-		return err
-	}
+	// Age-based pruning belongs to the daily worker. Keep the existing
+	// per-channel history ceiling even between runs.
 	if _, err = tx.Exec(`DELETE FROM file_dispatch WHERE rowid IN
-        (SELECT rowid FROM file_dispatch WHERE channel=? AND cleaned=1 ORDER BY updated DESC,rowid DESC LIMIT -1 OFFSET 10000)`, channel); err != nil {
+ (SELECT rowid FROM file_dispatch WHERE channel=? AND `+removable+`
+ ORDER BY updated DESC,rowid DESC LIMIT ? OFFSET 10000)`, channel, batchRows); err != nil {
 		return err
 	}
 	return tx.Commit()

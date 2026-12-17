@@ -13,6 +13,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"time"
 )
 
 var validChannel = regexp.MustCompile("^[A-Za-z0-9_-]{1,64}$")
@@ -42,21 +43,37 @@ func parseFileDebugEndpoint(address string) (fileDebugEndpoint, error) {
 	return fileDebugEndpoint{host: host, port: port}, nil
 }
 
+const defaultCleanupInterval = 24 * time.Hour
+
+type cleanupInterval time.Duration
+
+func (v *cleanupInterval) UnmarshalJSON(raw []byte) error {
+	var text string
+	if json.Unmarshal(raw, &text) == nil {
+		if d, err := time.ParseDuration(text); err == nil && d >= time.Minute {
+			*v = cleanupInterval(d)
+			return nil
+		}
+	}
+	return errors.New("journal_cleanup_interval must be a duration of at least 1m, for example 24h")
+}
+
 type settings struct {
-	Port               int               `json:"port"`
-	Channels           []string          `json:"channels"`
-	DebugFileAliases   map[string]string `json:"debug_file_aliases,omitempty"`
-	DebugFileEndpoints map[string]string `json:"debug_file_endpoints,omitempty"`
-	debugPort          int
-	debugFile          bool
-	localRecovery      bool
-	localReview        bool
-	fileDebugEndpoints map[string]fileDebugEndpoint
-	exchange, journal  string
+	JournalCleanupInterval cleanupInterval   `json:"journal_cleanup_interval"`
+	Port                   int               `json:"port"`
+	Channels               []string          `json:"channels"`
+	DebugFileAliases       map[string]string `json:"debug_file_aliases,omitempty"`
+	DebugFileEndpoints     map[string]string `json:"debug_file_endpoints,omitempty"`
+	debugPort              int
+	debugFile              bool
+	localRecovery          bool
+	localReview            bool
+	fileDebugEndpoints     map[string]fileDebugEndpoint
+	exchange, journal      string
 }
 
 func readSettings() (settings, error) {
-	var cfg settings
+	cfg := settings{JournalCleanupInterval: cleanupInterval(defaultCleanupInterval)}
 	var config, root, journalPath, httpName, fileName string
 	var port int
 	flag.StringVar(&config, "config", "", "config.json (default: beside the executable)")
