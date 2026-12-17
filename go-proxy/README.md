@@ -1,6 +1,6 @@
 # Прокси Toolkit для Windows x64
 
-[toolkit-proxy.exe](../build/toolkit-proxy.exe?raw=true) принимает MCP по Streamable HTTP и SSE. Один процесс обслуживает HTTP-подключения 1С и файловые каналы через перенаправленный диск RDP. Для исполнения нужны EXE, конфигурация каналов и открытая в базе [обработка 26.D17.L34](../build/MCPToolkit__26_D17_L34.epf?raw=true). Go, Python и отдельная SQLite DLL на машине пользователя не требуются.
+[toolkit-proxy.exe](../build/toolkit-proxy.exe?raw=true) принимает MCP по Streamable HTTP и SSE. Один процесс обслуживает HTTP-подключения 1С и файловые каналы через перенаправленный диск RDP. Для исполнения нужны EXE, конфигурация каналов и открытая в базе [обработка 26.D17.P27](../build/MCPToolkit__26_D17_P27.epf?raw=true). Go, Python и отдельная SQLite DLL на машине пользователя не требуются.
 
 ## Проверка версии 26.D17.L34
 
