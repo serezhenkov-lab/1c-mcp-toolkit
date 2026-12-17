@@ -1,6 +1,6 @@
 # TASK-025. Восстановление файлового канала
 
-17.12.2026, Windows, ветка `codex/toolkit-core`. [Карточка](../../tasks/TASK-025.md) · [Инструкция](../../../../../go-proxy/README.md) · [Тесты сверки](../../../../../go-proxy/reconcile_windows_test.go).
+17.12.2026, Windows, ветка `codex/toolkit-core`. [Карточка](../../tasks/TASK-025.md) · [Инструкция](../../../../../../go-proxy/README.md) · [Тесты сверки](../../../../../../go-proxy/reconcile_windows_test.go).
 
 ## Границы применения
 

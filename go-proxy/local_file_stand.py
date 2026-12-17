@@ -18,7 +18,6 @@ import pywintypes
 import win32file
 from mcp import ClientSession
 from mcp.client.streamable_http import streamablehttp_client
-
 from package_local_rc import EPF, PINNED
 from verify import call, query
 
@@ -206,11 +205,30 @@ async def baseline(stack, work, url, alpha, session, recover=False):
             "Seconds from observed claim to control result", time.monotonic() - claimed
         )
         assert reply.get("data") == [{"Ответ": 1}], reply
+        status = await call(endpoint, "get_channel_status")
+        assert status["admission"] == "read_only", status
+        assert status["recovery"]["command_id"] == ident, status
+        assert status["recovery"]["retry_original"] is False, status
         for tool, args, reason in [
             (
                 "execute_query",
                 {"query": long_query().replace("Итог", "Сумма")},
                 "file_repeat_blocked",
+            ),
+            (
+                "execute_query",
+                {"query": "ВЫБРАТЬ 1 ДЛЯ ИЗМЕНЕНИЯ"},
+                "file_channel_read_only",
+            ),
+            (
+                "execute_query",
+                {"query": "ВЫБРАТЬ 1; ВЫБРАТЬ 2"},
+                "file_channel_read_only",
+            ),
+            (
+                "execute_query",
+                {"query": "ВЫБРАТЬ &Н КАК Ответ", "params": {"Н": 2}},
+                "file_channel_read_only",
             ),
             ("execute_code", {"code": "Результат = 1;"}, "file_channel_read_only"),
         ]:
@@ -230,7 +248,7 @@ async def baseline(stack, work, url, alpha, session, recover=False):
                 "SELECT count(*) FROM file_dispatch WHERE channel=?", (ALPHA,)
             ).fetchone() == (4,)
         assert replacement.poll() is None
-        print("RECOVERY: alpha returned 1, repeat and code blocked, beta operational")
+        print("RECOVERY: alpha returned 1, repeat and unsafe calls blocked, beta operational")
         return
     with caller(endpoint, "ВЫБРАТЬ 4 КАК Проверка") as probe:
         await query(url, BETA)

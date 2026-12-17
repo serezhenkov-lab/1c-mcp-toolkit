@@ -21,7 +21,7 @@
 
 ### Modified Capabilities
 
-Нет. Сохраняются [operation-lifecycle](../../specs/operation-lifecycle/spec.md), [runtime-diagnostics](../../specs/runtime-diagnostics/spec.md) и [approval-modes](../../specs/approval-modes/spec.md). Отдельная карточка ERR в этом дереве не обнаружена.
+Нет. Сохраняются [operation-lifecycle](../../../specs/operation-lifecycle/spec.md), [runtime-diagnostics](../../../specs/runtime-diagnostics/spec.md) и [approval-modes](../../../specs/approval-modes/spec.md). Отдельная карточка ERR в этом дереве не обнаружена.
 
 ## Impact
 

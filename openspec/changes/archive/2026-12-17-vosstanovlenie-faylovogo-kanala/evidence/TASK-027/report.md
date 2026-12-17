@@ -1,6 +1,6 @@
 # TASK-027. Снимок файлового канала и локальная сверка
 
-17.12.2026, Windows, ветка `codex/toolkit-core`. [Карточка](../../tasks/TASK-027.md) · [Инструкция оператора](../../../../../go-proxy/README.md) · [Стенд](../../../../../go-proxy/verify_channel_status.py) · [Go-тесты](../../../../../go-proxy/diagnostics_windows_test.go).
+17.12.2026, Windows, ветка `codex/toolkit-core`. [Карточка](../../tasks/TASK-027.md) · [Инструкция оператора](../../../../../../go-proxy/README.md) · [Стенд](../../../../../../go-proxy/verify_channel_status.py) · [Go-тесты](../../../../../../go-proxy/diagnostics_windows_test.go).
 
 ## Решение
 
