@@ -20,7 +20,9 @@ import (
 // dbgsFileTransport keeps the debugger protocol in Go. Only HTTP exchanges
 // with the terminal's configured dbgs cross the file channel.
 type dbgsFileTransport struct {
-	dir string
+	lane  *lane
+	epoch uint64
+	dir   string
 }
 
 func (t dbgsFileTransport) RoundTrip(req *http.Request) (*http.Response, error) {
@@ -37,8 +39,22 @@ func (t dbgsFileTransport) RoundTrip(req *http.Request) (*http.Response, error) 
 	request, response := prefix+".dbgs-request", prefix+".dbgs-response"
 	defer os.Remove(request)
 	defer os.Remove(response)
-	if err := publish(request, object{"cmd": req.URL.Query().Get("cmd"),
-		"dbgui": req.URL.Query().Get("dbgui"), "body": string(data)}); err != nil {
+	if t.lane != nil {
+		t.lane.owner.Lock()
+		t.lane.mutex.Lock()
+		stale := t.epoch != t.lane.epoch || t.lane.blocked || t.lane.restricted != ""
+		t.lane.mutex.Unlock()
+		if stale {
+			t.lane.owner.Unlock()
+			return nil, errors.New("consumer_changed")
+		}
+	}
+	err = publish(request, object{"cmd": req.URL.Query().Get("cmd"),
+		"dbgui": req.URL.Query().Get("dbgui"), "body": string(data)})
+	if t.lane != nil {
+		t.lane.owner.Unlock()
+	}
+	if err != nil {
 		return nil, err
 	}
 	tick := time.NewTicker(75 * time.Millisecond)
@@ -81,7 +97,7 @@ type fileDebugger struct {
 func (d *fileDebugger) prepare(ctx context.Context) error {
 	l := d.lane
 	l.mutex.Lock()
-	dir, epoch, blocked := l.directory, l.epoch, l.blocked
+	dir, epoch, blocked := l.directory, l.epoch, l.blocked || l.restricted != ""
 	l.mutex.Unlock()
 	if dir == "" || blocked {
 		return errors.New("file channel is unavailable")
@@ -128,7 +144,7 @@ func (d *fileDebugger) prepare(ctx context.Context) error {
 	d.number = int(value)
 	d.client = dbgsClient{endpoint: "http://127.0.0.1/e1crdbg/rdbg", alias: alias,
 		clusterServer: d.endpoint.port != 0 && cluster, http: &http.Client{
-			Transport: dbgsFileTransport{dir: d.dir}, Timeout: 8 * time.Second,
+			Transport: dbgsFileTransport{dir: d.dir, lane: l, epoch: epoch}, Timeout: 8 * time.Second,
 		}}
 	return nil
 }

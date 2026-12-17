@@ -3,6 +3,7 @@ import argparse
 import asyncio
 import json
 import subprocess
+import sys
 import time
 import urllib.request
 import uuid
@@ -11,12 +12,17 @@ from pathlib import Path
 from verify import call, query
 
 
+def health_snapshot(base):
+    with urllib.request.urlopen(base + "/health", timeout=1) as response:
+        return json.load(response)
+
+
 async def verify(executable, stand, file_channel, port):
     exchange = stand / "exchange" / file_channel
     cfg = stand / "config.json"
     db = stand / "journal" / "operations.sqlite3"
     assert file_channel in json.loads(cfg.read_text(encoding="utf-8-sig"))["channels"]
-    command = [str(executable), "-port", str(port), "-config", str(cfg), "-journal-copy", str(db)]
+    command = [str(executable), "-port", str(port), "-config", str(cfg), "-exchange", str(stand / "exchange"), "-journal-copy", str(db)]
     base = f"http://127.0.0.1:{port}"
     url = f"{base}/mcp?channel={file_channel}"
     def session():
@@ -26,14 +32,13 @@ async def verify(executable, stand, file_channel, port):
         proc.wait(8)
         proc.stderr.close()
     async def start(old_session):
-        proc = subprocess.Popen(command, stderr=subprocess.PIPE, creationflags=subprocess.CREATE_NO_WINDOW)
+        proc = await asyncio.to_thread(subprocess.Popen, command, stderr=subprocess.PIPE, creationflags=subprocess.CREATE_NO_WINDOW)
         try:
             for _ in range(200):
                 if proc.poll() is not None:
                     raise RuntimeError(proc.stderr.read().decode(errors="replace"))
                 try:
-                    with urllib.request.urlopen(base+"/health", timeout=.5) as r:
-                        state = json.load(r)
+                    state = await asyncio.to_thread(health_snapshot, base)
                     sid = session()
                     if state["implementation"] == "toolkit-proxy-go" and sid != old_session:
                         return proc, sid
@@ -46,7 +51,7 @@ async def verify(executable, stand, file_channel, port):
                 stop(proc)
             raise
     def live_args(key):
-        return dict(request_id=key,code="Результат = 6 * 7;",wait_timeout_ms=0)
+        return {"request_id": key, "code": "Результат = 6 * 7;", "wait_timeout_ms": 0}
     old = session() if (exchange / "current.json").exists() else None
     proc, sid = await start(old)
     try:
@@ -85,6 +90,10 @@ async def verify(executable, stand, file_channel, port):
 
 
 if __name__ == "__main__":
+    if sys.argv[1:] == ["--local"]:
+        from acceptance_local import acceptance
+        asyncio.run(acceptance("unknown"))
+        raise SystemExit
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("executable",type=Path)
     parser.add_argument("stand",type=Path)

@@ -3,6 +3,7 @@ import argparse
 import asyncio
 import json
 import subprocess
+import sys
 import time
 import urllib.request
 import uuid
@@ -13,6 +14,11 @@ from verify import call, journal_check, query
 
 def json_file(path):
     return json.loads(path.read_text(encoding="utf-8-sig"))
+
+
+def health_snapshot(base):
+    with urllib.request.urlopen(base + "/health", timeout=1) as response:
+        return json.load(response)
 
 
 async def run(exe, stand, port, journal=None):
@@ -35,9 +41,9 @@ async def run(exe, stand, port, journal=None):
             if process.poll() is not None:
                 raise RuntimeError(process.stderr.read().decode(errors="replace"))
             try:
-                with urllib.request.urlopen(base + "/health", timeout=1) as resp:
-                    if json.load(resp)["implementation"] == "toolkit-proxy-go":
-                        break
+                snapshot = await asyncio.to_thread(health_snapshot, base)
+                if snapshot["implementation"] == "toolkit-proxy-go":
+                    break
             except OSError:
                 await asyncio.sleep(.1)
         else:
@@ -72,10 +78,8 @@ async def run(exe, stand, port, journal=None):
             break
         else:
             raise TimeoutError("1C did not claim the test request")
-        try:
-            await asyncio.wait_for(request, 10)
-        except Exception:
-            pass  # MCP disconnect is expected. The file is the executor's independent receipt.
+        # The MCP disconnect is expected. Check the executor's own receipt below.
+        await asyncio.wait_for(asyncio.gather(request, return_exceptions=True), 10)
         ident = wire["id"]
         response = session / (ident+".response.json")
         deadline = time.monotonic() + 25
@@ -89,8 +93,7 @@ async def run(exe, stand, port, journal=None):
         deadline = time.monotonic() + 12
         while time.monotonic() < deadline and process.poll() is None:
             try:
-                with urllib.request.urlopen(base + "/health", timeout=1) as resp:
-                    health = json.load(resp)
+                health = await asyncio.to_thread(health_snapshot, base)
                 if health.get("file_channel") == "blocked":
                     break
             except OSError:
@@ -111,6 +114,10 @@ async def run(exe, stand, port, journal=None):
 
 
 if __name__ == "__main__":
+    if sys.argv[1:] == ["--local"]:
+        from acceptance_local import acceptance
+        asyncio.run(acceptance("confirmed"))
+        raise SystemExit
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument("stand", type=Path, help="Dedicated test directory with exchange, journal and both EPFs connected")
     parser.add_argument("--port",type=int,default=33604)

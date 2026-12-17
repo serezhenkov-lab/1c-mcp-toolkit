@@ -149,6 +149,7 @@ func (d *definition) execute(ctx context.Context, l *lane, j *journal, args obje
 	defer cancel()
 	epoch, reason := l.permission(d.Name, args)
 	if reason != "" {
+		l.refused("", reason)
 		return failure(reason), nil
 	}
 	return l.send(ctx, &job{epoch: epoch, id: uuid.NewString(), tool: d.Name, args: args, done: make(chan object, 1)})
@@ -237,6 +238,15 @@ func toolServer(l *lane, j *journal, index map[string]*definition) *mcp.Server {
 			return &list, nil
 		}
 	})
+	if l.fileChannel {
+		server.AddTool(&mcp.Tool{Name: "get_channel_status", Description: "Состояние текущего файлового канала без обращения к 1С. Не запускает команду.", InputSchema: object{"type": "object", "properties": object{}, "additionalProperties": false}}, func(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+			var args object
+			if len(req.Params.Arguments) > 0 && (json.Unmarshal(req.Params.Arguments, &args) != nil || args == nil || len(args) > 0) {
+				return asMCP("get_channel_status", failure("invalid_params"))
+			}
+			return asMCP("get_channel_status", l.status())
+		})
+	}
 	for _, d := range index {
 		server.AddTool(&mcp.Tool{Name: d.Name, Description: d.Description, InputSchema: d.InputSchema, OutputSchema: d.OutputSchema}, func(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 			var args object

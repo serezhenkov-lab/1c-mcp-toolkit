@@ -49,6 +49,8 @@ type settings struct {
 	DebugFileEndpoints map[string]string `json:"debug_file_endpoints,omitempty"`
 	debugPort          int
 	debugFile          bool
+	localRecovery      bool
+	localReview        bool
 	fileDebugEndpoints map[string]fileDebugEndpoint
 	exchange, journal  string
 }
@@ -65,7 +67,12 @@ func readSettings() (settings, error) {
 	flag.StringVar(&journalPath, "journal-copy", "", "path to operations.sqlite3")
 	flag.IntVar(&cfg.debugPort, "debug-dbgs-port", 0, "enable experimental /debug/mcp for a local dbgs port")
 	flag.BoolVar(&cfg.debugFile, "debug-file", false, "enable debug tools on configured file channels")
+	flag.BoolVar(&cfg.localRecovery, "local-file-recovery", false, "enable fenced recovery only for verified local file clients")
+	flag.BoolVar(&cfg.localReview, "local-review", false, "enable owner-only administrative review for an isolated local test process")
 	flag.Parse()
+	if cfg.localReview && (!cfg.localRecovery || config == "" || root == "" || journalPath == "") {
+		return cfg, errors.New("local review requires local-file-recovery and explicit test paths")
+	}
 	exe, err := os.Executable()
 	if err != nil {
 		return cfg, err

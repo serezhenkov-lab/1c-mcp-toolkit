@@ -73,6 +73,12 @@ func (l *lane) bound(lease string) bool {
 func (l *lane) permission(tool string, args object) (uint64, string) {
 	l.mutex.Lock()
 	defer l.mutex.Unlock()
+	if l.fileChannel && (l.blocked || l.slowLocked()) {
+		return l.epoch, "file_channel_blocked"
+	}
+	if l.restricted != "" && tool != "execute_query" {
+		return l.epoch, "file_channel_read_only"
+	}
 	if l.hostReleased {
 		return l.epoch, "consumer_changed"
 	}

@@ -63,6 +63,12 @@ func TestFileRotationWhileExecutorIsFinishing(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(old, "session.json")); err != nil {
 		t.Fatalf("EPF lost its active session while finishing: %v", err)
 	}
+	if err := l.startSession(root, db); err == nil {
+		t.Fatal("legacy unknown reopened")
+	}
+	if _, err := db.db.Exec("UPDATE operations SET state='succeeded' WHERE id=?", id); err != nil {
+		t.Fatal(err)
+	}
 	if err := l.startSession(root, db); err != nil {
 		t.Fatal(err)
 	}
@@ -328,5 +334,34 @@ func TestValidationPreservesWireNumbers(t *testing.T) {
 	}
 	if a["wait_timeout_ms"] != json.Number("500") {
 		t.Fatal("wire value changed")
+	}
+}
+
+// A remote filesystem timestamp is not evidence that execution has stopped.
+func TestClaimIgnoresFilesystemClock(t *testing.T) {
+	for _, delta := range []time.Duration{-24 * time.Hour, 24 * time.Hour} {
+		t.Run(delta.String(), func(t *testing.T) {
+			root, l, j := localFixture(t)
+			dir := l.directory
+			cmd := testRead("ВЫБРАТЬ 1 КАК Ответ")
+			cmd.deadline = time.Now().Add(time.Minute)
+			wait := sendLocal(t, l, cmd, false)
+			markClaim(t, l, cmd.id)
+			stamp := time.Now().Add(delta)
+			for _, suffix := range []string{".running", ".fence.json"} {
+				if err := os.Chtimes(filepath.Join(dir, cmd.id+suffix), stamp, stamp); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := l.reconcile(root, j); err != nil || l.directory != dir {
+				t.Fatal("premature recovery", err)
+			}
+			dispatchCount(t, j, "SELECT count(*) FROM file_dispatch WHERE state='published'", 1)
+			respond(t, dir, cmd.id, true)
+			if err := l.reconcile(root, j); err != nil {
+				t.Fatal(err)
+			}
+			expect(t, wait, "success", true)
+		})
 	}
 }

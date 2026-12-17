@@ -61,6 +61,12 @@ func openJournal(path string) (*journal, error) {
 		}
 	}
 	if err == nil {
+		_, err = db.Exec(dispatchSchema)
+		if err == nil {
+			err = j.recoverySchema()
+		}
+	}
+	if err == nil {
 		_, err = db.Exec("UPDATE operations SET state='unknown',error_code='executor_restarted',updated=unixepoch('subsec') WHERE state IN ('queued','running','awaiting_approval')")
 	}
 	if err != nil {
@@ -217,7 +223,8 @@ func (j *journal) submit(ctx context.Context, l *lane, a lookupArgs) (object, er
 	id, created, err := j.reserve(l, a, denial, l.operationContext(a.ExecutionContext))
 	if err != nil {
 		switch err.Error() {
-		case "request_conflict", "consumer_unavailable", "operation_quota_exceeded", "tool_unavailable", "client_context_unavailable":
+		case "file_channel_blocked", "file_channel_read_only", "request_conflict", "consumer_unavailable", "operation_quota_exceeded", "tool_unavailable", "client_context_unavailable":
+			l.refused("", err.Error())
 			return failure(err.Error()), nil
 		}
 		return nil, err
@@ -229,7 +236,8 @@ func (j *journal) submit(ctx context.Context, l *lane, a lookupArgs) (object, er
 			defer close(done)
 			// Client cancellation only ends the status wait. The accepted command is owned by the proxy.
 			reply, sendErr := l.send(l.ctx, cmd)
-			if sendErr != nil || reply["error"] == "consumer_changed" || reply["error"] == "file_channel_blocked" || reply["error"] == "operation_store_unavailable" {
+			if sendErr != nil || reply["error"] == "file_channel_read_only" || reply["error"] == "consumer_changed" || reply["error"] == "file_channel_blocked" || reply["error"] == "operation_store_unavailable" {
+				j.db.Exec("UPDATE operations SET state='failed',error_code='not_dispatched',updated=unixepoch('subsec') WHERE id=? AND state='queued'", id)
 				j.abandon(id, "delivery_unknown")
 			}
 		}()
@@ -267,6 +275,18 @@ func (j *journal) running(id string) error {
 	return requireTransition(j.db.Exec("UPDATE operations SET state='running',updated=unixepoch('subsec') WHERE id=? AND state='queued'", id))
 }
 func (j *journal) finish(id string, out object) error {
+	tx, err := j.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if err := finishOperation(tx, id, out); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+func finishOperation(tx *sql.Tx, id string, out object) error {
 	state := "failed"
 	if out["success"] == true {
 		state = "succeeded"
@@ -284,11 +304,6 @@ func (j *journal) finish(id string, out object) error {
 	if err != nil {
 		return err
 	}
-	tx, err := j.db.Begin()
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback()
 	var size int
 	if err = tx.QueryRow("SELECT COALESCE(SUM(result_bytes+progress_bytes),0) FROM operations WHERE id<>?", id).Scan(&size); err != nil {
 		return err
@@ -299,8 +314,5 @@ func (j *journal) finish(id string, out object) error {
 	} else {
 		result, err = tx.Exec("UPDATE operations SET state=?,result=?,result_bytes=?,updated=unixepoch('subsec'),expires=unixepoch('subsec')+86400,error_code=NULL,progress=NULL,progress_bytes=0 WHERE id=? AND state IN ('running','awaiting_approval')", state, string(raw), len(raw), id)
 	}
-	if err = requireTransition(result, err); err != nil {
-		return err
-	}
-	return tx.Commit()
+	return requireTransition(result, err)
 }

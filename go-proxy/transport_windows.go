@@ -20,6 +20,8 @@ import (
 type object = map[string]any
 
 type job struct {
+	started    time.Time
+	stage      string
 	completed  chan struct{}
 	id         string
 	tool       string
@@ -41,43 +43,36 @@ func (j *job) wire() object {
 }
 
 type lane struct {
-	ctx          context.Context
-	available    atomic.Bool
-	lastSeen     time.Time
-	observed     time.Time
-	connection   object
-	name         string
-	directory    string
-	host         *hostOwner
-	hostReleased bool
-	epoch        uint64
-	mutex        sync.Mutex
-	blocked      bool
-	active       *job
-	control      *job
-	restartSent  bool
-	ready        chan struct{}
-	slot         chan struct{}
+	fileChannel   bool // immutable once published to the router
+	diag          fileDiagnostics
+	ctx           context.Context
+	available     atomic.Bool
+	lastSeen      time.Time
+	observed      time.Time
+	connection    object
+	name          string
+	directory     string
+	files         *journal
+	host          *hostOwner
+	hostReleased  bool
+	epoch         uint64
+	mutex         sync.Mutex
+	owner         sync.Mutex // serializes disk decisions per file channel, never used by status
+	localRecovery bool
+	restricted    string
+	changed       chan struct{}
+	history       string
+	nextAudit     time.Time
+	blocked       bool
+	active        *job
+	control       *job
+	restartSent   bool
+	ready         chan struct{}
+	slot          chan struct{}
 }
 
 func newLane(name string) *lane {
-	return &lane{ctx: context.Background(), name: name, ready: make(chan struct{}, 1), slot: make(chan struct{}, 1)}
-}
-
-func (l *lane) block() {
-	l.mutex.Lock()
-	defer l.mutex.Unlock()
-	l.blocked = true
-	l.available.Store(false)
-	for _, j := range []*job{l.active, l.control} {
-		if j != nil {
-			if j.journal != nil {
-				j.journal.abandon(j.id, "delivery_unknown")
-			}
-			j.done <- failure("file_channel_blocked")
-			l.removeLocked(j)
-		}
-	}
+	return &lane{changed: make(chan struct{}), ctx: context.Background(), name: name, ready: make(chan struct{}, 1), slot: make(chan struct{}, 1)}
 }
 
 func (l *lane) removeLocked(j *job) {
@@ -108,8 +103,25 @@ func (l *lane) isBlocked() bool {
 }
 
 func (l *lane) send(ctx context.Context, j *job) (object, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	if deadline, ok := ctx.Deadline(); ok {
 		j.deadline = deadline
+	}
+	if l.fileChannel {
+		l.mutex.Lock()
+		if reason := l.denied(j); reason != "" {
+			l.mutex.Unlock()
+			l.refused(j.id, reason)
+			return failure(reason), nil
+		}
+		if l.diag.waiters == nil {
+			l.diag.waiters = make(map[*job]time.Time)
+		}
+		l.diag.waiters[j] = time.Now()
+		l.mutex.Unlock()
+		defer func() { l.mutex.Lock(); delete(l.diag.waiters, j); l.mutex.Unlock() }()
 	}
 	var tick <-chan time.Time
 	if j.tool == "restart_1c_session" {
@@ -118,73 +130,107 @@ func (l *lane) send(ctx context.Context, j *job) (object, error) {
 		tick = ticker.C
 	}
 	for {
+		l.mutex.Lock()
+		reason := l.denied(j)
+		changed := l.changed
+		l.mutex.Unlock()
+		if reason != "" {
+			l.refused(j.id, reason)
+			return failure(reason), nil
+		}
+		control := false
 		select {
 		case <-ctx.Done():
 			return nil, ctx.Err()
+		case <-changed:
+			continue
 		case l.slot <- struct{}{}:
-			l.mutex.Lock()
-			// A restart can outlive the command which it interrupted.
-			if l.control != nil {
-				controlDone := l.control.completed
-				l.mutex.Unlock()
-				<-l.slot
-				select {
-				case <-ctx.Done():
-					return nil, ctx.Err()
-				case <-controlDone:
-				}
-				continue
-			}
-			l.active = j
-			l.restartSent = false
 		case <-tick:
-			l.mutex.Lock()
-			if l.active == nil || !l.active.dispatched || l.restartSent || l.control != nil || l.active.tool == "restart_1c_session" || l.active.tool == "close_1c_session" {
+			control = true
+		}
+		l.owner.Lock()
+		l.mutex.Lock()
+		reason = l.denied(j)
+		if ctx.Err() != nil || reason != "" {
+			l.mutex.Unlock()
+			l.owner.Unlock()
+			if !control {
+				<-l.slot
+			}
+			if ctx.Err() != nil {
+				return nil, ctx.Err()
+			}
+			l.refused(j.id, reason)
+			return failure(reason), nil
+		}
+		if control {
+			a := l.active
+			if a == nil || !a.dispatched || l.restartSent || l.control != nil || a.tool == "restart_1c_session" || a.tool == "close_1c_session" {
 				l.mutex.Unlock()
+				l.owner.Unlock()
 				continue
 			}
 			if l.directory != "" {
-				if _, err := os.Stat(filepath.Join(l.directory, l.active.id+".running")); err != nil {
+				path := filepath.Join(l.directory, a.id+".running")
+				l.mutex.Unlock()
+				_, err := os.Stat(path)
+				l.mutex.Lock()
+				if err != nil || l.active != a {
 					l.mutex.Unlock()
+					l.owner.Unlock()
 					continue
 				}
 			}
 			l.control = j
 			l.restartSent = true
+		} else {
+			if l.control != nil {
+				done := l.control.completed
+				l.mutex.Unlock()
+				l.owner.Unlock()
+				<-l.slot
+				select {
+				case <-ctx.Done():
+					return nil, ctx.Err()
+				case <-changed:
+				case <-done:
+				}
+				continue
+			}
+			l.active = j
+			l.restartSent = false
 		}
+		delete(l.diag.waiters, j)
+		j.started = time.Now()
+		if l.fileChannel && j.deadline.IsZero() {
+			j.deadline = j.started.Add(180 * time.Second)
+		}
+		j.stage = "publishing"
+		j.completed = make(chan struct{})
 		break
 	}
-	j.completed = make(chan struct{})
-	if l.epoch != j.epoch || l.blocked {
-		reason := "consumer_changed"
-		if l.blocked {
-			reason = "file_channel_blocked"
-		}
-		l.removeLocked(j)
-		l.mutex.Unlock()
-		return failure(reason), nil
-	}
 	if l.directory != "" {
-		if j.journal != nil {
-			if err := j.journal.running(j.id); err != nil {
-				l.removeLocked(j)
-				l.mutex.Unlock()
-				return nil, err
+		l.diag.ioSince = time.Now()
+		l.mutex.Unlock()
+		err := l.dispatch(ctx, j, moveRequest)
+		l.mutex.Lock()
+		l.diag.ioSince = time.Time{}
+		if err != nil {
+			cancelled := errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)
+			if !cancelled {
+				l.diag.reason = "publication_failed"
+				l.gateLocked(true, l.restricted)
 			}
-		}
-		body := j.wire()
-		body["channel"] = l.name
-		expire := j.deadline
-		if expire.IsZero() {
-			expire = time.Now().Add(180 * time.Second)
-		}
-		body["expires_at"] = expire.UTC().Format("20060102150405")
-		if err := publish(filepath.Join(l.directory, j.id+".request.json"), body); err != nil {
 			l.removeLocked(j)
 			l.mutex.Unlock()
-			return nil, err
+			l.owner.Unlock()
+			if cancelled {
+				return nil, err
+			}
+			return failure("operation_store_unavailable"), nil
 		}
 		j.dispatched = true
+		j.stage = "published"
 	} else {
 		select {
 		case l.ready <- struct{}{}:
@@ -192,6 +238,7 @@ func (l *lane) send(ctx context.Context, j *job) (object, error) {
 		}
 	}
 	l.mutex.Unlock()
+	l.owner.Unlock()
 	select {
 	case reply := <-j.done:
 		return reply, nil
@@ -256,6 +303,9 @@ func (l *lane) finish(body object, lease string) bool {
 		return j.journal != nil && j.journal.observe(id, body)
 	}
 	delete(body, "id")
+	if l.files != nil {
+		return false
+	}
 	if j.journal != nil {
 		if err := j.journal.finish(id, body); err != nil {
 			return false
@@ -285,12 +335,25 @@ func lockDir(dir string) (*os.File, error) {
 }
 
 func publish(path string, body object) error {
-	f, err := os.CreateTemp(filepath.Dir(path), ".publish-*.tmp")
+	temp, _, err := stageJSON(filepath.Dir(path), body)
 	if err != nil {
 		return err
 	}
-	defer os.Remove(f.Name())
-	err = json.NewEncoder(f).Encode(body)
+	defer os.Remove(temp)
+	return retrySharing(func() error { return os.Rename(temp, path) })
+}
+
+func stageJSON(dir string, body object) (string, []byte, error) {
+	data, err := json.Marshal(body)
+	if err != nil {
+		return "", nil, err
+	}
+	data = append(data, '\n')
+	f, err := os.CreateTemp(dir, ".publish-*.tmp")
+	if err != nil {
+		return "", nil, err
+	}
+	_, err = f.Write(data)
 	if err == nil {
 		err = f.Sync()
 	}
@@ -298,9 +361,10 @@ func publish(path string, body object) error {
 		err = closeErr
 	}
 	if err != nil {
-		return err
+		os.Remove(f.Name())
+		return "", nil, err
 	}
-	return retrySharing(func() error { return os.Rename(f.Name(), path) })
+	return f.Name(), data, nil
 }
 
 // A 1C FileStream over RDP can briefly deny replacement or deletion.
@@ -317,7 +381,7 @@ func retrySharing(action func() error) error {
 func removeFile(path string) error {
 	return retrySharing(func() error { return os.Remove(path) })
 }
-func readObject(path string, limit int64) (object, error) {
+func readBytes(path string, limit int64) ([]byte, error) {
 	f, err := os.Open(path)
 	if err != nil {
 		return nil, err
@@ -330,19 +394,32 @@ func readObject(path string, limit int64) (object, error) {
 	if int64(len(data)) > limit {
 		return nil, errors.New("JSON size limit")
 	}
+	return data, nil
+}
+func readObject(path string, limit int64) (object, error) {
+	data, err := readBytes(path, limit)
+	if err != nil {
+		return nil, err
+	}
+	return decodeObject(data)
+}
+func decodeObject(data []byte) (object, error) {
 	var body object
 	dec := json.NewDecoder(bytes.NewReader(bytes.TrimPrefix(data, []byte{0xef, 0xbb, 0xbf})))
 	dec.UseNumber()
-	if err = dec.Decode(&body); err != nil {
+	if err := dec.Decode(&body); err != nil {
 		return nil, err
 	}
-	if err = dec.Decode(new(any)); err != io.EOF {
+	if err := dec.Decode(new(any)); err != io.EOF {
 		return nil, errors.New("trailing JSON")
 	}
 	return body, nil
 }
 
 func (l *lane) startSession(root string, j *journal) error {
+	if err := j.checkOutstanding(l.name); err != nil {
+		return err
+	}
 	dir := filepath.Join(root, l.name)
 	current := filepath.Join(dir, "current.json")
 	var previous string
@@ -377,7 +454,7 @@ func (l *lane) startSession(root string, j *journal) error {
 	if err = os.Mkdir(session, 0700); err != nil {
 		return err
 	}
-	if err = publish(filepath.Join(session, "session.json"), object{"version": 1, "channel": l.name}); err != nil {
+	if err = publish(filepath.Join(session, "session.json"), object{"version": 1, "channel": l.name, "file_ack_version": 1}); err != nil {
 		return err
 	}
 	if err = publish(current, object{"version": 1, "channel": l.name, "session": sid}); err != nil {
@@ -390,63 +467,12 @@ func (l *lane) startSession(root string, j *journal) error {
 			return err
 		}
 	}
-	l.directory = session
-	return nil
-}
-
-func (l *lane) collect(ctx context.Context) error {
-	ticker := time.NewTicker(100 * time.Millisecond)
-	defer ticker.Stop()
-	for {
-		select {
-		case <-ctx.Done():
-			return nil
-		case <-ticker.C:
-		}
-		l.mutex.Lock()
-		jobs := [2]*job{l.active, l.control}
-		l.mutex.Unlock()
-		for _, j := range jobs {
-			if j != nil {
-				if err := l.collectOne(j); err != nil {
-					return err
-				}
-			}
-		}
-	}
-}
-func (l *lane) collectOne(j *job) error {
-	prefix := filepath.Join(l.directory, j.id)
-	if j.journal != nil {
-		event, e := readObject(prefix+".lifecycle.json", 4096)
-		if e == nil && event["id"] == j.id {
-			j.journal.observe(j.id, event)
-		} else if e != nil && !errors.Is(e, os.ErrNotExist) && !errors.Is(e, windows.ERROR_SHARING_VIOLATION) {
-			return e
-		}
-	}
-	body, err := readObject(prefix+".response.json", 32<<20)
-	if errors.Is(err, os.ErrNotExist) || errors.Is(err, windows.ERROR_SHARING_VIOLATION) {
-		return nil
-	}
-	if err != nil {
+	if err := j.bindSession(l.name, sid); err != nil {
 		return err
 	}
-	if body["id"] != j.id {
-		return errors.New("file response id mismatch")
-	}
-	if _, ok := body["success"].(bool); !ok {
-		return errors.New("invalid file response")
-	}
-	if !l.finish(body, "") {
-		return errors.New("unexpected file response")
-	}
-	// Clear the receipt last so a crash cannot make pending work look completed.
-	for _, suffix := range []string{".running", ".request.json", ".lifecycle.json", ".fence.json", ".response.json"} {
-		err = removeFile(prefix + suffix)
-		if err != nil && !errors.Is(err, os.ErrNotExist) {
-			return err
-		}
-	}
+	l.mutex.Lock()
+	l.directory = session
+	l.files = j
+	l.mutex.Unlock()
 	return nil
 }

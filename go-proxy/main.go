@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"maps"
 	"math"
 	"net"
 	"net/http"
@@ -64,6 +65,9 @@ func run() error {
 		l := newLane(name)
 		l.ctx = ctx
 		l.blocked = true
+		l.fileChannel = true
+		l.diag.reason = "initializing"
+		l.localRecovery = cfg.localRecovery
 		lanes[name] = l
 		fileNames[name] = true
 	}
@@ -83,6 +87,15 @@ func run() error {
 			fileDebuggers[l.name] = d
 			defer d.close()
 		}
+	}
+	if cfg.localReview {
+		h, owner, err := reviewPipe()
+		if err != nil {
+			return err
+		}
+		files := maps.Clone(lanes)
+		workers.Add(1)
+		go func() { defer workers.Done(); serveReviews(ctx, h, owner, files) }()
 	}
 	channel := func(r *http.Request) string {
 		name := r.URL.Query().Get("channel")
@@ -133,32 +146,43 @@ func run() error {
 		details := []object{}
 		perChannel := map[string]int{}
 		mu.Lock()
-		for name, l := range lanes {
-			l.mutex.Lock()
+		snapshot, services := maps.Clone(lanes), maps.Clone(servers)
+		mu.Unlock()
+		includeNames := strings.EqualFold(os.Getenv("HEALTH_INCLUDE_CHANNEL_DETAILS"), "true")
+		for name, l := range snapshot {
 			if l.available.Load() {
 				active++
 			}
-			if l.active != nil {
-				pending++
-				perChannel[name] = 1
+			status := l.status()
+			count := status["awaiting_result_count"].(int) + status["queued_count"].(int)
+			if count > 0 {
+				pending += count
+				perChannel[name] = count
 			}
 			if fileNames[name] {
-				status := "ready"
-				if l.blocked {
-					status = "blocked"
-					state["file_channel"] = "blocked"
+				admission := status["admission"].(string)
+				label := admission
+				if admission == "open" {
+					label = "ready"
 				}
-				details = append(details, object{"state": status})
+				if admission == "blocked" || admission == "checking" {
+					state["file_channel"] = "blocked"
+				} else if admission == "read_only" && state["file_channel"] == nil {
+					state["file_channel"] = "read_only"
+				}
+				item := object{"state": label, "admission": admission, "readiness": status["readiness"], "reason": status["recovery"].(object)["reason"], "queued_count": status["queued_count"], "awaiting_result_count": status["awaiting_result_count"]}
+				if includeNames {
+					item["channel"] = name
+				}
+				details = append(details, item)
 			}
-			l.mutex.Unlock()
 		}
-		for name, s := range servers {
+		for name, s := range services {
 			for range s.Sessions() {
 				sessions++
 				sessionCounts[name]++
 			}
 		}
-		mu.Unlock()
 		state["active_sessions_count"] = sessions
 		if len(fileNames) > 0 && state["file_channel"] == nil {
 			state["file_channel"] = "ready"
@@ -167,7 +191,7 @@ func run() error {
 		state["pending_channels_count"] = len(perChannel)
 		state["active_channels_count"] = active
 		state["file_recovery"] = details
-		if strings.EqualFold(os.Getenv("HEALTH_INCLUDE_CHANNEL_DETAILS"), "true") {
+		if includeNames {
 			state["pending_commands_by_channel"] = perChannel
 			state["active_sessions_by_channel"] = sessionCounts
 		}

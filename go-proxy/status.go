@@ -29,6 +29,9 @@ func (l *lane) status() object {
 	} else if !l.lastSeen.IsZero() && time.Since(l.lastSeen) >= time.Minute {
 		r["readiness"] = "disconnected"
 	}
+	if l.fileChannel {
+		return l.fileStatusLocked(r)
+	}
 	if l.active != nil {
 		if l.active.dispatched {
 			r["awaiting_result_count"] = 1
