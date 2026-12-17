@@ -1,16 +1,16 @@
 # 1c-mcp-toolkit / TASK-002 — Статус и поздний результат после таймаута
 
-Продолжение 15.11.2026: [пошаговая компактация embedded-владельца](../../../upravlenie-test-klientom/lifecycle-http.md), отмена подготовки при записи, неделимый commit и сохранение HTTP-обработки. Полные 3.1–3.3 открыты.
+Продолжение 15.11.2026: [пошаговая компактация embedded-владельца](https://github.com/serezhenkov-lab/1c-mcp-toolkit/blob/5ea6215291b9f51a9300041fd8b051719ad8ad38/openspec/changes/upravlenie-test-klientom/lifecycle-http.md), отмена подготовки при записи, неделимый commit и сохранение HTTP-обработки. Полные 3.1–3.3 открыты.
 
-Продолжение 15.11.2026: [пакетные хеши, отказ без повторной перезаписи и status без admission](../../../upravlenie-test-klientom/lifecycle-fast.md). Ключи и протокол commit сохранены; полные 3.1–3.3 остаются открытыми.
+Продолжение 15.11.2026: [пакетные хеши, отказ без повторной перезаписи и status без admission](https://github.com/serezhenkov-lab/1c-mcp-toolkit/blob/5ea6215291b9f51a9300041fd8b051719ad8ad38/openspec/changes/upravlenie-test-klientom/lifecycle-fast.md). Ключи и протокол commit сохранены; полные 3.1–3.3 остаются открытыми.
 
-Проверка 15.11.2026: [квоты, реальные файловые отказы и задержки](../../../upravlenie-test-klientom/lifecycle-limits.md) на 8.5.1.1529. Безопасное восстановление подтверждено; синхронная компактация и квота чтения status остаются проблемами. Полные 3.1–3.3 открыты.
+Проверка 15.11.2026: [квоты, реальные файловые отказы и задержки](https://github.com/serezhenkov-lab/1c-mcp-toolkit/blob/5ea6215291b9f51a9300041fd8b051719ad8ad38/openspec/changes/upravlenie-test-klientom/lifecycle-limits.md) на 8.5.1.1529. Безопасное восстановление подтверждено; синхронная компактация и квота чтения status остаются проблемами. Полные 3.1–3.3 открыты.
 
-Продолжение 15.11.2026: [физическая компактация embedded-журнала](../../../upravlenie-test-klientom/lifecycle-compaction.md) с commit-маркером, сохранением ключей/unknown/активных операций и зависимостями результатов. 258 BSL-проверок, публичные MCP/REST и restart на 8.5.1.1529. Полные 3.1–3.3 и матрица приёмки остаются открытыми.
+Продолжение 15.11.2026: [физическая компактация embedded-журнала](https://github.com/serezhenkov-lab/1c-mcp-toolkit/blob/5ea6215291b9f51a9300041fd8b051719ad8ad38/openspec/changes/upravlenie-test-klientom/lifecycle-compaction.md) с commit-маркером, сохранением ключей/unknown/активных операций и зависимостями результатов. 258 BSL-проверок, публичные MCP/REST и restart на 8.5.1.1529. Полные 3.1–3.3 и матрица приёмки остаются открытыми.
 
-15.11.2026: добавлен общий владелец embedded runtime EPF; [протокол](../../../upravlenie-test-klientom/embedded-lifecycle-partial.md). На 8.5.1.1529 подтверждены второй writer lock, повторы/конфликт, ожидание/отказ, TTL, process-kill/restart без replay и отказ повреждённого журнала. Физическая компактация и полная транспортная/квотная матрица остаются; отметки не закрыты.
+15.11.2026: добавлен общий владелец embedded runtime EPF; [протокол](https://github.com/serezhenkov-lab/1c-mcp-toolkit/blob/5ea6215291b9f51a9300041fd8b051719ad8ad38/openspec/changes/upravlenie-test-klientom/embedded-lifecycle-partial.md). На 8.5.1.1529 подтверждены второй writer lock, повторы/конфликт, ожидание/отказ, TTL, process-kill/restart без replay и отказ повреждённого журнала. Физическая компактация и полная транспортная/квотная матрица остаются; отметки не закрыты.
 
-15.11.2026: [адаптер test_*](../../../upravlenie-test-klientom/queue1-public-partial.md) использует этот общий журнал и очередь, без своего реестра. Добавлены ограниченный публичный context для session_id и явный терминальный unknown от исполнителя. Старые execute_code проверки сохранены; embedded-owner и полная транспортная приёмка не объявлены завершёнными.
+15.11.2026: [адаптер test_*](https://github.com/serezhenkov-lab/1c-mcp-toolkit/blob/5ea6215291b9f51a9300041fd8b051719ad8ad38/openspec/changes/upravlenie-test-klientom/queue1-public-partial.md) использует этот общий журнал и очередь, без своего реестра. Добавлены ограниченный публичный context для session_id и явный терминальный unknown от исполнителя. Старые execute_code проверки сохранены; embedded-owner и полная транспортная приёмка не объявлены завершёнными.
 
 ## Цель и ожидаемый результат
 

@@ -1,6 +1,6 @@
 # TASK-029. Управление размером журнала
 
-17.12.2026, Windows x64, ветка codex/toolkit-core. [Карточка](../tasks/TASK-029.md) · [Описание настройки](../../../../go-proxy/README.md) · [Интеграционный сценарий](../../../../go-proxy/verify_retention.py).
+17.12.2026, Windows x64, ветка codex/toolkit-core. [Карточка](../tasks/TASK-029.md) · [Описание настройки](../../../../../go-proxy/README.md) · [Интеграционный сценарий](../../../../../go-proxy/verify_retention.py).
 
 ## Статические проверки и сборка
 

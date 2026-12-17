@@ -1,4 +1,10 @@
-## ADDED Requirements
+# operation-journal-retention Specification
+
+## Purpose
+
+Go-прокси освобождает место в журнале SQLite после истечения срока хранения результатов и сохраняет ключи операций для защиты от повторного выполнения.
+
+## Requirements
 
 ### Requirement: Автоматическая очистка журнала
 

@@ -6,7 +6,7 @@
 
 ### Requirement: Ограниченный промежуточный прогресс
 
-Общий владелец lifecycle SHALL хранить последний ограниченный промежуточный снимок в существующей записи операции и выдавать его через status без повторного исполнения. Исполнитель SHALL посылать события только владельцу, объявившему lifecycle_progress_version=1. Контракт — [протокол](../../../../upravlenie-test-klientom/intermediate-progress.md).
+Общий владелец lifecycle SHALL хранить последний ограниченный промежуточный снимок в существующей записи операции и выдавать его через status без повторного исполнения. Исполнитель SHALL посылать события только владельцу, объявившему lifecycle_progress_version=1. Контракт — [протокол](https://github.com/serezhenkov-lab/1c-mcp-toolkit/blob/5ea6215291b9f51a9300041fd8b051719ad8ad38/openspec/changes/upravlenie-test-klientom/intermediate-progress.md).
 
 #### Scenario: Длительное ожидание UI
 - **WHEN** принятая операция продолжает ожидание условия
