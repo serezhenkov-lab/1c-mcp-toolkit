@@ -60,7 +60,7 @@ func (t dbgsFileTransport) RoundTrip(req *http.Request) (*http.Response, error) 
 	tick := time.NewTicker(75 * time.Millisecond)
 	defer tick.Stop()
 	for {
-		reply, err := readObject(response, 6*dbgsMaxResponse+4096)
+		reply, err := readObject(response, int64(6*dbgsResponseLimit(req.URL.Query().Get("cmd"))+4096))
 		if err == nil {
 			if message, _ := reply["error"].(string); message != "" {
 				return nil, errors.New(message)
@@ -87,6 +87,9 @@ func (t dbgsFileTransport) RoundTrip(req *http.Request) (*http.Response, error) 
 
 type fileDebugger struct {
 	localDebugger
+	profiles *profileStore
+	timer    *time.Timer
+	recovery [32]byte
 	lane     *lane
 	alias    string
 	endpoint fileDebugEndpoint
@@ -162,6 +165,7 @@ func (d *fileDebugger) removeBinding() {
 func (d *fileDebugger) close() {
 	d.mu.Lock()
 	defer d.mu.Unlock()
+	d.finishProfile("shutdown")
 	d.release()
 	d.removeBinding()
 }
@@ -172,6 +176,10 @@ func (d *fileDebugger) call(ctx context.Context, req *mcp.CallToolRequest) (*mcp
 	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
 	name := req.Params.Name
+	owner := req.Session.ID()
+	if owner == "" {
+		return fileDebugResult(nil, errors.New("file debugging requires a Streamable HTTP session"))
+	}
 	if d.session == nil && (name == "debug_attach" || name == "debug_status") {
 		if err := d.prepare(ctx); err != nil {
 			d.removeBinding()
@@ -186,20 +194,36 @@ func (d *fileDebugger) call(ctx context.Context, req *mcp.CallToolRequest) (*mcp
 			}
 		}()
 	}
-	owner := req.Session.ID()
 	existing := d.session
-	value, err := d.callEmbedded(ctx, owner, d.number, name, req.Params.Arguments)
+	previousOwner := d.owner
+	var value any
+	var err error
+	if strings.HasPrefix(name, "debug_measure_") {
+		value, err = d.profileCall(ctx, owner, name, req.Params.Arguments, req.Extra)
+	} else if d.session != nil && d.session.measure != nil && name != "debug_status" && name != "debug_detach" {
+		err = errors.New("stop and clear the measurement before using debugger commands")
+	} else {
+		var finalizeErr error
+		if name == "debug_detach" && owner == d.owner {
+			finalizeErr = d.finishProfile("detach")
+		}
+		value, err = d.callEmbedded(ctx, owner, d.number, name, req.Params.Arguments)
+		err = errors.Join(finalizeErr, err)
+	}
 	if status, ok := value.(object); ok && name == "debug_status" && d.endpoint.port != 0 {
 		status["infobase_alias"] = d.client.alias
 		status["session_number"] = d.number
 	}
-	if existing == nil && d.session != nil {
+	if (existing == nil || d.owner != previousOwner) && d.session != nil {
 		session := d.session
 		go func() {
 			_ = req.Session.Wait()
 			d.mu.Lock()
 			defer d.mu.Unlock()
-			if d.session == session {
+			if d.session == session && d.owner == owner {
+				if m := session.measure; m != nil && m.active && d.timer != nil {
+					return
+				}
 				d.release()
 				d.removeBinding()
 			}
@@ -225,6 +249,9 @@ func fileDebugResult(value any, callErr error) (*mcp.CallToolResult, error) {
 }
 
 func (d *fileDebugger) mount(server *mcp.Server) {
+	for _, tool := range append(measureTools(), profileTools()...) {
+		server.AddTool(tool, d.call)
+	}
 	for _, item := range embeddedDebugCatalog(d.endpoint.port != 0)["tools"].([]object) {
 		server.AddTool(&mcp.Tool{Name: item["name"].(string), Description: item["description"].(string),
 			InputSchema: item["inputSchema"]}, d.call)

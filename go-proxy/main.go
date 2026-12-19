@@ -78,15 +78,31 @@ func run() error {
 	defer j.close()
 	j.interval = time.Duration(cfg.JournalCleanupInterval)
 	var workers sync.WaitGroup
-	defer func() { cancel(); workers.Wait() }()
+	var profiles *profileStore
+	defer func() {
+		cancel()
+		workers.Wait()
+		if profiles != nil {
+			profiles.db.Close()
+		}
+	}()
 	workers.Add(1)
 	go func() { defer workers.Done(); j.maintain(ctx) }()
 	fileDebuggers := map[string]*fileDebugger{}
+	if cfg.debugFile {
+		profiles, err = openProfiles(filepath.Dir(cfg.journal), time.Now)
+		if err != nil {
+			log.Printf("profile journal unavailable: %v", err)
+		} else {
+			workers.Add(1)
+			go func() { defer workers.Done(); profiles.maintain(ctx) }()
+		}
+	}
 	for _, l := range lanes {
 		workers.Add(1)
 		go func() { defer workers.Done(); l.serveFiles(ctx, cfg.exchange, j) }()
 		if cfg.debugFile {
-			d := &fileDebugger{lane: l, alias: cfg.DebugFileAliases[l.name], endpoint: cfg.fileDebugEndpoints[l.name]}
+			d := &fileDebugger{lane: l, profiles: profiles, alias: cfg.DebugFileAliases[l.name], endpoint: cfg.fileDebugEndpoints[l.name]}
 			fileDebuggers[l.name] = d
 			defer d.close()
 		}

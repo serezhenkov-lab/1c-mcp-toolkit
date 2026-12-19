@@ -21,6 +21,7 @@ const (
 	dbgsCalculationNS = "http://v8.1c.ru/8.3/debugger/debugCalculations"
 	dbgsCommonModule  = "d5963243-262e-4398-b4d7-fb16d06484f6"
 	dbgsMaxResponse   = 4 << 20
+	dbgsMaxPing       = 16 << 20
 )
 
 type dbgsClient struct {
@@ -46,6 +47,7 @@ func newDBGSClient(port int) dbgsClient {
 }
 
 type dbgsSession struct {
+	measure  *measurement
 	client   dbgsClient
 	debugger string
 	target   dbgsTarget
@@ -83,6 +85,8 @@ type dbgsEvaluation struct {
 }
 
 type dbgsEvent struct {
+	MeasureStr string         `xml:"measureStr"`
+	Measure    *measurePacket `xml:"measure"`
 	Kind       string         `xml:"cmdID"`
 	Target     dbgsTarget     `xml:"targetID"`
 	Frames     []dbgsFrame    `xml:"callStack"`
@@ -109,12 +113,13 @@ func (c dbgsClient) post(ctx context.Context, query url.Values, body string, res
 	if resp.StatusCode != http.StatusOK {
 		return fmt.Errorf("dbgs %s: HTTP %d", command, resp.StatusCode)
 	}
-	raw, err := io.ReadAll(io.LimitReader(resp.Body, dbgsMaxResponse+1))
+	limit := dbgsResponseLimit(command)
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, int64(limit)+1))
 	if err != nil {
 		return fmt.Errorf("dbgs %s: %w", command, err)
 	}
-	if len(raw) > dbgsMaxResponse {
-		return fmt.Errorf("dbgs %s: response exceeds %d bytes", command, dbgsMaxResponse)
+	if len(raw) > limit {
+		return fmt.Errorf("dbgs %s: response exceeds %d bytes", command, limit)
 	}
 	raw = bytes.TrimSpace(bytes.TrimPrefix(raw, []byte{0xef, 0xbb, 0xbf}))
 	if len(raw) > 0 {
@@ -123,6 +128,13 @@ func (c dbgsClient) post(ctx context.Context, query url.Values, body string, res
 		}
 	}
 	return nil
+}
+
+func dbgsResponseLimit(command string) int {
+	if command == "pingDebugUIParams" {
+		return dbgsMaxPing
+	}
+	return dbgsMaxResponse
 }
 
 func (s *dbgsSession) request(ctx context.Context, command, payload string, response any) error {
@@ -176,6 +188,11 @@ func (s *dbgsSession) ping(ctx context.Context) ([]dbgsEvent, error) {
 	}
 	query := url.Values{"cmd": {"pingDebugUIParams"}, "dbgui": {s.debugger}}
 	err := s.client.post(ctx, query, "", &response)
+	if err == nil && s.measure != nil {
+		for _, event := range response.Events {
+			s.measure.accept(event)
+		}
+	}
 	return response.Events, err
 }
 

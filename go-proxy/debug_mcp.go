@@ -337,17 +337,24 @@ func (d *localDebugger) clearBreakpoint(ctx context.Context, _ *mcp.ServerSessio
 }
 
 func (d *localDebugger) detach(ctx context.Context, _ *mcp.ServerSession, _ struct{}) (debugOK, error) {
+	var measureErr error
+	if m := d.session.measure; m != nil && m.active {
+		measureErr = d.session.setMeasure(ctx, uuid.Nil.String())
+		if measureErr == nil {
+			m.active = false
+		}
+	}
 	_, breakErr := d.clearBreakpoint(ctx, nil, struct{}{})
 	var runErr error
 	if len(d.frames) > 0 {
 		_, runErr = d.resume(ctx, nil, struct{}{})
 	}
 	if err := d.session.command(ctx, "detachDebugUI", ""); err != nil {
-		return debugOK{}, errors.Join(breakErr, runErr, err)
+		return debugOK{}, errors.Join(measureErr, breakErr, runErr, err)
 	}
 	d.owner, d.session, d.frames = "", nil, nil
 	d.breakpoint = debugBreakpoint{}
-	if err := errors.Join(breakErr, runErr); err != nil {
+	if err := errors.Join(measureErr, breakErr, runErr); err != nil {
 		return debugOK{}, fmt.Errorf("detached with warnings: %w", err)
 	}
 	return debugOK{Success: true}, nil

@@ -1,6 +1,6 @@
 # Прокси Toolkit для Windows x64
 
-[toolkit-proxy.exe](../build/toolkit-proxy.exe?raw=true) принимает MCP по Streamable HTTP и SSE. Один процесс обслуживает HTTP-подключения 1С и файловые каналы через перенаправленный диск RDP. Для исполнения нужны EXE, конфигурация каналов и открытая в базе [обработка 26.D17.P27](../build/MCPToolkit__26_D17_P27.epf?raw=true). Go, Python и отдельная SQLite DLL на машине пользователя не требуются.
+[toolkit-proxy.exe](../build/toolkit-proxy.exe?raw=true) принимает MCP по Streamable HTTP и SSE. Один процесс обслуживает HTTP-подключения 1С и файловые каналы через перенаправленный диск RDP. Для исполнения нужны EXE, конфигурация каналов и открытая в базе [обработка 26.D19.S05](../build/MCPToolkit__26_D19_S05.epf?raw=true). Go, Python и отдельная SQLite DLL на машине пользователя не требуются.
 
 ## Проверка версии 26.D17.L34
 
@@ -185,6 +185,10 @@ python go-proxy/verify_retention.py
 Запустите тонкий клиент файловой базы с HTTP-отладкой через тот же `dbgs`. В обычном MCP-входе Toolkit передайте `{"target_type":"ServerEmulation"}` в `debug_status` и `debug_attach`. Go-прокси сначала находит клиентский предмет, затем выбирает серверный предмет файлового режима с теми же номером и UUID сеанса и UUID экземпляра базы. Если подходящих предметов несколько или нужный предмет отсутствует, подключение завершается ошибкой.
 
 Точку, стек, локальные переменные и продолжение обрабатывают те же команды отладки. Перед переключением между клиентским и серверным кодом выполните `debug_detach`. Вызов `debug_attach` без аргументов выбирает клиентский код. В локальном прототипе `/debug/mcp` параметр `target_type` доступен в `debug_attach` при единственном клиентском предмете.
+
+### Профилирование BSL
+
+При запуске с `-debug-file` файловый канал предоставляет `debug_measure_start`, `debug_measure_stop`, `debug_measure_results` и `debug_measure_clear`. Для продления и восстановления предусмотрены `debug_measure_extend` и `debug_measure_recover`. Журнал канала поддерживает `debug_measure_list`, `debug_measure_pin`, `debug_measure_delete` и `debug_measure_compare`. [Настройка, примеры и ограничения](../docs/bsl-profiling.md).
 
 ## Проверка и сборка
 

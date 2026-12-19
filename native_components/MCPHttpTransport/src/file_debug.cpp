@@ -38,7 +38,7 @@ json ContactDBGS(httplib::Client& client, const json& request) {
     const std::string body = request.at("body");
     static const std::unordered_set<std::string> commands{
         "attachDebugUI", "detachDebugUI", "getDbgAllTargetStates", "attachDetachDbgTargets",
-        "setBreakpoints", "pingDebugUIParams", "evalLocalVariables", "step"
+        "setBreakpoints", "pingDebugUIParams", "evalLocalVariables", "step", "setMeasureMode"
     };
     if (!commands.count(command) || body.size() > (64 << 10) ||
         (command == "pingDebugUIParams" ? !IsUUID(debugger) : !debugger.empty())) {
@@ -47,9 +47,14 @@ json ContactDBGS(httplib::Client& client, const json& request) {
     std::string endpoint = "/e1crdbg/rdbg?cmd=" + command;
     if (!debugger.empty()) endpoint += "&dbgui=" + debugger;
     const httplib::Headers headers{{"User-Agent", "1CV8"}, {"Accept", "application/xml"}};
+    // dbgs 8.3.27 holds an empty ping for five seconds before returning 204.
+    const bool ping = command == "pingDebugUIParams";
+    client.set_read_timeout(ping ? 6 : 3);
     const auto response = client.Post(endpoint, headers, body, "application/xml; charset=utf-8");
     if (!response) return {{"error", "Cannot reach the configured dbgs from the 1C client host"}};
-    if (response->body.size() > response_limit) return {{"error", "dbgs response exceeds 4 MiB"}};
+    // A single ping may contain both client and server line profiles.
+    if (response->body.size() > (ping ? 16 << 20 : response_limit))
+        return {{"error", ping ? "dbgs ping exceeds 16 MiB" : "dbgs response exceeds 4 MiB"}};
     return {{"status", response->status}, {"body", response->body}};
 }
 

@@ -1,0 +1,4 @@
+interface:
+  display_name: "Профилирование BSL в Toolkit"
+  short_description: "Поиск затратных строк и серверных вызовов в 1С"
+  default_prompt: "Используй $toolkit-profiling для диагностики задержки в тестовой базе 1С."
