@@ -1,6 +1,6 @@
 # Проверка профилирования BSL в Toolkit 26.D19.S05
 
-19.12.2026 · [OpenSpec TASK-032–037](../../openspec/changes/nadezhnoe-profilirovanie-bsl/tasks.md) · [Запуск и команды](../bsl-profiling.md)
+19.12.2026 · [OpenSpec TASK-032–037](../../openspec/changes/archive/2026-12-20-nadezhnoe-profilirovanie-bsl/tasks.md) · [Запуск и команды](../bsl-profiling.md)
 
 ## Результат в 1С
 

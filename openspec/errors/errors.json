@@ -1,0 +1,53 @@
+{
+  "items_count": 2,
+  "items": [
+    {
+      "id": "ERR-001",
+      "source_record": "TASK-044",
+      "reported_by": "Оператор стенда",
+      "reported_at": "2026-12-20",
+      "category": "Файловый обмен RDP",
+      "object": "MCPToolkit.Форма",
+      "symptom": "После разрыва RDP обработка прекращает опрос файлового канала",
+      "cause": "После пяти ошибок общий обработчик отключал таймер опроса.",
+      "evidence": "Выписка из журнала формы и протокол TASK-044",
+      "evidence_files": [
+        "openspec/errors/ERR-001/evidence/rdp-2026-12-20.md",
+        "openspec/errors/ERR-001/evidence/probe.bsl"
+      ],
+      "status": "закрыта",
+      "source": "Проверка базы 7",
+      "source_ref": "openspec/changes/archive/2026-12-20-monitor-kanalov-i-zhurnal-mcp/tasks/TASK-044/evidence/rdp-2026-12-20.md",
+      "resolution": "Сохранять цикл опроса для перенаправленного диска и проверять его каждые пять секунд, отзывая прежние разрешения.",
+      "analysis_plan": "После возврата диска опрос возобновляется без ручного подключения и повторной выдачи. Ручная остановка окончательна.",
+      "verification": "Сборка 26.D20.Q22, локальные пробы в тонком клиенте, 47 тестов Python и повторный разрыв на базе 7 прошли. Сверены реестр, нумерация, ссылки и доказательства. Оба снимка представлены выписками из-за ключа на экране.",
+      "change_refs": [
+        "vosstanovlenie-obmena-posle-razryva-rdp"
+      ]
+    },
+    {
+      "id": "ERR-002",
+      "source_record": "TASK-044",
+      "reported_by": "Оператор стенда",
+      "reported_at": "2026-12-20",
+      "category": "Файловый обмен RDP",
+      "object": "MCPToolkit.Форма",
+      "symptom": "Просроченное подтверждение отображается как отказ пользователя",
+      "cause": "Обработчик решения выводил единый текст отказа независимо от смены поколения разрешений.",
+      "evidence": "Выписка из журнала формы и протокол TASK-044",
+      "evidence_files": [
+        "openspec/errors/ERR-001/evidence/rdp-2026-12-20.md",
+        "openspec/errors/ERR-001/evidence/probe.bsl"
+      ],
+      "status": "закрыта",
+      "source": "Проверка базы 7",
+      "source_ref": "openspec/changes/archive/2026-12-20-monitor-kanalov-i-zhurnal-mcp/tasks/TASK-044/evidence/rdp-2026-12-20.md",
+      "resolution": "Выбирать сообщение и код причины по действительности снимка, режиму и решению пользователя.",
+      "analysis_plan": "Устаревший снимок не позволяет выполнить код. В журнале и ответе различаются отказ, устаревание и запрет.",
+      "verification": "Сборка 26.D20.Q22, локальные пробы в тонком клиенте, 47 тестов Python и повторный разрыв на базе 7 прошли. Сверены реестр, нумерация, ссылки и доказательства. Оба снимка представлены выписками из-за ключа на экране.",
+      "change_refs": [
+        "vosstanovlenie-obmena-posle-razryva-rdp"
+      ]
+    }
+  ]
+}
