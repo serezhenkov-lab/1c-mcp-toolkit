@@ -36,7 +36,7 @@
 
 [TASK-039](TASK-039.md)
 
-[Этап 3](../tasks.md#task-040)
+[Этап 4](../tasks.md#task-040)
 
 [Материалы до переноса](TASK-040/archive/history-before-migration.md)
 

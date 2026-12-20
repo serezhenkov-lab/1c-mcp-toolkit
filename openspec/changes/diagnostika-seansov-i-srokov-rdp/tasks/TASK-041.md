@@ -36,7 +36,7 @@ dispatch, recordIntent, ПолучитьКомандуИзФайла, Время
 
 [TASK-039](TASK-039.md)
 
-[Этап 4](../tasks.md#task-041)
+[Этап 5](../tasks.md#task-041)
 
 [Материалы до переноса](TASK-041/archive/history-before-migration.md)
 
