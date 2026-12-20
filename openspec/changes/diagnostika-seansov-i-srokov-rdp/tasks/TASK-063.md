@@ -52,3 +52,6 @@
 [TASK-039](TASK-039.md)
 
 [Этап 2](../tasks.md#task-063)
+
+**BPM:** [1746840](https://infostart.ru/bpm/task/1746840/)
+<!-- openspec-bpm: {"parent_id": 1735221, "ticket_id": 1746840, "role": "primary", "first_message_id": 32603746, "synced_sha256": "90d22fa053493db714cf7f370b712c96edf99b7f22bcdb45af3d7b614bf9b39e"} -->
