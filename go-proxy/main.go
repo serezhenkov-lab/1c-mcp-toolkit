@@ -119,8 +119,9 @@ func run() error {
 		}
 	}
 	for _, l := range lanes {
-		workers.Add(1)
+		workers.Add(2)
 		go func() { defer workers.Done(); l.serveFiles(ctx, cfg.exchange, j) }()
+		go func() { defer workers.Done(); l.observeForms(ctx) }()
 		if cfg.debugFile {
 			d := &fileDebugger{lane: l, profiles: profiles, alias: cfg.DebugFileAliases[l.name], endpoint: cfg.fileDebugEndpoints[l.name]}
 			fileDebuggers[l.name] = d

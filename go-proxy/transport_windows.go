@@ -47,6 +47,7 @@ type lane struct {
 	monitor       *proxyMonitor
 	fileChannel   bool // immutable once published to the router
 	diag          fileDiagnostics
+	presence      presenceSnapshot
 	ctx           context.Context
 	available     atomic.Bool
 	lastSeen      time.Time
