@@ -37,6 +37,8 @@
 
 [Локальные испытания 20.12.2026](TASK-063/evidence/local-2026-12-20.md)
 
+[Рабочая установка 20.12.2026](TASK-063/evidence/deployment-2026-12-20.md)
+
 [Требования и сценарии](../specs/file-channel-recovery/spec.md#registration)
 
 [Идентификация и группировка](../design.md#database-id)
