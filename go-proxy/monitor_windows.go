@@ -39,19 +39,21 @@ type channelInfo struct {
 }
 
 type proxyMonitor struct {
-	channels    map[string]channelInfo
-	lookup      func(string) *lane
-	history     *callHistory
-	host        string
-	configPath  string
-	usePassword bool
-	password    *monitorPassword
-	checking    sync.Mutex
-	failures    int
-	retryAfter  time.Time
-	auth        sync.Mutex
-	token       string
-	expires     time.Time
+	autoRegister  bool
+	explicitScope bool
+	channels      map[string]channelInfo
+	lookup        func(string) *lane
+	history       *callHistory
+	host          string
+	configPath    string
+	usePassword   bool
+	password      *monitorPassword
+	checking      sync.Mutex
+	failures      int
+	retryAfter    time.Time
+	auth          sync.Mutex
+	token         string
+	expires       time.Time
 }
 
 func monitorChannels(cfg settings) (map[string]channelInfo, error) {
@@ -149,6 +151,7 @@ func startMonitor(cfg settings, lookup func(string) *lane) (*proxyMonitor, error
 		return nil, err
 	}
 	m := &proxyMonitor{host: "127.0.0.1:" + strconv.Itoa(cfg.Port), channels: scope, lookup: lookup, usePassword: cfg.Monitor.UsePassword, configPath: configPath}
+	m.autoRegister, m.explicitScope = cfg.AutoRegister, cfg.Monitor.Channels != nil
 	if m.usePassword {
 		m.password = parseMonitorPassword(cfg.Monitor.PasswordHash)
 	}
@@ -250,31 +253,53 @@ func (m *proxyMonitor) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	if r.URL.Path == "/ui/settings" {
-		// Expose only effective, already visible fields. Never serve the raw config.
-		writeJSON(w, 200, object{"path": m.configPath, "name": filepath.Base(m.configPath),
-			"monitor": object{"enabled": true, "use_password": m.usePassword, "channels": m.channels}})
-		return
-	}
-	if r.URL.Path == "/ui/channels" {
+	if r.URL.Path == "/ui/channels" || r.URL.Path == "/ui/settings" {
+		settings := r.URL.Path == "/ui/settings"
+		now := time.Now()
+		visible := make(map[string]channelInfo)
 		rows := []object{}
 		for name, c := range m.visible() {
-			if q.Get("channel") != "" && q.Get("channel") != name {
+			if !settings && q.Get("channel") != "" && q.Get("channel") != name {
 				continue
 			}
 			var state object
 			l := m.lookup(name)
-			if l != nil {
+			if !settings && l != nil {
 				state = l.status()
 			}
 			row := channelView(name, c, state)
-			if l != nil && !l.describeRegistration(row, time.Now()) {
+			if l != nil && !l.describeRegistration(row, now) {
 				continue
+			}
+			visible[name] = row["info"].(channelInfo)
+			if settings {
+				continue
+			}
+			if l != nil && q.Get("channel") != "" {
+				row["forms"] = l.monitorForms(now)
 			}
 			row["last"] = m.history.last(name)
 			rows = append(rows, row)
 		}
-		writeJSON(w, 200, object{"channels": rows, "version": proxyVersion, "now": time.Now().UTC(), "gap": m.history.gapTime()})
+		policy := object{"auto_register": m.autoRegister, "visibility": "automatic"}
+		if m.explicitScope {
+			policy["visibility"] = "allowlist"
+			policy["allowlist_count"] = len(m.channels)
+			if len(m.channels) == 0 {
+				policy["visibility"] = "empty"
+			}
+		}
+		if settings {
+			writeJSON(w, 200, object{"path": m.configPath, "name": filepath.Base(m.configPath),
+				"policy": policy, "visible_count": len(visible),
+				"monitor": object{"enabled": true, "use_password": m.usePassword, "channels": visible}})
+			return
+		}
+		out := object{"channels": rows, "version": proxyVersion, "now": now.UTC(), "gap": m.history.gapTime(), "policy": policy}
+		if epfVersion.MatchString(proxyBuild) {
+			out["build"] = proxyBuild
+		}
+		writeJSON(w, 200, out)
 		return
 	}
 	result, status := m.history.read(r.Context(), r.URL.Path, q)

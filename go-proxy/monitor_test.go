@@ -215,7 +215,7 @@ func TestMonitorTransports(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			s := toolServer(l, j, defs)
+			s := toolServer(l, j, defs, nil)
 			get := func(*http.Request) *mcp.Server { return s }
 			var handler http.Handler = mcp.NewStreamableHTTPHandler(get, &mcp.StreamableHTTPOptions{JSONResponse: true})
 			if transport == "SSE" {
@@ -246,6 +246,7 @@ func TestMonitorTransports(t *testing.T) {
 			}
 			const secret = "SECRET_not_logged_473"
 			invoke("get_channel_status", object{})
+			invoke("list_channels", object{})
 			invoke("execute_query", object{"query": "", "params": object{"s": secret}})
 			go func() {
 				for i := 0; i < 2; i++ {
@@ -273,12 +274,12 @@ func TestMonitorTransports(t *testing.T) {
 			var calls []callRecord
 			for i := 0; i < 200; i++ {
 				calls = readMonitor(t, h, "log", nil)["calls"].([]callRecord)
-				if len(calls) == 7 && readMonitor(t, h, "log", url.Values{"outcome": {"active"}})["count"] == 0 {
+				if len(calls) == 8 && readMonitor(t, h, "log", url.Values{"outcome": {"active"}})["count"] == 0 {
 					break
 				}
 				time.Sleep(time.Millisecond * 10)
 			}
-			if len(calls) != 7 {
+			if len(calls) != 8 {
 				t.Fatalf("calls=%d", len(calls))
 			}
 			// Requests can have identical timestamps. Locate them by evidence, not position.
@@ -296,7 +297,7 @@ func TestMonitorTransports(t *testing.T) {
 					if r.Job != "" {
 						owner = r.ID
 					}
-				case "get_channel_status", "unknown_tool":
+				case "get_channel_status", "list_channels", "unknown_tool":
 					if r.Job != "" {
 						t.Fatal(r)
 					}
@@ -309,7 +310,7 @@ func TestMonitorTransports(t *testing.T) {
 				}
 				seen[r.Tool]++
 			}
-			if seen["unknown_tool"] != 1 || seen["invalid"] != 1 || seen["execute_query"] != 2 || seen["get_channel_status"] != 1 || seen["execute_code_operation"] != 2 || seen["get_operation"] != 1 {
+			if seen["unknown_tool"] != 1 || seen["invalid"] != 1 || seen["execute_query"] != 2 || seen["get_channel_status"] != 1 || seen["list_channels"] != 1 || seen["execute_code_operation"] != 2 || seen["get_operation"] != 1 {
 				t.Fatal(seen)
 			}
 			card := readMonitor(t, h, "call", url.Values{"id": {owner}})

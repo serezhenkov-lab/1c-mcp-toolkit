@@ -208,7 +208,7 @@ func BenchmarkMonitorStatus(b *testing.B) {
 			}
 			client := mcp.NewClient(&mcp.Implementation{Name: "bench", Version: "1"}, nil)
 			ct, st := mcp.NewInMemoryTransports()
-			srv, err := toolServer(l, nil, nil).Connect(context.Background(), st, nil)
+			srv, err := toolServer(l, nil, nil, nil).Connect(context.Background(), st, nil)
 			if err != nil {
 				b.Fatal(err)
 			}

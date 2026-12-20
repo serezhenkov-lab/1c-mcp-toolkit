@@ -45,7 +45,8 @@ th{font-size:13px;font-weight:600;background:#edf2f6}
 tbody tr:hover,.metric:hover{background:#f5fbfb}
 .badge,.count{display:inline-block;color:#425969;background:#eaf0f6;padding:4px 10px;font-size:13px;border-radius:12px;font-weight:600}
 .success,.ready,.contact{color:#12654e;background:#def6eb}
-.error,.duplicate,.stale{color:#a52536;background:#ffeaeb}
+.error,.duplicate,.stale,.skew{color:#a52536;background:#ffeaeb}
+.policy{padding:10px 14px;border-left:3px solid var(--accent);background:#e8f4f4;color:#214d54}
 .active{color:#165399;background:#e3f0ff}
 .unknown,.denied,.warn{color:#875114;background:#fff0d6}
 .warn,.empty{padding:16px;border-radius:9px}

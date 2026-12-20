@@ -10,30 +10,44 @@ import (
 var versionPattern = regexp.MustCompile("^[0-9]{1,4}(\\.[0-9]{1,6}){2,3}$")
 var basePattern = regexp.MustCompile("^[\\pL\\pN_ .()\\-]{1,120}$")
 
-func (l *lane) connectionHeader(raw string) {
-	var conn object
-	observed := false
+// Only these three optional fields can leave a connection report.
+func validatedConnection(parts object) (object, bool) {
+	enabled, ok := parts["enabled"].(bool)
+	if !enabled {
+		return nil, ok
+	}
+	version, _ := parts["platform_version"].(string)
+	mode, _ := parts["approval_mode"].(string)
+	if !versionPattern.MatchString(version) || (mode != "ask" && mode != "deny" && mode != "session_allow") {
+		return nil, false
+	}
+	var base any
+	if b, ok := parts["base"].(string); ok && basePattern.MatchString(b) {
+		base = b
+	}
+	return object{"mode": "proxy", "base": base, "platform_version": version, "approval_mode": mode}, true
+}
+
+func (l *lane) connectionHeader(raw, instance, attempt string) {
+	var parts object
 	if len(raw) > 0 && len(raw) <= 1024 {
-		data, e := base64.StdEncoding.DecodeString(raw)
-		var parts object
-		if e == nil && json.Unmarshal(data, &parts) == nil {
-			if enabled, ok := parts["enabled"].(bool); ok {
-				observed = !enabled
-				version, _ := parts["platform_version"].(string)
-				mode, _ := parts["approval_mode"].(string)
-				if enabled && versionPattern.MatchString(version) && (mode == "ask" || mode == "deny" || mode == "session_allow") {
-					var base any
-					if b, ok := parts["base"].(string); ok && basePattern.MatchString(b) {
-						base = b
-					}
-					conn = object{"mode": "proxy", "base": base, "platform_version": version, "approval_mode": mode}
-					observed = true
-				}
-			}
+		if data, err := base64.StdEncoding.DecodeString(raw); err == nil && json.Unmarshal(data, &parts) != nil {
+			parts = nil
 		}
 	}
+	conn, observed := validatedConnection(parts)
+	report := httpFormReport(parts, instance)
 	l.mutex.Lock()
 	defer l.mutex.Unlock()
+	if l.registration.database != "" {
+		f, ok := l.registration.forms[instance]
+		if !ok || f.attempt != attempt {
+			return
+		}
+		f.report = report
+		l.registration.forms[instance] = f
+	}
+	l.httpReport = report
 	l.connection = conn
 	l.observed = time.Time{}
 	if observed {

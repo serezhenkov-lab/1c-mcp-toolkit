@@ -59,6 +59,7 @@ func (v *cleanupInterval) UnmarshalJSON(raw []byte) error {
 }
 
 type settings struct {
+	DiscoveryChannels      []string          `json:"mcp_discovery_channels"`
 	AutoRegister           bool              `json:"auto_register,omitempty"`
 	Monitor                monitorSettings   `json:"monitor"`
 	JournalCleanupInterval cleanupInterval   `json:"journal_cleanup_interval"`
@@ -141,6 +142,11 @@ func readSettings() (settings, error) {
 		root = filepath.Join(filepath.Dir(config), "exchange")
 	}
 	cfg.exchange = root
+	for _, name := range cfg.DiscoveryChannels {
+		if !validChannel.MatchString(name) && !(name == "*" && len(cfg.DiscoveryChannels) == 1) {
+			return cfg, errors.New("invalid mcp_discovery_channels")
+		}
+	}
 	seen := map[string]bool{}
 	for _, name := range cfg.Channels {
 		normalized := strings.ToLower(name)

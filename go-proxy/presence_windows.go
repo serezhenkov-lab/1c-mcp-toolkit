@@ -31,11 +31,14 @@ type formSignal struct {
 	Probe        string
 	Seq          uint64
 	Capabilities []string
+	Connection   object
+	Clock        json.RawMessage
 }
 
 type formObservation struct {
 	formSignal
-	seen time.Time // local monotonic clock, never a timestamp from the redirected drive
+	seen        time.Time // local monotonic clock, never a timestamp from the redirected drive
+	measurement clockSample
 }
 
 func (f formObservation) fresh(now time.Time) bool {
@@ -58,9 +61,11 @@ func (l *lane) formsLocked() map[string]formObservation {
 // One reader per configured file channel. Only immutable snapshots leave this worker.
 type presenceReader struct {
 	presenceSnapshot
-	probe  string
-	sent   time.Time
-	cursor int
+	probe           string
+	sent            time.Time
+	cursor          int
+	clock           clockChallenge
+	lastMeasurement time.Time
 }
 
 func (l *lane) observeForms(ctx context.Context) {
@@ -126,13 +131,21 @@ func (r *presenceReader) scan(sessionDir, channel string, now time.Time) {
 	// On the rotation tick a form may just have published its last signal
 	// before a synchronous call. Accept that echo for this scan only.
 	previousProbe := ""
+	var previousClock clockChallenge
 	if r.probe == "" || now.Sub(r.sent) >= probeInterval {
 		if now.Sub(r.sent) < probeInterval+time.Second {
 			previousProbe = r.probe
+			previousClock = r.clock
 		}
+		scheduled := r.probe == "" || now.Sub(r.lastMeasurement) >= clockInterval
+		if scheduled {
+			r.lastMeasurement = now
+		}
+		r.clock = clockChallenge{uuid.NewString(), now, scheduled}
 		r.probe = uuid.NewString()
 		r.sent = now
-		if err = publish(filepath.Join(folder, "probe.json"), object{"version": 1, "id": r.probe, "session": session, "channel": channel}); err != nil {
+		if err = publish(filepath.Join(folder, "probe.json"), object{"version": 1, "id": r.probe, "session": session, "channel": channel,
+			"clock_id": r.clock.id, "measure_clock": scheduled}); err != nil {
 			r.probe = ""
 			return
 		}
@@ -169,7 +182,18 @@ func (r *presenceReader) scan(sessionDir, channel string, now time.Time) {
 		if s.Seq <= previous.Seq || (!known && len(r.forms) >= maxForms) {
 			continue
 		}
-		r.forms[id] = formObservation{s, now}
+		q := r.clock
+		if s.Probe != r.probe {
+			q = previousClock
+		}
+		prior := previous.measurement
+		if !previous.fresh(now) || (!q.scheduled && r.lastMeasurement.After(prior.received) && q.sent.After(r.lastMeasurement)) {
+			// A scheduled window passed without a response, or contact was lost.
+			prior = clockSample{}
+		}
+		sample := q.accept(s, prior, time.Now())
+		s.Clock = nil
+		r.forms[id] = formObservation{formSignal: s, seen: now, measurement: sample}
 	}
 }
 
@@ -185,6 +209,7 @@ func readFormSignal(path string) (formSignal, bool) {
 	if s.Version != 1 || !epfVersion.MatchString(s.Build) || len(s.Capabilities) > 32 {
 		return s, false
 	}
+	s.Connection, _ = validatedConnection(s.Connection)
 	switch s.State {
 	case "idle", "waiting_executor", "paused", "busy", "awaiting_approval":
 		return s, true

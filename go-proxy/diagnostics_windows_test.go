@@ -43,7 +43,14 @@ func TestStatusWithoutDisk(t *testing.T) {
 	l.diag.ioSince = time.Now().Add(-time.Minute)
 	l.mutex.Unlock()
 	checked := make(chan object, 1)
-	go func() { checked <- l.status() }()
+	go func() {
+		overview := (*channelDirectory)(nil)
+		if overview.list(l)["channel_count"] != 1 {
+			checked <- object{}
+			return
+		}
+		checked <- l.channelStatus()
+	}()
 	select {
 	case r := <-checked:
 		raw, _ := json.Marshal(r)

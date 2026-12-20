@@ -30,6 +30,7 @@ type channelBinding struct {
 type formConnection struct {
 	attempt string
 	seen    time.Time
+	report  formReport
 }
 type channelRegistration struct {
 	channelBinding
@@ -60,7 +61,12 @@ func (c *channelRegistration) touch(instance, attempt string, now time.Time) boo
 	if _, exists := c.forms[instance]; !exists && len(c.forms) >= maxRegistrations {
 		return false
 	}
-	c.forms[instance] = formConnection{attempt, now}
+	f := c.forms[instance]
+	if f.attempt != attempt {
+		f = formConnection{attempt: attempt}
+	}
+	f.seen = now
+	c.forms[instance] = f
 	return true
 }
 
@@ -370,6 +376,11 @@ func (r *channelRegistry) disconnect(w http.ResponseWriter, req *http.Request) {
 		l.mutex.Lock()
 		if f, ok := l.registration.forms[id]; ok && f.attempt == req.Header.Get("X-Toolkit-Attempt") {
 			delete(l.registration.forms, id)
+			if l.httpReport.instance == id {
+				l.httpReport = formReport{}
+				l.connection = nil
+				l.observed = time.Time{}
+			}
 			if len(l.registration.forms) == 0 {
 				l.available.Store(false)
 				l.observed = time.Time{}

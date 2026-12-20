@@ -199,6 +199,60 @@ func TestRegistrationSwitch(t *testing.T) {
 	}
 }
 
+func TestFileSwitchWithLostDisconnect(t *testing.T) {
+	r := testRegistry(t, t.TempDir(), nil)
+	root := r.cfg.exchange
+	// Configure 100 as a permanent file lane instead of the fixture HTTP route.
+	r.cfg.httpChannel = ""
+	r.cfg.Channels = []string{"100"}
+	r.bindings["100"] = channelBinding{name: "100", file: true}
+	old := newLane("100")
+	old.ctx = r.ctx
+	old.fileChannel = true
+	r.lanes["100"] = old
+	if err := os.MkdirAll(filepath.Join(root, "100"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := old.startSession(root, r.j); err != nil {
+		t.Fatal(err)
+	}
+	old.available.Store(true)
+	id, db, first := uuid.NewString(), strings.Repeat("a", 64), uuid.NewString()
+	bind := func(channel, instance, attempt string) {
+		t.Helper()
+		if _, reason := r.bind(channel, db, instance, attempt, true, time.Now()); reason != "" {
+			t.Fatal(reason)
+		}
+	}
+	bind("100", id, first)
+	bind("100", uuid.NewString(), uuid.NewString())
+	cmd := testRead("ВЫБРАТЬ 100 КАК Ответ")
+	wait := sendLocal(t, old, cmd, false)
+	markClaim(t, old, cmd.id)
+	// No close notification reached the proxy. The old delivery must retain
+	// its original directory, even if this instance returns on a new attempt.
+	bind("101", id, uuid.NewString())
+	next := r.lanes["101"]
+	if _, reason := r.bind("101", strings.Repeat("b", 64), uuid.NewString(), uuid.NewString(), true, time.Now()); reason != "channel_conflict" {
+		t.Fatal(reason)
+	}
+	bind("100", id, uuid.NewString())
+	bind("101", id, uuid.NewString())
+	if r.lanes["101"] != next || r.lanes["100"] != old || len(old.registration.forms) != 2 || old.registration.forms[id].attempt == first {
+		t.Fatal("route changed")
+	}
+	respond(t, old.directory, cmd.id, true)
+	if err := old.reconcile(root, r.j); err != nil {
+		t.Fatal(err)
+	}
+	expect(t, wait, "success", true)
+	dispatchCount(t, r.j, "SELECT count(*) FROM file_dispatch WHERE channel='100' AND state='finished'", 1)
+	dispatchCount(t, r.j, "SELECT count(*) FROM file_dispatch WHERE channel='101'", 0)
+	if next.channelStatus()["active"] != nil {
+		t.Fatal("late file delivery leaked")
+	}
+}
+
 func TestRegistrationSimultaneous(t *testing.T) {
 	t.Run("legacy", func(t *testing.T) {
 		r := testRegistry(t, t.TempDir(), nil)

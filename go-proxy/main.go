@@ -142,6 +142,12 @@ func run() error {
 		}
 		return name
 	}
+	if name := cfg.httpChannel; name != "" {
+		l := newLane(name)
+		l.ctx, l.monitor, l.configuredHTTP = ctx, monitor, true
+		lanes[name] = l
+	}
+	overview := &channelDirectory{router: &mu, lanes: lanes, scope: cfg.DiscoveryChannels}
 	var registry *channelRegistry
 	if cfg.AutoRegister {
 		registry, err = openRegistry(ctx, cfg, j, monitor, &mu, lanes, servers)
@@ -171,7 +177,7 @@ func run() error {
 		l = lanes[l.name]
 		s := servers[l.name]
 		if s == nil {
-			s = toolServer(l, j, index)
+			s = toolServer(l, j, index, overview)
 			if d := fileDebuggers[l.name]; d != nil {
 				d.mount(s)
 			}
@@ -281,7 +287,7 @@ func run() error {
 			writeJSON(w, 409, failure("channel busy"))
 			return
 		}
-		l.connectionHeader(r.Header.Get("X-Toolkit-Connection"))
+		l.connectionHeader(r.Header.Get("X-Toolkit-Connection"), r.Header.Get("X-Toolkit-Instance"), r.Header.Get("X-Toolkit-Attempt"))
 		ctx, done := context.WithTimeout(r.Context(), time.Duration(timeout*float64(time.Second)))
 		defer done()
 		if body, ok := l.poll(ctx, ""); ok {
@@ -324,7 +330,7 @@ func run() error {
 	})
 	mux.HandleFunc("GET /1c/status", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
-		writeJSON(w, 200, laneFor(r).status())
+		writeJSON(w, 200, laneFor(r).channelStatus())
 	})
 	mux.HandleFunc("/api/{tool}", func(w http.ResponseWriter, r *http.Request) {
 		name := r.PathValue("tool")

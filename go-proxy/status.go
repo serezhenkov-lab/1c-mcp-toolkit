@@ -17,6 +17,10 @@ func (l *lane) remaining(id string) int64 {
 func (l *lane) status() object {
 	l.mutex.Lock()
 	defer l.mutex.Unlock()
+	return l.statusLocked()
+}
+
+func (l *lane) statusLocked() object {
 	r := object{"version": 1, "channel": l.name, "last_seen_at": nil, "last_seen_seconds_ago": nil, "readiness": "unknown", "connection": nil,
 		"queued_count": 0, "oldest_queued_seconds": nil, "awaiting_result_count": 0, "oldest_awaiting_result_seconds": nil}
 	if !l.lastSeen.IsZero() {

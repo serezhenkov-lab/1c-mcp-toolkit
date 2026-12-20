@@ -98,7 +98,7 @@ func (m *proxyMonitor) observe(ctx context.Context, l *lane, req *mcp.CallToolRe
 	}
 	start := time.Now()
 	name := req.Params.Name
-	if index[name] == nil && !(l.fileChannel && name == "get_channel_status") {
+	if index[name] == nil && !discoveryTool(name) {
 		name = "unknown_tool"
 	}
 	transport := "Streamable HTTP"
@@ -113,7 +113,7 @@ func (m *proxyMonitor) observe(ctx context.Context, l *lane, req *mcp.CallToolRe
 		if r, ok := result.(*mcp.CallToolResult); ok && r != nil && !r.IsError && err == nil {
 			wrapper, _ := r.StructuredContent.(object)
 			out, _ := wrapper["result"].(object)
-			if index[name] == nil && name != "get_channel_status" {
+			if index[name] == nil && !discoveryTool(name) {
 				out = wrapper
 			}
 			e.Outcome, e.Reason = classify(out)

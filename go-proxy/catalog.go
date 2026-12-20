@@ -216,7 +216,7 @@ func asMCP(name string, out object) (*mcp.CallToolResult, error) {
 	return &mcp.CallToolResult{Content: []mcp.Content{t}, StructuredContent: object{"result": out}}, err
 }
 
-func toolServer(l *lane, j *journal, index map[string]*definition) *mcp.Server {
+func toolServer(l *lane, j *journal, index map[string]*definition, overview *channelDirectory) *mcp.Server {
 	server := mcp.NewServer(&mcp.Implementation{Name: "toolkit-proxy", Version: proxyVersion}, nil)
 	server.AddReceivingMiddleware(func(next mcp.MethodHandler) mcp.MethodHandler {
 		return func(ctx context.Context, method string, req mcp.Request) (mcp.Result, error) {
@@ -250,13 +250,29 @@ func toolServer(l *lane, j *journal, index map[string]*definition) *mcp.Server {
 			return &list, nil
 		}
 	})
-	if l.fileChannel {
-		server.AddTool(&mcp.Tool{Name: "get_channel_status", Description: "Состояние текущего файлового канала без обращения к 1С. Не запускает команду.", InputSchema: object{"type": "object", "properties": object{}, "additionalProperties": false}}, func(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+	for name, description := range map[string]string{
+		"get_channel_status": "Состояние выбранного канала, формы и совместимость версий. Не обращается к 1С.",
+		"list_channels":      "Доступные каналы GoProxy по базам. Показывает сведения из памяти, не переключает маршрут и не запускает команды 1С.",
+	} {
+		server.AddTool(&mcp.Tool{
+			Name: name, Description: description,
+			InputSchema:  object{"type": "object", "properties": object{}, "additionalProperties": false},
+			OutputSchema: discoverySchema(name),
+		}, func(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 			var args object
 			if len(req.Params.Arguments) > 0 && (json.Unmarshal(req.Params.Arguments, &args) != nil || args == nil || len(args) > 0) {
-				return asMCP("get_channel_status", failure("invalid_params"))
+				return asMCP(name, failure("invalid_params"))
 			}
-			return asMCP("get_channel_status", l.status())
+			l.mutex.Lock()
+			unavailable := l.host != nil || l.hostReleased || l.retired
+			l.mutex.Unlock()
+			if unavailable {
+				return asMCP(name, failure("tool_unavailable"))
+			}
+			if name == "list_channels" {
+				return asMCP(name, overview.list(l))
+			}
+			return asMCP(name, l.channelStatus())
 		})
 	}
 	for _, d := range index {

@@ -2,6 +2,12 @@
 const $ = s => document.querySelector(s);
 const view = $('#view'), login = $('#login'), health = $('#health');
 const labels = {
+  configured:'Постоянный',dynamic:'Временный',legacy:'HTTP без регистрации',skew:'Расхождение часов',
+  idle:'Свободна',polling:'Опрашивает прокси',waiting_executor:'Ожидает исполнителя',busy:'Занята',paused:'Пауза',awaiting_approval:'Ждёт подтверждения',
+  compatible:'Совместимо',not_advertised:'Возможности не заявлены',unsupported_protocol:'Протокол не поддерживается',
+  presence:'сигнал формы',registration:'регистрация',connection_diagnostics:'диагностика подключения',
+  threshold_overlap:'Интервал пересекает порог',clock_jump:'Обнаружен скачок часов',probe_timeout:'Проба просрочена',
+  no_response:'Нет ответа на пробу',invalid_stamp:'Некорректная метка',missing_stamp:'Нет метки времени',
   success:'Успешно',error:'Ошибка',unknown:'Исход неизвестен',active:'Выполняется',denied:'Отказ в доступе',cancelled:'Отмена',
   ready:'Есть связь',stale:'Сигнал устарел',duplicate:'Несколько форм',contact:'Есть контакт',open:'Допуск открыт',
   blocked:'Заблокирован',checking:'Идёт проверка',read_only:'Только чтение',rdp:'Файлы · RDP',local:'Файлы · локально',
@@ -82,10 +88,34 @@ function coverage(d) {
     small('Просмотр монитора и служебные опросы не создают записей. Старые задания из базы операций не учитываются в статистике MCP.'),warning(d),
     d.partial ? el('p','warn','Начало периода выходит за границу сохранённой истории.') : null);
 }
+function visibility(policy) {
+  if(policy.visibility==='empty') return 'Список monitor.channels пуст. Чтобы увидеть канал, добавьте его имя в этот список в конфигурации прокси.';
+  if(policy.visibility==='allowlist') return 'Видны только имена из monitor.channels. Подключение формы не добавляет имя в этот список.';
+  return policy.auto_register?'Видны постоянные каналы и временные каналы с действующей регистрацией.':'Видны постоянные каналы из конфигурации и параметров запуска прокси.';
+}
+const registration = c => c.registration?label(c.registration):'Тип регистрации неизвестен';
+function clockValue(side) {
+  if(side.state==='unknown')return side.reason==='not_advertised'?'Форма не заявила поддержку проб':label(side.reason);
+  const value=ms(Math.round(side.offset_ms))+' ± '+ms(Math.ceil(side.uncertainty_ms));
+  if(side.state==='skew')return el('div','',badge('skew'),small(value));
+  return el('div','',value,side.reason?small(label(side.reason)):null);
+}
+function formTable(forms) {
+  return table(['Форма','Состояние','Версия EPF','Совместимость','Часы клиента','Часы сервера','Обмен'],forms.map(f=>{
+    const clock=f.clock;
+    const compatibility=f.compatibility==='unknown'?'Нет данных о версии протокола':label(f.compatibility);
+    return [f.instance||'Последний опрос',el('div','',f.fresh?label(f.state):badge('stale'),small(Math.floor(f.age_seconds)+' с назад')),
+      el('div','',f.epf_version||'Нет данных',f.protocol_version?small('Протокол '+f.protocol_version):null),
+      el('div','',compatibility,f.missing_capabilities?small(f.missing_capabilities.map(label).join(', ')):null),
+      clock?clockValue(clock.client):'—',clock?clockValue(clock.server):'—',
+      clock?el('div','',ms(clock.round_trip_ms),clock.age_seconds==null?null:small('Замер '+Math.floor(clock.age_seconds)+' с назад')):'—'];
+  }));
+}
 function channels(d,p) {
   const rows=d.channels.sort((a,b)=>a.name.localeCompare(b.name));
   const result=el('section','',heading('Каналы',el('span','count',rows.length),button('Обновить',()=>render())),warning(d));
-  result.append(small('Прокси '+d.version+' · обновлено '+date(d.now)+' UTC · каждые 5 с'));
+  result.append(small('Прокси '+(d.build||d.version)+' · обновлено '+date(d.now)+' UTC · каждые 5 с'));
+  if(!p.channel) result.append(el('p','policy','Авторегистрация '+(d.policy.auto_register?'включена':'выключена')+'. '+visibility(d.policy)));
   const groups=new Map();
   for(const c of rows){
     const id=c.database_id||'';
@@ -98,8 +128,8 @@ function channels(d,p) {
     else if(groups.size>1) result.append(el('h2','','Без идентификатора базы'));
     result.append(table(['Проект','Канал / база','Связь с 1С','Допуск','Последний вызов · UTC','Итог',''],items.map(c=>{
     const last=c.last;
-    return [projectCell(c.info),el('div','',link(c.name,'channels',{channel:c.name}),small(base(c.info)+' · '+label(c.info.connection))),
-      el('div','',c.signal==='unknown'?'Нет регистрации':badge(c.signal),small(c.lastSeen?date(c.lastSeen):'Сигнал не получен')),
+    return [projectCell(c.info),el('div','',link(c.name,'channels',{channel:c.name}),small(registration(c)+' · '+label(c.info.connection)),small(base(c.info))),
+      el('div','',c.signal==='unknown'?'Нет данных о связи':badge(c.signal),small(c.lastSeen?date(c.lastSeen):'Сигнал не получен')),
       label(c.admission),last?el('div','',link(last.Tool,'call',{id:last.ID}),small(date(last.Start))):'Вызовов нет',
       last?badge(last.Outcome):'—',link('Журнал →','log',{channel:c.name})];
   })));
@@ -107,9 +137,16 @@ function channels(d,p) {
   if(p.channel && rows.length) {
     const c=rows[0];
     result.append(heading(c.name,link('Все каналы','channels')),facts({
-      'Версия EPF':c.epf,'Платформа':c.platform,'Формы':c.session_count,'Смещение часов':ms(c.clock_offset_ms),'Задержка':ms(c.latency_ms),
+      'Регистрация':registration(c),'Версия прокси':d.build||d.version,'Платформа':c.platform,'Форм со свежим сигналом':c.session_count,
       'В очереди':c.queue,'Ожидают ответа':c.waiting,'Поколение':c.generation,'Этап':label(c.stage),'Ограничение':c.reason||'Не сообщено','Что делать':label(c.action)
     }),small('Без регистрации формы время последнего контакта не подтверждает готовность 1С.'));
+    if(c.registration==='dynamic')result.append(small('После отключения последней формы или истечения срока регистрации временный канал исчезнет из обзора.'));
+    if(c.registration==='configured')result.append(small('Постоянный канал остаётся в обзоре после отключения форм.'));
+    if(c.forms?.length) {
+      result.append(el('h2','','Экземпляры обработки'),formTable(c.forms));
+      const clock=c.forms.find(f=>f.clock)?.clock;
+      if(clock)result.append(small('Смещение относительно прокси с погрешностью. Порог '+ms(clock.threshold_ms)+'. В обмен входит ожидание опроса 1С. Замер не меняет срок команды.'));
+    }
   }
   return result;
 }
@@ -219,8 +256,12 @@ function settings(d,p) {
     small('Нажмите на имя файла, чтобы посмотреть настройки монитора без хеша пароля.'),
     small('Чтобы открыть исходный файл, скопируйте путь, нажмите Ctrl+O в текстовом редакторе и вставьте путь в поле «Имя файла». Изменения применятся после перезапуска прокси.'));
   if(p.file)box.append(el('pre','config-preview',JSON.stringify({monitor:d.monitor},null,2)));
-  return el('section','',heading('Настройки'),el('h2','','Файл конфигурации GoProxy'),box,
-    facts({'Вход в монитор':d.monitor.use_password?'По паролю':'Без пароля','Доступные каналы':Object.keys(d.monitor.channels).length}));
+  const scope={automatic:'Без списка имён',empty:'Пустой список',allowlist:'По списку имён'};
+  const info={'Авторегистрация':d.policy.auto_register?'Включена':'Выключена','Видимость':scope[d.policy.visibility],
+    'Каналов в обзоре':d.visible_count,'Вход в монитор':d.monitor.use_password?'По паролю':'Без пароля'};
+  if(d.policy.allowlist_count!=null)info['Имён в monitor.channels']=d.policy.allowlist_count;
+  return el('section','',heading('Настройки'),facts(info),el('p','policy',visibility(d.policy)),
+    el('h2','','Файл конфигурации GoProxy'),box);
 }
 function signIn(unavailable) {
   sessionStorage.removeItem('monitorToken');

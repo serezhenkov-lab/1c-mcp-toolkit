@@ -211,7 +211,7 @@ func TestFencedHost(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	clientTransport, serverTransport := mcp.NewInMemoryTransports()
-	serverSession, err := toolServer(l, nil, defs).Connect(ctx, serverTransport, nil)
+	serverSession, err := toolServer(l, nil, defs, nil).Connect(ctx, serverTransport, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -269,7 +269,7 @@ func TestFencedHost(t *testing.T) {
 	if code != 200 || len(listTools()) != 0 {
 		t.Fatal("release")
 	}
-	if !l.legacy() || len(listTools()) != len(defs) {
+	if !l.legacy() || len(listTools()) != len(defs)+2 {
 		t.Fatal("catalog was not restored for the connected 1C form")
 	}
 }
