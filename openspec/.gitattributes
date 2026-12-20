@@ -1,0 +1,2 @@
+# Сохранять исходные байты карточек для сверки SHA-256 при миграции BPM.
+**/archive/source-before-migration.md.txt -text

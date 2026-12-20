@@ -1,0 +1,20 @@
+# Релизы публикуются в головном тикете. TASK и ERR ведутся в дочерних тикетах.
+version: 1
+enabled: true
+project:
+  ticket_id: 1735221
+tickets:
+  # Головной тикет Toolkit.
+  default_parent_id: 1735221
+  create_tasks: true
+  create_errors: true
+  creation_mode: confirm
+sync:
+  first_message: true
+  automatic_comments: true
+  trigger: handoff
+  visibility: hidden
+cards:
+  target_length: 4000
+  history: bpm
+  notes: separate_files
