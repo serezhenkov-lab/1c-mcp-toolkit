@@ -21,6 +21,7 @@ var defaultLimits = historyLimits{30 * 24 * time.Hour, 100000, 32768, 4096}
 type callHistory struct {
 	db         *sql.DB
 	scope      map[string]channelInfo
+	extra      atomic.Pointer[map[string]channelInfo]
 	limits     historyLimits
 	events     chan callEvent
 	stop, done chan struct{}
@@ -166,7 +167,7 @@ func (h *callHistory) write(batch []callEvent) error {
 	defer tx.Rollback()
 	changed := false
 	for _, e := range batch {
-		info, ok := h.scope[e.Channel]
+		info, ok := h.allowed()[e.Channel]
 		if !ok {
 			continue
 		}
@@ -269,7 +270,7 @@ func (h *callHistory) last(name string) any {
 	if h.db == nil {
 		return nil
 	}
-	if _, ok := h.scope[name]; !ok {
+	if _, ok := h.allowed()[name]; !ok {
 		return nil
 	}
 	var id, tool, outcome string

@@ -39,7 +39,7 @@ func (l *lane) fileEvent(d evidence, e callEvent) {
 	if l.monitor == nil || e.Stage == "" {
 		return
 	}
-	if _, ok := l.monitor.channels[l.name]; !ok {
+	if _, ok := l.monitor.visible()[l.name]; !ok {
 		return
 	}
 	e.Channel, e.Job, e.Session = l.name, d.id, d.sid
@@ -92,7 +92,7 @@ func receiptEvent(body object) callEvent {
 	return e
 }
 func (m *proxyMonitor) observe(ctx context.Context, l *lane, req *mcp.CallToolRequest, index map[string]*definition, next mcp.MethodHandler) (result mcp.Result, err error) {
-	c, ok := m.channels[l.name]
+	c, ok := m.visible()[l.name]
 	if !ok {
 		return next(ctx, "tools/call", req)
 	}

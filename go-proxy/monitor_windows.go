@@ -67,6 +67,9 @@ func monitorChannels(cfg settings) (map[string]channelInfo, error) {
 	}
 	for name, c := range cfg.Monitor.Channels {
 		file := slices.Contains(cfg.Channels, name)
+		if cfg.AutoRegister && name != cfg.httpChannel && slices.Contains([]string{"file", "local", "rdp"}, c.Connection) {
+			file = true
+		}
 		if c.Connection == "" {
 			if file {
 				c.Connection = "file"
@@ -242,7 +245,7 @@ func (m *proxyMonitor) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	q := r.URL.Query()
 	if name := q.Get("channel"); name != "" {
-		if _, ok := m.channels[name]; !ok {
+		if _, ok := m.visible()[name]; !ok {
 			w.WriteHeader(404)
 			return
 		}
@@ -255,15 +258,19 @@ func (m *proxyMonitor) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	if r.URL.Path == "/ui/channels" {
 		rows := []object{}
-		for name, c := range m.channels {
+		for name, c := range m.visible() {
 			if q.Get("channel") != "" && q.Get("channel") != name {
 				continue
 			}
 			var state object
-			if l := m.lookup(name); l != nil {
+			l := m.lookup(name)
+			if l != nil {
 				state = l.status()
 			}
 			row := channelView(name, c, state)
+			if l != nil && !l.describeRegistration(row, time.Now()) {
+				continue
+			}
 			row["last"] = m.history.last(name)
 			rows = append(rows, row)
 		}

@@ -85,6 +85,9 @@ func readIdentity(tool string, args object) string {
 }
 
 func (l *lane) denied(j *job) string {
+	if l.retired || !l.registration.available(time.Now()) {
+		return "consumer_unavailable"
+	}
 	if l.epoch != j.epoch {
 		return "consumer_changed"
 	}

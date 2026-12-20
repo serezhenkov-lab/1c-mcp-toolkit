@@ -86,13 +86,24 @@ function channels(d,p) {
   const rows=d.channels.sort((a,b)=>a.name.localeCompare(b.name));
   const result=el('section','',heading('Каналы',el('span','count',rows.length),button('Обновить',()=>render())),warning(d));
   result.append(small('Прокси '+d.version+' · обновлено '+date(d.now)+' UTC · каждые 5 с'));
-  result.append(table(['Проект','Канал / база','Связь с 1С','Допуск','Последний вызов · UTC','Итог',''],rows.map(c=>{
+  const groups=new Map();
+  for(const c of rows){
+    const id=c.database_id||'';
+    if(!groups.has(id)) groups.set(id,[]);
+    groups.get(id).push(c);
+  }
+  if(!rows.length) groups.set('',[]);
+  for(const [id,items] of groups){
+    if(id) result.append(el('h2','','База · '+id.slice(0,12)+' · каналов '+items.length));
+    else if(groups.size>1) result.append(el('h2','','Без идентификатора базы'));
+    result.append(table(['Проект','Канал / база','Связь с 1С','Допуск','Последний вызов · UTC','Итог',''],items.map(c=>{
     const last=c.last;
     return [projectCell(c.info),el('div','',link(c.name,'channels',{channel:c.name}),small(base(c.info)+' · '+label(c.info.connection))),
       el('div','',c.signal==='unknown'?'Нет регистрации':badge(c.signal),small(c.lastSeen?date(c.lastSeen):'Сигнал не получен')),
       label(c.admission),last?el('div','',link(last.Tool,'call',{id:last.ID}),small(date(last.Start))):'Вызовов нет',
       last?badge(last.Outcome):'—',link('Журнал →','log',{channel:c.name})];
   })));
+  }
   if(p.channel && rows.length) {
     const c=rows[0];
     result.append(heading(c.name,link('Все каналы','channels')),facts({

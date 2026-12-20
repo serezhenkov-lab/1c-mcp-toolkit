@@ -54,7 +54,6 @@ func run() error {
 	var mu sync.Mutex
 	lanes := map[string]*lane{}
 	servers := map[string]*mcp.Server{}
-	fileNames := map[string]bool{}
 	mux := http.NewServeMux()
 	var monitor *proxyMonitor
 	if cfg.Monitor.Enabled {
@@ -89,7 +88,6 @@ func run() error {
 		l.diag.reason = "initializing"
 		l.localRecovery = cfg.localRecovery
 		lanes[name] = l
-		fileNames[name] = true
 	}
 	j, err := openJournal(cfg.journal)
 	if err != nil {
@@ -144,6 +142,15 @@ func run() error {
 		}
 		return name
 	}
+	var registry *channelRegistry
+	if cfg.AutoRegister {
+		registry, err = openRegistry(ctx, cfg, j, monitor, &mu, lanes, servers)
+		if err != nil {
+			return err
+		}
+		defer registry.close()
+		mux.HandleFunc("POST /1c/disconnect", registry.disconnect)
+	}
 	laneFor := func(r *http.Request) *lane {
 		name := channel(r)
 		mu.Lock()
@@ -161,6 +168,7 @@ func run() error {
 		l := laneFor(r)
 		mu.Lock()
 		defer mu.Unlock()
+		l = lanes[l.name]
 		s := servers[l.name]
 		if s == nil {
 			s = toolServer(l, j, index)
@@ -180,7 +188,7 @@ func run() error {
 		mux.HandleFunc("/internal/embedded-debug", debugger.embeddedHTTP(ctx))
 	}
 	mux.HandleFunc("GET /health", func(w http.ResponseWriter, r *http.Request) {
-		state := object{"journal": j.report(), "status": "healthy", "implementation": "toolkit-proxy-go", "mcp_endpoint": "/mcp", "file_channels": len(fileNames)}
+		state := object{"journal": j.report(), "status": "healthy", "implementation": "toolkit-proxy-go", "mcp_endpoint": "/mcp"}
 		pending, active, sessions := 0, 0, 0
 		sessionCounts := map[string]int{}
 		details := []object{}
@@ -190,7 +198,10 @@ func run() error {
 		mu.Unlock()
 		includeNames := strings.EqualFold(os.Getenv("HEALTH_INCLUDE_CHANNEL_DETAILS"), "true")
 		for name, l := range snapshot {
-			if l.available.Load() {
+			l.mutex.Lock()
+			visible := l.registration.available(time.Now())
+			l.mutex.Unlock()
+			if visible && l.available.Load() {
 				active++
 			}
 			status := l.status()
@@ -199,7 +210,7 @@ func run() error {
 				pending += count
 				perChannel[name] = count
 			}
-			if fileNames[name] {
+			if l.fileChannel && (visible || count > 0) {
 				admission := status["admission"].(string)
 				label := admission
 				if admission == "open" {
@@ -224,7 +235,8 @@ func run() error {
 			}
 		}
 		state["active_sessions_count"] = sessions
-		if len(fileNames) > 0 && state["file_channel"] == nil {
+		state["file_channels"] = len(details)
+		if len(details) > 0 && state["file_channel"] == nil {
 			state["file_channel"] = "ready"
 		}
 		state["pending_commands"] = pending
@@ -245,18 +257,13 @@ func run() error {
 		stream.ServeHTTP(w, r)
 	})
 	mux.Handle("/mcp/message", sse)
-	mountHost(mux, laneFor, fileNames)
+	mountHost(mux, laneFor, registry)
 	mux.HandleFunc("GET /1c/poll", func(w http.ResponseWriter, r *http.Request) {
 		l := laneFor(r)
-		if fileNames[l.name] {
-			http.Error(w, "file channel", 409)
+		if l.fileChannel {
+			writeJSON(w, 409, failure("channel_conflict"))
 			return
 		}
-		if !l.legacy() {
-			writeJSON(w, 409, failure("channel busy"))
-			return
-		}
-		l.connectionHeader(r.Header.Get("X-Toolkit-Connection"))
 		timeout := 0.0
 		if val := r.URL.Query().Get("timeout"); val != "" {
 			s, e := strconv.ParseFloat(val, 64)
@@ -266,6 +273,15 @@ func run() error {
 			}
 			timeout = min(s, 30)
 		}
+		if registry != nil && r.Header.Get("X-Toolkit-Instance") != "" {
+			if !registry.poll(w, r, l) {
+				return
+			}
+		} else if !registry.claimLegacy(l, l.legacy) {
+			writeJSON(w, 409, failure("channel busy"))
+			return
+		}
+		l.connectionHeader(r.Header.Get("X-Toolkit-Connection"))
 		ctx, done := context.WithTimeout(r.Context(), time.Duration(timeout*float64(time.Second)))
 		defer done()
 		if body, ok := l.poll(ctx, ""); ok {
@@ -280,7 +296,7 @@ func run() error {
 	})
 	mux.HandleFunc("POST /1c/result", func(w http.ResponseWriter, r *http.Request) {
 		l := laneFor(r)
-		if fileNames[l.name] {
+		if l.fileChannel {
 			http.Error(w, "file channel", 409)
 			return
 		}

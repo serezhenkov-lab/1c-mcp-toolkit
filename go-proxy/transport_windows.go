@@ -44,6 +44,8 @@ func (j *job) wire() object {
 }
 
 type lane struct {
+	registration  channelRegistration // protected by mutex
+	retired       bool
 	monitor       *proxyMonitor
 	fileChannel   bool // immutable once published to the router
 	diag          fileDiagnostics

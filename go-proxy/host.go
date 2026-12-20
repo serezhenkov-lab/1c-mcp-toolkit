@@ -26,6 +26,9 @@ var hostTools = map[string]bool{"execute_query": true, "get_metadata": true, "ge
 func (l *lane) legacy() bool {
 	l.mutex.Lock()
 	defer l.mutex.Unlock()
+	if l.retired || l.registration.database != "" {
+		return false
+	}
 	if l.host != nil {
 		if time.Since(l.lastSeen) < time.Minute || l.active != nil {
 			return false
@@ -42,6 +45,9 @@ func (l *lane) legacy() bool {
 func (l *lane) register(id [5]string, caps map[string]bool) (object, bool) {
 	l.mutex.Lock()
 	defer l.mutex.Unlock()
+	if l.retired || l.registration.database != "" {
+		return nil, false
+	}
 	same := l.host != nil && l.host.identity == id
 	if same && !maps.Equal(l.host.tools, caps) {
 		return nil, false
@@ -73,6 +79,9 @@ func (l *lane) bound(lease string) bool {
 func (l *lane) permission(tool string, args object) (uint64, string) {
 	l.mutex.Lock()
 	defer l.mutex.Unlock()
+	if l.retired || !l.registration.available(time.Now()) {
+		return l.epoch, "consumer_unavailable"
+	}
 	if l.fileChannel && (l.blocked || l.slowLocked()) {
 		return l.epoch, "file_channel_blocked"
 	}
@@ -131,10 +140,10 @@ func commandStates(l *lane, r *http.Request) (object, error) {
 	return object{"version": 1, "items": items}, nil
 }
 
-func mountHost(mux *http.ServeMux, laneFor func(*http.Request) *lane, fileNames map[string]bool) {
+func mountHost(mux *http.ServeMux, laneFor func(*http.Request) *lane, registry *channelRegistry) {
 	mux.HandleFunc("POST /1c/host/register", func(w http.ResponseWriter, r *http.Request) {
 		l := laneFor(r)
-		if fileNames[l.name] {
+		if l.fileChannel {
 			writeJSON(w, 409, failure("file channel"))
 			return
 		}
@@ -166,8 +175,12 @@ func mountHost(mux *http.ServeMux, laneFor func(*http.Request) *lane, fileNames 
 			}
 			caps[name] = true
 		}
-		body, ok := l.register(id, caps)
-		if !ok {
+		var body object
+		if !registry.claimLegacy(l, func() bool {
+			var ok bool
+			body, ok = l.register(id, caps)
+			return ok
+		}) {
 			writeJSON(w, 409, failure("channel busy"))
 			return
 		}

@@ -66,7 +66,7 @@ func (h *callHistory) read(ctx context.Context, path string, q url.Values) (obje
 		var raw []byte
 		var channel string
 		err = tx.QueryRow("SELECT channel,record FROM calls WHERE id=?", q.Get("id")).Scan(&channel, &raw)
-		info, ok := h.scope[channel]
+		info, ok := h.allowed()[channel]
 		if err != nil || !ok {
 			return nil, 404
 		}
@@ -110,7 +110,7 @@ func (h *callHistory) read(ctx context.Context, path string, q url.Values) (obje
 		return nil, 409
 	}
 	args := []any{}
-	for channel := range h.scope {
+	for channel := range h.allowed() {
 		args = append(args, channel)
 	}
 	where := " WHERE channel IN (" + strings.TrimSuffix(strings.Repeat("?,", len(args)), ",") + ")"

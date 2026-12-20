@@ -59,6 +59,7 @@ func (v *cleanupInterval) UnmarshalJSON(raw []byte) error {
 }
 
 type settings struct {
+	AutoRegister           bool              `json:"auto_register,omitempty"`
 	Monitor                monitorSettings   `json:"monitor"`
 	JournalCleanupInterval cleanupInterval   `json:"journal_cleanup_interval"`
 	Port                   int               `json:"port"`
