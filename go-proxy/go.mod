@@ -6,7 +6,9 @@ require (
 	github.com/google/jsonschema-go v0.4.2
 	github.com/google/uuid v1.6.0
 	github.com/modelcontextprotocol/go-sdk v1.3.1
+	golang.org/x/crypto v0.49.0
 	golang.org/x/sys v0.42.0
+	golang.org/x/term v0.41.0
 	modernc.org/sqlite v1.46.1
 )
 

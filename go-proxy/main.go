@@ -36,6 +36,9 @@ func run() error {
 	if err != nil {
 		return err
 	}
+	if cfg.setMonitorPassword {
+		return setMonitorPassword(cfg.configPath)
+	}
 	index, err := loadCatalog()
 	if err != nil {
 		return err
@@ -52,6 +55,22 @@ func run() error {
 	lanes := map[string]*lane{}
 	servers := map[string]*mcp.Server{}
 	fileNames := map[string]bool{}
+	mux := http.NewServeMux()
+	var monitor *proxyMonitor
+	if cfg.Monitor.Enabled {
+		monitor, err = startMonitor(cfg, func(name string) *lane {
+			mu.Lock()
+			defer mu.Unlock()
+			return lanes[name]
+		})
+		if err != nil {
+			log.Print("Monitor unavailable: check local owner access and monitor settings")
+		} else {
+			defer monitor.close()
+			mux.Handle("/ui", monitor)
+			mux.Handle("/ui/", monitor)
+		}
+	}
 	for _, name := range cfg.Channels {
 		dir := filepath.Join(cfg.exchange, name)
 		if err := os.MkdirAll(dir, 0700); err != nil {
@@ -63,6 +82,7 @@ func run() error {
 		}
 		defer lock.Close()
 		l := newLane(name)
+		l.monitor = monitor
 		l.ctx = ctx
 		l.blocked = true
 		l.fileChannel = true
@@ -130,6 +150,7 @@ func run() error {
 		l := lanes[name]
 		if l == nil {
 			l = newLane(name)
+			l.monitor = monitor
 			l.ctx = ctx
 			lanes[name] = l
 		}
@@ -151,7 +172,6 @@ func run() error {
 	}
 	stream := mcp.NewStreamableHTTPHandler(serverFor, &mcp.StreamableHTTPOptions{JSONResponse: true})
 	sse := mcp.NewSSEHandler(serverFor, nil)
-	mux := http.NewServeMux()
 	if cfg.debugPort != 0 {
 		debugger := newLocalDebugger(cfg.debugPort)
 		defer debugger.close()

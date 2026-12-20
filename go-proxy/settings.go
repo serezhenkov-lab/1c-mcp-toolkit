@@ -59,6 +59,7 @@ func (v *cleanupInterval) UnmarshalJSON(raw []byte) error {
 }
 
 type settings struct {
+	Monitor                monitorSettings   `json:"monitor"`
 	JournalCleanupInterval cleanupInterval   `json:"journal_cleanup_interval"`
 	Port                   int               `json:"port"`
 	Channels               []string          `json:"channels"`
@@ -68,12 +69,19 @@ type settings struct {
 	debugFile              bool
 	localRecovery          bool
 	localReview            bool
+	setMonitorPassword     bool
+	configPath             string
 	fileDebugEndpoints     map[string]fileDebugEndpoint
+	httpChannel            string
 	exchange, journal      string
 }
 
+func defaultSettings() settings {
+	return settings{JournalCleanupInterval: cleanupInterval(defaultCleanupInterval), Monitor: monitorSettings{Enabled: true}}
+}
+
 func readSettings() (settings, error) {
-	cfg := settings{JournalCleanupInterval: cleanupInterval(defaultCleanupInterval)}
+	cfg := defaultSettings()
 	var config, root, journalPath, httpName, fileName string
 	var port int
 	flag.StringVar(&config, "config", "", "config.json (default: beside the executable)")
@@ -86,6 +94,7 @@ func readSettings() (settings, error) {
 	flag.BoolVar(&cfg.debugFile, "debug-file", false, "enable debug tools on configured file channels")
 	flag.BoolVar(&cfg.localRecovery, "local-file-recovery", false, "enable fenced recovery only for verified local file clients")
 	flag.BoolVar(&cfg.localReview, "local-review", false, "enable owner-only administrative review for an isolated local test process")
+	flag.BoolVar(&cfg.setMonitorPassword, "set-monitor-password", false, "set the monitor password for this port and exit")
 	flag.Parse()
 	if cfg.localReview && (!cfg.localRecovery || config == "" || root == "" || journalPath == "") {
 		return cfg, errors.New("local review requires local-file-recovery and explicit test paths")
@@ -98,6 +107,7 @@ func readSettings() (settings, error) {
 	if !explicit {
 		config = filepath.Join(filepath.Dir(exe), "config.json")
 	}
+	cfg.configPath = config
 	raw, err := os.ReadFile(config)
 	if err == nil {
 		if err = json.Unmarshal(bytes.TrimPrefix(raw, []byte{0xef, 0xbb, 0xbf}), &cfg); err != nil {
@@ -120,6 +130,7 @@ func readSettings() (settings, error) {
 	if httpName != "" && !validChannel.MatchString(httpName) {
 		return cfg, errors.New("invalid HTTP channel")
 	}
+	cfg.httpChannel = httpName
 	if fileName != "" {
 		cfg.Channels = []string{fileName}
 	} else if root != "" && len(cfg.Channels) == 0 && !explicit {

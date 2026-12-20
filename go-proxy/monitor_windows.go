@@ -1,0 +1,320 @@
+package main
+
+import (
+	"crypto/rand"
+	"crypto/subtle"
+	"embed"
+	"encoding/json"
+	"errors"
+	"io"
+	"net/http"
+	"os"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strconv"
+	"sync"
+	"time"
+	"unsafe"
+
+	"golang.org/x/sys/windows"
+)
+
+//go:embed monitor/*
+var monitorUI embed.FS
+
+type monitorSettings struct {
+	Enabled      bool                   `json:"enabled"`
+	UsePassword  bool                   `json:"use_password"`
+	PasswordHash string                 `json:"password_hash,omitempty"`
+	Channels     map[string]channelInfo `json:"channels"`
+}
+type channelInfo struct {
+	Project    string `json:"project"`
+	Title      string `json:"title"`
+	Ticket     int    `json:"ticket"`
+	Purpose    string `json:"purpose"`
+	Connection string `json:"connection"`
+	Details    bool   `json:"details"`
+}
+
+type proxyMonitor struct {
+	channels    map[string]channelInfo
+	lookup      func(string) *lane
+	history     *callHistory
+	host        string
+	configPath  string
+	usePassword bool
+	password    *monitorPassword
+	checking    sync.Mutex
+	failures    int
+	retryAfter  time.Time
+	auth        sync.Mutex
+	token       string
+	expires     time.Time
+}
+
+func monitorChannels(cfg settings) (map[string]channelInfo, error) {
+	scope := make(map[string]channelInfo)
+	// An explicit map is the complete allowlist, including channels without a project.
+	if cfg.Monitor.Channels == nil {
+		for _, name := range cfg.Channels {
+			scope[name] = channelInfo{Connection: "file"}
+		}
+		if cfg.httpChannel != "" {
+			scope[cfg.httpChannel] = channelInfo{Connection: "http"}
+		}
+	}
+	for name, c := range cfg.Monitor.Channels {
+		file := slices.Contains(cfg.Channels, name)
+		if c.Connection == "" {
+			if file {
+				c.Connection = "file"
+			} else {
+				c.Connection = "http"
+			}
+		}
+		if !validChannel.MatchString(name) || (c.Project != "" && !validChannel.MatchString(c.Project)) ||
+			(c.Project == "" && c.Title != "") || (c.Title != "" && !basePattern.MatchString(c.Title)) ||
+			(c.Purpose != "" && !basePattern.MatchString(c.Purpose)) || c.Ticket < 0 || c.Ticket > 999999999 ||
+			(!file && c.Connection != "http") || (file && !slices.Contains([]string{"file", "local", "rdp"}, c.Connection)) {
+			return nil, errors.New("invalid monitor mapping")
+		}
+		scope[name] = c
+	}
+	if len(scope) > 512 {
+		return nil, errors.New("invalid monitor scope")
+	}
+	return scope, nil
+}
+
+// Create with a protected, inheritable owner-only DACL. Never adopt a pre-existing
+// directory with different permissions, owner or a reparse point.
+func privateMonitorDir(path string) error {
+	user, err := windows.GetCurrentProcessToken().GetTokenUser()
+	if err != nil {
+		return err
+	}
+	sid := user.User.Sid.String()
+	acl := "D:P(A;OICI;FA;;;" + sid + ")"
+	sd, err := windows.SecurityDescriptorFromString("O:" + sid + acl)
+	if err != nil {
+		return err
+	}
+	sa := windows.SecurityAttributes{SecurityDescriptor: sd}
+	sa.Length = uint32(unsafe.Sizeof(sa))
+	p, err := windows.UTF16PtrFromString(path)
+	if err != nil {
+		return err
+	}
+	if err = windows.CreateDirectory(p, &sa); err != nil && !errors.Is(err, windows.ERROR_ALREADY_EXISTS) {
+		return err
+	}
+	if err = plain(path, true); err != nil {
+		return err
+	}
+	actual, err := windows.GetNamedSecurityInfo(path, windows.SE_FILE_OBJECT, windows.OWNER_SECURITY_INFORMATION|windows.DACL_SECURITY_INFORMATION)
+	if err != nil {
+		return err
+	}
+	if actual.String() != sd.String() {
+		return errors.New("unexpected monitor ACL")
+	}
+	return nil
+}
+
+func monitorDir(port int) (string, error) {
+	root, err := os.UserCacheDir()
+	if err != nil {
+		return "", err
+	}
+	dir := filepath.Join(root, "1C-MCP-Toolkit-monitor-"+strconv.Itoa(port))
+	return dir, privateMonitorDir(dir)
+}
+
+func startMonitor(cfg settings, lookup func(string) *lane) (*proxyMonitor, error) {
+	scope, err := monitorChannels(cfg)
+	if err != nil {
+		return nil, err
+	}
+	dir, err := monitorDir(cfg.Port)
+	if err != nil {
+		return nil, err
+	}
+	configPath, err := filepath.Abs(cfg.configPath)
+	if err != nil {
+		return nil, err
+	}
+	m := &proxyMonitor{host: "127.0.0.1:" + strconv.Itoa(cfg.Port), channels: scope, lookup: lookup, usePassword: cfg.Monitor.UsePassword, configPath: configPath}
+	if m.usePassword {
+		m.password = parseMonitorPassword(cfg.Monitor.PasswordHash)
+	}
+	m.history = openHistory(filepath.Join(dir, "calls.sqlite3"), scope, defaultLimits)
+	return m, nil
+}
+func (m *proxyMonitor) close() {
+	m.history.close()
+}
+func (m *proxyMonitor) login(w http.ResponseWriter, r *http.Request) {
+	if !m.usePassword || r.Method != "POST" || r.Header.Get("Origin") != "http://"+m.host || r.Header.Get("Content-Type") != "text/plain" {
+		w.WriteHeader(403)
+		return
+	}
+	data, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxMonitorPassword))
+	defer clear(data)
+	if err != nil || len(data) == 0 {
+		w.WriteHeader(400)
+		return
+	}
+	// Bound concurrent Argon2 memory use without blocking authenticated reads.
+	if !m.checking.TryLock() {
+		w.WriteHeader(429)
+		return
+	}
+	defer m.checking.Unlock()
+	if time.Now().Before(m.retryAfter) {
+		w.WriteHeader(429)
+		return
+	}
+	if !m.password.matches(data) {
+		m.failures++
+		if m.failures >= 5 {
+			m.retryAfter = time.Now().Add(5 * time.Second)
+		}
+		w.WriteHeader(403)
+		return
+	}
+	m.failures = 0
+	m.auth.Lock()
+	token := rand.Text()
+	m.token = token
+	m.expires = time.Now().Add(8 * time.Hour)
+	m.auth.Unlock()
+	writeJSON(w, 200, object{"token": token})
+}
+func (m *proxyMonitor) authorized(r *http.Request) bool {
+	m.auth.Lock()
+	defer m.auth.Unlock()
+	return m.token != "" && time.Now().Before(m.expires) && subtle.ConstantTimeCompare([]byte(r.Header.Get("Authorization")), []byte("Bearer "+m.token)) == 1
+}
+func (m *proxyMonitor) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("Content-Security-Policy", "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'")
+	w.Header().Set("Referrer-Policy", "no-referrer")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.Header().Set("Cross-Origin-Resource-Policy", "same-origin")
+	site := r.Header.Get("Sec-Fetch-Site")
+	if o := r.Header.Get("Origin"); r.Host != m.host || len(r.Header.Values("Origin")) > 1 || o != "" && o != "http://"+m.host || (site != "" && site != "none" && site != "same-origin") {
+		w.WriteHeader(403)
+		return
+	}
+	if r.Method != "GET" && r.URL.Path != "/ui/login" {
+		w.WriteHeader(405)
+		return
+	}
+	switch r.URL.Path {
+	case "/ui", "/ui/", "/ui/app.js", "/ui/app.css":
+		name := filepath.Base(r.URL.Path)
+		if name == "ui" {
+			name = "index.html"
+		}
+		data, err := monitorUI.ReadFile("monitor/" + name)
+		if err != nil {
+			w.WriteHeader(404)
+			return
+		}
+		w.Header().Set("Content-Type", map[string]string{"app.css": "text/css", "app.js": "text/javascript", "index.html": "text/html; charset=utf-8"}[name])
+		w.Write(data)
+		return
+	}
+	if m.usePassword && m.password == nil {
+		w.Header().Set("X-Monitor-Error", "password-unavailable")
+		w.WriteHeader(503)
+		return
+	}
+	if r.URL.Path == "/ui/login" {
+		m.login(w, r)
+		return
+	}
+	if m.usePassword && !m.authorized(r) {
+		w.WriteHeader(401)
+		return
+	}
+	q := r.URL.Query()
+	if name := q.Get("channel"); name != "" {
+		if _, ok := m.channels[name]; !ok {
+			w.WriteHeader(404)
+			return
+		}
+	}
+	if r.URL.Path == "/ui/settings" {
+		// Expose only effective, already visible fields. Never serve the raw config.
+		writeJSON(w, 200, object{"path": m.configPath, "name": filepath.Base(m.configPath),
+			"monitor": object{"enabled": true, "use_password": m.usePassword, "channels": m.channels}})
+		return
+	}
+	if r.URL.Path == "/ui/channels" {
+		rows := []object{}
+		for name, c := range m.channels {
+			if q.Get("channel") != "" && q.Get("channel") != name {
+				continue
+			}
+			var state object
+			if l := m.lookup(name); l != nil {
+				state = l.status()
+			}
+			row := channelView(name, c, state)
+			row["last"] = m.history.last(name)
+			rows = append(rows, row)
+		}
+		writeJSON(w, 200, object{"channels": rows, "version": proxyVersion, "now": time.Now().UTC(), "gap": m.history.gapTime()})
+		return
+	}
+	result, status := m.history.read(r.Context(), r.URL.Path, q)
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	json.NewEncoder(w).Encode(result)
+}
+
+var epfVersion = regexp.MustCompile(`^[0-9]{2,4}\.[A-Z0-9]{1,6}\.[A-Z0-9]{1,6}(\.[0-9]{1,6})?$`)
+
+// Only project scalar diagnostics. A file receipt is not a heartbeat.
+func channelView(name string, c channelInfo, s object) object {
+	row := object{"name": name, "info": c, "signal": "unknown", "lastSeen": s["last_seen_at"], "queue": s["queued_count"], "waiting": s["awaiting_result_count"], "admission": s["admission"], "generation": s["generation"]}
+	if rec, ok := s["recovery"].(object); ok {
+		row["reason"] = rec["reason"]
+		row["action"] = rec["next_action"]
+	}
+	if conn, ok := s["connection"].(object); ok {
+		if v, ok := conn["platform_version"].(string); ok && versionPattern.MatchString(v) {
+			row["platform"] = v
+		}
+	}
+	if c.Connection == "http" {
+		if s["readiness"] == "ready" {
+			row["signal"] = "ready"
+		} else if s["readiness"] == "disconnected" {
+			row["signal"] = "stale"
+		} else if s["last_seen_at"] != nil {
+			row["signal"] = "contact"
+		}
+	}
+	if v, ok := s["epf_version"].(string); ok && epfVersion.MatchString(v) {
+		row["epf"] = v
+	}
+	for _, k := range []string{"session_count", "clock_offset_ms", "latency_ms"} {
+		if n, ok := s[k].(int); ok {
+			row[k] = n
+		}
+	}
+	if s["readiness"] == "stale" {
+		row["signal"] = "stale"
+	}
+	if n, ok := s["session_count"].(int); ok && n > 1 {
+		row["signal"] = "duplicate"
+	}
+	if active, ok := s["active"].(object); ok {
+		row["stage"] = active["stage"]
+	}
+	return row
+}

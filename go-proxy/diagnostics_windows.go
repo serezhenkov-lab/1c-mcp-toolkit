@@ -70,6 +70,9 @@ func (l *lane) contact(id, stage string) {
 	defer l.mutex.Unlock()
 	if j := l.findLocked(id); j != nil && j.stage != stage {
 		j.stage = stage
+		if stage == "claimed" {
+			j.trace.event(callEvent{Stage: stage})
+		}
 		l.lastSeen = time.Now()
 	}
 }

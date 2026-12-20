@@ -19,6 +19,8 @@ import (
 //go:embed catalog.json
 var catalogJSON []byte
 
+const proxyVersion = "0.2.0"
+
 type definition struct {
 	Name             string
 	Description      string
@@ -128,6 +130,11 @@ func (d *definition) execute(ctx context.Context, l *lane, j *journal, args obje
 			return j.submit(ctx, l, lookupArgs{RequestID: args["request_id"].(string), Code: code, ExecutionContext: args["execution_context"].(string), WaitTimeoutMS: int(wait)})
 		}
 	case "execute_query":
+		if t := traceFrom(ctx); t != nil && t.details {
+			if limit, ok := integer(args["limit"]); ok {
+				t.limit = &limit
+			}
+		}
 		if strings.TrimSpace(args["query"].(string)) == "" {
 			return failure("invalid_params"), nil
 		}
@@ -152,7 +159,7 @@ func (d *definition) execute(ctx context.Context, l *lane, j *journal, args obje
 		l.refused("", reason)
 		return failure(reason), nil
 	}
-	return l.send(ctx, &job{epoch: epoch, id: uuid.NewString(), tool: d.Name, args: args, done: make(chan object, 1)})
+	return l.send(ctx, &job{trace: traceFrom(ctx), epoch: epoch, id: uuid.NewString(), tool: d.Name, args: args, done: make(chan object, 1)})
 }
 
 func textPart(v any) (*mcp.TextContent, error) {
@@ -210,9 +217,14 @@ func asMCP(name string, out object) (*mcp.CallToolResult, error) {
 }
 
 func toolServer(l *lane, j *journal, index map[string]*definition) *mcp.Server {
-	server := mcp.NewServer(&mcp.Implementation{Name: "toolkit-proxy", Version: "0.2.0"}, nil)
+	server := mcp.NewServer(&mcp.Implementation{Name: "toolkit-proxy", Version: proxyVersion}, nil)
 	server.AddReceivingMiddleware(func(next mcp.MethodHandler) mcp.MethodHandler {
 		return func(ctx context.Context, method string, req mcp.Request) (mcp.Result, error) {
+			if method == "tools/call" && l.monitor != nil {
+				if call, ok := req.(*mcp.CallToolRequest); ok && call.Params != nil {
+					return l.monitor.observe(ctx, l, call, index, next)
+				}
+			}
 			result, err := next(ctx, method, req)
 			if method != "tools/list" || err != nil {
 				return result, err

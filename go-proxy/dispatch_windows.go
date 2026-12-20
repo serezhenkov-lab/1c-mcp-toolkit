@@ -129,6 +129,7 @@ func (l *lane) dispatch(ctx context.Context, cmd *job, move func(context.Context
 	if err = l.recordIntent(cmd, data, expires); err != nil {
 		return err
 	}
+	cmd.trace.event(callEvent{Session: filepath.Base(l.directory), Stage: "intent"})
 	path := filepath.Join(l.directory, cmd.id+".request.json")
 	if err = move(ctx, temp, path); err != nil {
 		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
@@ -140,6 +141,7 @@ func (l *lane) dispatch(ctx context.Context, cmd *job, move func(context.Context
 		}
 		return err
 	}
+	cmd.trace.event(callEvent{Stage: "dispatched"})
 	return requireTransition(l.files.db.Exec(`UPDATE file_dispatch SET state='published',updated=unixepoch()
         WHERE channel=? AND session=? AND id=? AND state='intent'`, l.name, filepath.Base(l.directory), cmd.id))
 }

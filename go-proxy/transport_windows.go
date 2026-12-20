@@ -20,6 +20,7 @@ import (
 type object = map[string]any
 
 type job struct {
+	trace      *callTrace
 	started    time.Time
 	stage      string
 	completed  chan struct{}
@@ -43,6 +44,7 @@ func (j *job) wire() object {
 }
 
 type lane struct {
+	monitor       *proxyMonitor
 	fileChannel   bool // immutable once published to the router
 	diag          fileDiagnostics
 	ctx           context.Context
@@ -103,6 +105,7 @@ func (l *lane) isBlocked() bool {
 }
 
 func (l *lane) send(ctx context.Context, j *job) (object, error) {
+	j.trace.event(callEvent{Job: j.id, Stage: "queued"})
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -202,6 +205,7 @@ func (l *lane) send(ctx context.Context, j *job) (object, error) {
 		}
 		delete(l.diag.waiters, j)
 		j.started = time.Now()
+		j.trace.event(callEvent{Stage: "publishing"})
 		if l.fileChannel && j.deadline.IsZero() {
 			j.deadline = j.started.Add(180 * time.Second)
 		}
@@ -273,6 +277,7 @@ func (l *lane) poll(ctx context.Context, lease string) (object, bool) {
 				}
 			}
 			j.dispatched = true
+			j.trace.event(callEvent{Stage: "dispatched"})
 			l.mutex.Unlock()
 			return j.wire(), true
 		}
@@ -300,7 +305,11 @@ func (l *lane) finish(body object, lease string) bool {
 		return false
 	}
 	if _, event := body["lifecycle_event"]; event {
-		return j.journal != nil && j.journal.observe(id, body)
+		if j.journal == nil || !j.journal.observe(id, body) {
+			return false
+		}
+		j.trace.event(lifecycleEvent(body))
+		return true
 	}
 	delete(body, "id")
 	if l.files != nil {
@@ -312,6 +321,7 @@ func (l *lane) finish(body object, lease string) bool {
 		}
 	}
 
+	j.trace.event(receiptEvent(body))
 	if ms, ok := body["execution_ms"]; ok {
 		body["diagnostics"] = object{"execution_ms": ms}
 		delete(body, "execution_ms")

@@ -251,6 +251,7 @@ func (l *lane) receipt(d evidence, body object, hash string) error {
 		if err != nil {
 			return err
 		}
+		l.fileEvent(d, callEvent{Stage: "conflict", Receipt: "unknown"})
 		return invalid
 	}
 	if !d.pending() && (d.state != "unknown" || d.reason != "delivery_unknown") {
@@ -282,6 +283,7 @@ func (l *lane) receipt(d evidence, body object, hash string) error {
 		return err
 	}
 	l.contact(d.id, "received")
+	l.fileEvent(d, receiptEvent(body))
 	l.notify(d.id, body)
 	return nil
 }
@@ -450,7 +452,9 @@ func (l *lane) inspect(dir string, records []evidence, fenced bool) (bool, error
 			if !d.tracked || event["id"] != d.id || event["lifecycle_event"] == nil {
 				return false, invalid
 			}
-			l.files.observe(d.id, event)
+			if l.files.observe(d.id, event) {
+				l.fileEvent(d, lifecycleEvent(event))
+			}
 		}
 		if !d.pending() {
 			if d.reason != "delivery_unknown" || !run || !has(".fence.json") {
@@ -557,6 +561,7 @@ func (l *lane) resolve(d evidence, withdraw bool) error {
 	if err = tx.Commit(); err != nil {
 		return err
 	}
+	l.fileEvent(d, callEvent{Stage: reason})
 	l.notify(d.id, out)
 	return nil
 }

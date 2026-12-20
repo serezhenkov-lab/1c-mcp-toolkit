@@ -1,0 +1,22 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Монитор · MCP Toolkit</title>
+<link rel="stylesheet" href="/ui/app.css">
+<script src="/ui/app.js" defer></script>
+</head>
+<body>
+<header><div class="wrap"><b><span class="mark">М</span> MCP Toolkit</b><span id="health" role="status">Локальный монитор</span></div></header>
+<main class="wrap">
+<nav hidden><a href="#channels">Каналы</a><a href="#log">Журнал команд</a><a href="#stats">Статистика</a><a href="#settings">Настройки</a></nav>
+<section id="login" hidden></section>
+<template id="password-form">
+<h1>Вход в монитор</h1>
+<form><label>Пароль монитора<input name="password" type="password" autocomplete="current-password" required maxlength="1024"></label><button>Войти</button></form>
+<p id="error" role="alert"></p>
+</template>
+<div id="view"></div>
+</main>
+</body></html>

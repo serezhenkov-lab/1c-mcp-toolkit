@@ -250,7 +250,7 @@ func (j *journal) submit(ctx context.Context, l *lane, a lookupArgs) (object, er
 	}
 	if created {
 		done := make(chan struct{})
-		cmd := &job{epoch: epoch, id: id, tool: "execute_code", args: object{"code": a.Code, "execution_context": a.ExecutionContext}, journal: j, done: make(chan object, 1)}
+		cmd := &job{trace: traceFrom(ctx), epoch: epoch, id: id, tool: "execute_code", args: object{"code": a.Code, "execution_context": a.ExecutionContext}, journal: j, done: make(chan object, 1)}
 		go func() {
 			defer close(done)
 			// Client cancellation only ends the status wait. The accepted command is owned by the proxy.

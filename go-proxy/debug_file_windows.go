@@ -171,6 +171,9 @@ func (d *fileDebugger) close() {
 }
 
 func (d *fileDebugger) call(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+	if t := traceFrom(ctx); t != nil {
+		t.event(callEvent{Tool: req.Params.Name})
+	}
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
