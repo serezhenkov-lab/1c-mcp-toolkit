@@ -15,7 +15,9 @@ type channelDirectory struct {
 	scope  []string
 }
 
-func discoveryTool(name string) bool { return name == "get_channel_status" || name == "list_channels" }
+func discoveryTool(name string) bool {
+	return name == "get_channel_status" || name == "list_channels" || name == "request_clock_probe"
+}
 
 // The proxy version is independent of the optional distribution build set
 // with -ldflags "-X main.proxyBuild=...".
@@ -131,12 +133,19 @@ func (l *lane) summary(now time.Time) (object, string) {
 func (l *lane) channelStatus() object {
 	l.mutex.Lock()
 	defer l.mutex.Unlock()
+	return l.channelStatusLocked()
+}
+
+func (l *lane) channelStatusLocked() object {
 	row := l.statusLocked()
 	row["success"] = true
 	if !l.fileChannel {
 		row["transport"] = "http"
 	}
 	describeProxy(row)
+	if l.fileChannel {
+		row["proxy_capabilities"] = append(row["proxy_capabilities"].([]string), "request_clock_probe")
+	}
 	row["registration"] = l.registrationLocked()
 	row["dynamic"] = l.registration.dynamic
 	if db := l.registration.database; db != "" {

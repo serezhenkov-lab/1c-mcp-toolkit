@@ -1,0 +1,7 @@
+channel,value,initial_age_s,preflight_ms,selected_age_s,warning,min_ms,max_ms,busy_elapsed_ms,same_sample,status_at_busy,worst_margin_ms,old_trial,new_trial
+A,4201,50.8015749,13369.84,0.141393,ok,1445.6071,6547.5001,23105.8267,True,ok,31752.2803,start,start
+A,4202,20.9664035,21.627,20.9664035,ok,1445.6071,6547.5001,13230.3351,True,ok,41627.7719,start,start
+A,4203,45.3568028,13341.405,0.6733866,threshold_overlap,1096.0179,10201.7292,21985.6373,True,threshold_overlap,28868.6514,unconfirmed,start
+B,4211,40.7741833,27702.258,0.4438802,threshold_overlap,1493.7207,14596.3079,37458.5104,True,threshold_overlap,9398.9024,unconfirmed,start
+B,4212,21.2625833,31.121,21.2625833,threshold_overlap,1493.7207,14596.3079,9907.0171,True,threshold_overlap,36950.3957,unconfirmed,start
+B,4213,42.0488414,16482.668,0.507372,ok,1061.7296,8164.8286,24866.6325,True,ok,27990.2685,start,start

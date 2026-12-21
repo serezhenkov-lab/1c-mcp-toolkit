@@ -53,6 +53,7 @@ type lane struct {
 	fileChannel   bool // immutable once published to the router
 	diag          fileDiagnostics
 	presence      presenceSnapshot
+	clockRequest  *clockRequest // protected by mutex, serviced by observeForms
 	ctx           context.Context
 	available     atomic.Bool
 	lastSeen      time.Time

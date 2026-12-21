@@ -220,7 +220,11 @@ func TestDiscoveryMCPWithoutDisk(t *testing.T) {
 			t.Fatal(err)
 		}
 		names, err := session.ListTools(ctx, nil)
-		if err != nil || len(names.Tools) != 2 {
+		want := 2
+		if l.fileChannel {
+			want++
+		}
+		if err != nil || len(names.Tools) != want {
 			cancel()
 			t.Fatal(names, err)
 		}
@@ -237,6 +241,10 @@ func TestDiscoveryMCPWithoutDisk(t *testing.T) {
 				result := response.StructuredContent.(object)["result"].(object)
 				if len(args) != 0 {
 					if result["error"] != "invalid_params" {
+						t.Fatal(result)
+					}
+				} else if tool.Name == "request_clock_probe" {
+					if !l.fileChannel || result["error"] != "no_fresh_instance" {
 						t.Fatal(result)
 					}
 				} else if tool.Name == "list_channels" {

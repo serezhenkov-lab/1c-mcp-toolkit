@@ -84,15 +84,27 @@ func (l *lane) observeForms(ctx context.Context) {
 		}
 		l.mutex.Lock()
 		dir := l.directory
+		req := l.pendingClockLocked(time.Now())
 		l.mutex.Unlock()
 		if dir == "" {
 			continue
 		}
-		reader.scan(dir, l.name, time.Now())
+		now := time.Now()
+		// Keep the previous echo window intact and do not preempt a running probe.
+		force := req != nil && req.challenge == "" && now.Sub(reader.lastMeasurement) >= probeInterval && now.Sub(reader.sent) >= probeGrace
+		reader.scanWithClock(dir, l.name, now, force)
 		snapshot := presenceSnapshot{reader.session, maps.Clone(reader.forms)}
 		l.mutex.Lock()
 		if l.directory == dir {
 			l.presence = snapshot
+			if req != nil && l.pendingClockLocked(time.Now()) == req {
+				if req.challenge == "" && reader.clock.scheduled && reader.clock.sent.Equal(now) && reader.probe != "" {
+					req.challenge = reader.clock.id
+				}
+				if req.challenge != "" && snapshot.forms[req.instance].measurement.id == req.challenge {
+					l.finishClockLocked(l.channelStatusLocked())
+				}
+			}
 		}
 		l.mutex.Unlock()
 	}
@@ -101,6 +113,10 @@ func (l *lane) observeForms(ctx context.Context) {
 // A restarted proxy can resume a journal with the very same session UUID.
 // Require an echo of our own challenge even then. Never update admission or lastSeen.
 func (r *presenceReader) scan(sessionDir, channel string, now time.Time) {
+	r.scanWithClock(sessionDir, channel, now, false)
+}
+
+func (r *presenceReader) scanWithClock(sessionDir, channel string, now time.Time, force bool) {
 	session := filepath.Base(sessionDir)
 	if session != r.session {
 		*r = presenceReader{presenceSnapshot: presenceSnapshot{session, make(map[string]formObservation)}}
@@ -132,10 +148,10 @@ func (r *presenceReader) scan(sessionDir, channel string, now time.Time) {
 		r.probe = ""
 		return
 	}
-	if r.probe == "" || now.Sub(r.sent) >= probeInterval {
+	if force || r.probe == "" || now.Sub(r.sent) >= probeInterval {
 		// An invalidated reader has an empty probe, so no old echo survives recovery.
 		r.previousProbe, r.previousClock = r.probe, r.clock
-		scheduled := r.probe == "" || now.Sub(r.lastMeasurement) >= clockInterval
+		scheduled := force || r.probe == "" || now.Sub(r.lastMeasurement) >= clockInterval
 		if scheduled {
 			r.lastMeasurement = now
 		}

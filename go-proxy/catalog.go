@@ -250,10 +250,14 @@ func toolServer(l *lane, j *journal, index map[string]*definition, overview *cha
 			return &list, nil
 		}
 	})
-	for name, description := range map[string]string{
+	diagnostics := map[string]string{
 		"get_channel_status": "Состояние выбранного канала, формы и совместимость версий. Не обращается к 1С.",
 		"list_channels":      "Доступные каналы GoProxy по базам. Показывает сведения из памяти, не переключает маршрут и не запускает команды 1С.",
-	} {
+	}
+	if l.fileChannel {
+		diagnostics["request_clock_probe"] = "Запросить новую пробу часов одной свободной формы файлового канала. Ожидание до 20 с, без выдачи прикладной команды."
+	}
+	for name, description := range diagnostics {
 		server.AddTool(&mcp.Tool{
 			Name: name, Description: description,
 			InputSchema:  object{"type": "object", "properties": object{}, "additionalProperties": false},
@@ -271,6 +275,9 @@ func toolServer(l *lane, j *journal, index map[string]*definition, overview *cha
 			}
 			if name == "list_channels" {
 				return asMCP(name, overview.list(l))
+			}
+			if name == "request_clock_probe" {
+				return asMCP(name, l.requestClock(ctx))
 			}
 			return asMCP(name, l.channelStatus())
 		})

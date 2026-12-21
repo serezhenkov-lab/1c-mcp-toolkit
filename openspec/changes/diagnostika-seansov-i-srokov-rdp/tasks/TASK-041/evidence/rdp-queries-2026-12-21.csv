@@ -1,0 +1,7 @@
+channel,value,start_utc,expires_utc_hhmmss,remaining_at_call_ms,request_mtime_minus_start_ms,running_seen_ms,reply_ms,request_same_file,request_mtime_delta_ms,response_same_file,response_mtime_delta_ms,response_seen_minus_mtime_ms,journal,cleaned,ack_reaped
+A,4101,06:42:47.209897,064547,179790.1027,6.1535,5673.6408,14422.2621,True,0.0,True,0.0,1324.0328,finished,1,1
+A,4102,06:43:08.661461,064608,179338.5389,3.7929,3772.2339,12480.4591,True,0.0,True,0.0,1329.9544,finished,1,1
+A,4103,06:43:28.175805,064628,179824.1945,3.6243,7257.8164,16242.2723,True,0.0,True,0.0,1528.1215,finished,1,1
+B,4111,06:42:47.205056,064547,179794.9435,7.8226,3027.6914,11888.1044,True,0.0,True,0.0,1344.7807,finished,1,1
+B,4112,06:43:06.133303,064606,179866.6972,5.433,3701.7895,12432.9823,True,0.0,,,,finished,1,1
+B,4113,06:43:25.588349,064625,179411.6506,2.2993,7347.8016,16194.5819,True,0.0,True,0.0,1405.7374,finished,1,1
