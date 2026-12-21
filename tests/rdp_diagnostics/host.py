@@ -113,6 +113,22 @@ def long_query():
     return f"ВЫБРАТЬ СУММА(Т1.Н + Т7.Н) КАК Итог ИЗ {sources}"
 
 
+async def hide_session(session, offline, ident):
+    # RDP may expose the entry marker before 1C closes its handle.
+    # Retry only the rename. Never resubmit a command or move a completed reply.
+    end = time.monotonic() + 5
+    while True:
+        require((session / (ident + ".running")).is_file()
+                and not (session / (ident + ".response.json")).exists(), "Missed start")
+        try:
+            session.rename(offline)
+            return
+        except PermissionError:
+            if time.monotonic() >= end or offline.exists():
+                raise
+            await asyncio.sleep(.05)
+
+
 async def delivery_faults(call, processes, channel, session):
     async with executor_guard(channel, processes):
         job = asyncio.create_task(call("100", "execute_query", {"query":"ВЫБРАТЬ 5 КАК Ожидание"}))
@@ -128,21 +144,21 @@ async def delivery_faults(call, processes, channel, session):
 
     previous = set(session.glob("*.entered-*"))
     job = asyncio.create_task(call("100","execute_query",{"query":long_query()}))
-    await wait_for(lambda:bool(set(session.glob("*.entered-*"))-previous), 18, processes)
+    await wait_for(lambda:bool(set(session.glob("*.entered-*"))-previous), 40, processes)
     entry, = set(session.glob("*.entered-*"))-previous
     ident = entry.name.split(".")[0]
     offline = channel / "offline"
     pointer = channel / "current.json"
     hidden = channel / "paused-pointer"
     require((session / (ident+".running")).exists(), "Missed start")
-    session.rename(offline)
+    await hide_session(session, offline, ident)
     try:
         await asyncio.sleep(5)
         require(not job.done() and not (offline / (ident+".response.json")).exists(), "Response while offline")
         pointer.rename(hidden)
         offline.rename(session)
         receipt = session / (ident+".response.json")
-        await wait_for(receipt.is_file, 18, processes)
+        await wait_for(receipt.is_file, 35, processes)
         data = receipt.read_bytes()
         stamp = receipt.stat().st_mtime_ns
         await asyncio.sleep(3)
@@ -169,7 +185,7 @@ def one_dispatch():
         con.close()
 
 
-async def delayed_delivery(call, processes, phase, local):
+async def delayed_delivery(call, processes, phase, local, run_id):
     channel = EXCHANGE / "100"
     pointer = channel / "current.json"
     session = channel / read(pointer)["session"]
@@ -183,6 +199,7 @@ async def delayed_delivery(call, processes, phase, local):
         require(original[:2] == (ident, session.name), "Wrong command or generation")
         record("held_" + phase, command=ident, expires=original[2])
         if not local:
+            write(ROOT / "disconnect.json", {"id": run_id, "phase": phase})
             print("Disconnect the agreed RDP session now. Wait for reconnect_allowed.", flush=True)
         outcome = await job
         require(outcome.get("proxy_timeout"), "Expected the original proxy timeout")
@@ -203,6 +220,9 @@ async def delayed_delivery(call, processes, phase, local):
         if not local:
             # A disconnection can leave drive redirection alive. The PowerShell
             # client moves this file every time it sees it, independently of 1C.
+            # Allow the operator to react to the console prompt without changing
+            # the original deadline. Keep the full 22 s observation window.
+            await asyncio.sleep(15)
             stamp = source("second")
             await asyncio.sleep(22)
             require((ROOT / "second.source").exists(), "Redirected drive still reachable or resumed early")
@@ -221,12 +241,12 @@ async def delayed_delivery(call, processes, phase, local):
             require(read(request) == data and original[2] == data["expires_at"], "Expiry changed")
     else:
         job = asyncio.create_task(call("100", "execute_query", {"query": long_query()}))
-        await wait_for(lambda: any(session.glob("*.entered-*")), 20, processes)
+        await wait_for(lambda: any(session.glob("*.entered-*")), 40, processes)
         marker, = session.glob("*.entered-*")
         ident = marker.name.split(".")[0]
         offline = channel / "offline"
         hidden = channel / "paused-pointer"
-        session.rename(offline)
+        await hide_session(session, offline, ident)
         try:
             require((offline / (ident+".running")).exists() and not list(offline.glob("*.response.json")),
                     "Missed the interval before the response")
@@ -304,7 +324,7 @@ async def measure_load(call, processes, variant):
            query_ms=[await control() for _ in range(5)])
 
 
-async def run(local, deadline, load, interrupt=None):
+async def run(local, deadline, load, interrupt=None, external_client=False):
     deadline = deadline or bool(interrupt)
     manifest = read(ROOT / "manifest.json")
     for name, digest in manifest["files"].items():
@@ -337,7 +357,7 @@ async def run(local, deadline, load, interrupt=None):
         record("ready_for_local_client" if local else "ready_for_rdp_client",
                proxy_version=manifest.get("proxy_version") if executable=="proxy.exe" else None,
                version="26.D20.Q22" if load=="before" else manifest["version"], executable=executable)
-        if local:
+        if local and not external_client:
             output = stack.enter_context((ROOT / "client.log").open("wb"))
             client = subprocess.Popen(["pwsh.exe", "-NoProfile", "-File", ROOT / "client.ps1", "-LocalTest"],
                                       cwd=ROOT, creationflags=subprocess.CREATE_NO_WINDOW,
@@ -397,7 +417,7 @@ async def run(local, deadline, load, interrupt=None):
             if load:
                 await measure_load(call, processes, load)
             elif interrupt:
-                await delayed_delivery(call, processes, interrupt, local)
+                await delayed_delivery(call, processes, interrupt, local, run_id)
             else:
                 await baseline(call, processes)
             require(config.read_bytes()==initial, "Config changed")
@@ -431,7 +451,9 @@ async def run(local, deadline, load, interrupt=None):
             folder.rename(ROOT / "paused-presence")
             folder.write_text("test", encoding="ascii")
         else:
-            print("Disconnect the agreed test session for at least 30 seconds. Reconnect after stale.", flush=True)
+            write(ROOT / "disconnect.json", {"id": run_id, "phase": "signals"})
+            print("Disconnect the agreed RDP session now. Wait for reconnect_allowed.", flush=True)
+            disconnect_prompt = time.monotonic()
         end = time.monotonic()+360
         while time.monotonic()<end:
             row = await call("100", "get_channel_status")
@@ -441,6 +463,9 @@ async def run(local, deadline, load, interrupt=None):
         else:
             raise TimeoutError("No stale observation")
         record("stale")
+        if not local:
+            await asyncio.sleep(max(0, disconnect_prompt + 30 - time.monotonic()))
+            record("reconnect_allowed")
         if local:
             require(folder.read_text(encoding="ascii")=="test", "Stand marker changed")
             folder.unlink()
@@ -454,12 +479,27 @@ async def run(local, deadline, load, interrupt=None):
         record("local_rehearsal_pass" if local else "rdp_signal_checks_pass", dispatches=rows)
 
 
+async def supervised(args):
+    task = asyncio.create_task(run(args.local_test, args.deadline, args.load, args.interrupt, True))
+    try:
+        while not task.done():
+            await asyncio.wait([task], timeout=1)
+            require(not (ROOT / "client.failed").exists(), "Suite client failed")
+        await task
+    finally:
+        if not task.done():
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--local-test", action="store_true")
+    parser.add_argument("--suite-client", action="store_true", help=argparse.SUPPRESS)
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--deadline", action="store_true", help="run test-only 60 second baseline")
     mode.add_argument("--interrupt", choices=["before", "after"], help="recover a single delivery after the MCP timeout")
     mode.add_argument("--load", choices=["before","after"], help="measure two idle forms and query latency")
     args = parser.parse_args()
-    asyncio.run(run(args.local_test, args.deadline, args.load, args.interrupt))
+    asyncio.run(supervised(args) if args.suite_client else
+                run(args.local_test, args.deadline, args.load, args.interrupt))

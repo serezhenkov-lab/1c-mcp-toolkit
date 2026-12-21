@@ -15,6 +15,7 @@ def main():
     parser.add_argument("output", type=Path)
     parser.add_argument("--proxy-version", help="GoProxy build, defaults to the EPF version")
     parser.add_argument("--check-clock-request", action="store_true", help="require request_clock_probe")
+    parser.add_argument("--user-check", type=Path, default=ROOT / "build/StandUserCheck.epf")
     parser.add_argument("--probe", type=Path, help="directory with the separate 60 s test proxy and Probe.epf")
     parser.add_argument("--baseline", type=Path, help="proxy before TASK-038, paired with Q22")
     args = parser.parse_args()
@@ -26,7 +27,10 @@ def main():
         "proxy.exe": ROOT / "build" / f"toolkit-proxy__{proxy.replace('.', '_')}.exe",
         "1Cv8.1CD": ROOT / ".local/core-check/db83/1Cv8.1CD",
         "host.py": HERE / "host.py",
+        "suite.py": HERE / "suite.py",
+        "suite.ps1": HERE / "suite.ps1",
         "client.ps1": HERE / "client.ps1",
+        "StandUserCheck.epf": args.user_check,
         "README.md": HERE / "README.md",
     }
     if args.probe:
@@ -43,6 +47,9 @@ def main():
     for name, source in files.items():
         dest = args.output / name
         shutil.copyfile(source, dest)
+        if name == "client.ps1":
+            # Keep the script readable by Windows PowerShell 5.1.
+            dest.write_bytes(source.read_bytes().decode("utf-8-sig").encode("utf-8-sig"))
         hashes[name] = hashlib.sha256(dest.read_bytes()).hexdigest()
     (args.output / "manifest.json").write_text(
         json.dumps({"version": args.version, "proxy_version": proxy,

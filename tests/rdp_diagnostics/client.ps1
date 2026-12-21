@@ -10,7 +10,7 @@ if ($run.local -ne [bool]$LocalTest -or $run.id -notmatch '^[0-9a-f]{32}$') { th
 $work = Join-Path $env:TEMP ('ToolkitRdp-' + $run.id)
 New-Item -ItemType Directory -Path $work | Out-Null
 $manifest = Get-Content -LiteralPath "$root\manifest.json" -Raw | ConvertFrom-Json
-$files = @('1Cv8.1CD','Toolkit.epf','Legacy.epf')
+$files = @('1Cv8.1CD','Toolkit.epf','Legacy.epf','StandUserCheck.epf')
 if ($run.deadline) { $files += 'Probe.epf' }
 if ($run.load -eq 'before') { $files += 'Baseline.epf' }
 foreach ($file in $files) {
@@ -18,35 +18,45 @@ foreach ($file in $files) {
     if ((Get-FileHash -LiteralPath "$work\$file").Hash -ne $manifest.files.$file) { throw "Checksum mismatch $file" }
 }
 
-# Bind explicitly to the isolated test user before starting any Toolkit process.
-Add-Type @'
-using System;
-using System.Runtime.InteropServices;
-[ComImport,Guid("BA4E52BD-DCB2-4BF7-BB29-84C1CA456A8F"),InterfaceType(ComInterfaceType.InterfaceIsDual)]
-public interface IStandConnector {
- [DispId(11)]
- [return: MarshalAs(UnmanagedType.IDispatch)]
- object Connect([MarshalAs(UnmanagedType.BStr)] string str);
+# Verify the actual thin-client session in this disposable file database.
+$exe = $env:TOOLKIT_STAND_1CV8C
+if (!$exe) {
+    $paths = @("$env:ProgramFiles\1cv8\8.3.*\bin\1cv8c.exe",
+               "${env:ProgramFiles(x86)}\1cv8\8.3.*\bin\1cv8c.exe",
+               "$env:LOCALAPPDATA\Programs\1cv8\8.3.*\bin\1cv8c.exe")
+    $exe = Get-ChildItem -Path $paths -File -ErrorAction SilentlyContinue |
+        Sort-Object { [version]$_.Directory.Parent.Name } -Descending |
+        Select-Object -First 1 -ExpandProperty FullName
 }
-public class StandConnection {
- public static object Open(string path) {
-  return ((IStandConnector)Activator.CreateInstance(Type.GetTypeFromProgID("V83.COMConnector"))).Connect("File=\""+path+"\";Usr=\"MVPTester\";");
- }
+if (!$exe -or [IO.Path]::GetFileName($exe) -ne '1cv8c.exe' -or ![IO.File]::Exists($exe)) {
+    throw 'Set TOOLKIT_STAND_1CV8C to the installed 1cv8c.exe path'
 }
-'@
-function Read-StandProperty($Object, $Name, $Flag='GetProperty') {
-    $Object.GetType().InvokeMember($Name,$Flag,$null,$Object,$null)
-}
-$con = [StandConnection]::Open($work)
-$users = Read-StandProperty $con 'ПользователиИнформационнойБазы'
-$user = Read-StandProperty $users 'ТекущийПользователь' 'InvokeMethod'
-$protection = Read-StandProperty $user 'ЗащитаОтОпасныхДействий'
-if ((Read-StandProperty $user 'Имя') -ne 'MVPTester' -or
-    (Read-StandProperty $protection 'ПредупреждатьОбОпасныхДействиях') -ne $false) {throw 'Unexpected user or protection'}
-$ver = ([System.Type]::GetTypeFromProgID('V83.COMConnector')).GUID
-$lib = (Get-Item "Registry::HKEY_CLASSES_ROOT\CLSID\{$ver}\InprocServer32").GetValue('')
-$exe = Join-Path (Split-Path $lib) '1cv8c.exe'
 $version = (Get-Item -LiteralPath $exe).VersionInfo.FileVersion
+Write-Output "Checking 1C $version"
+$nonce = ([guid]$run.id).ToString('D')
+$arguments = @('ENTERPRISE','/F',('"' + $work + '"'),'/N','MVPTester','/Execute',('"' + $work + '\StandUserCheck.epf"'),
+    '/C',$nonce,'/DisableStartupDialogs','/DisableStartupMessages','/Out',('"' + $work + '\check.log"'))
+$value = $null
+$check = Start-Process -FilePath $exe -WindowStyle Hidden -PassThru -ArgumentList $arguments
+try {
+    $timer = [Diagnostics.Stopwatch]::StartNew()
+    while ($timer.Elapsed.TotalSeconds -lt 90) {
+        if ([IO.File]::Exists("$work\user.txt")) {
+            try {
+                $value = [IO.File]::ReadAllText("$work\user.txt").Trim()
+                if ($value) { break }
+            } catch [IO.IOException] {}
+        }
+        if ($check.HasExited -or [IO.File]::Exists("$root\stop")) { break }
+        Start-Sleep -Milliseconds 500
+    }
+    if ($value -ne $nonce) { throw "User or protection check failed. See $work\check.log" }
+} finally {
+    if (!$check.HasExited) {
+        Stop-Process -InputObject $check -Force
+        if (!$check.WaitForExit(10000)) { throw 'User check did not stop' }
+    }
+}
 Write-Output "MVPTester, warning off, $version"
 
 function Write-StandSnapshot($Name,$Value) {
@@ -55,10 +65,24 @@ function Write-StandSnapshot($Name,$Value) {
     [IO.File]::Move("$root\$Name.tmp","$root\$Name.json")
 }
 function Start-StandForm($channel,$file) {
+    # Stagger cold starts in the same file database, including both load variants.
+    if ($children.Count) {
+        Start-Sleep -Seconds 8
+        if ([IO.File]::Exists("$root\stop")) { throw 'Host stopped' }
+        Assert-StandClients
+    }
     $arguments = @('ENTERPRISE','/F',('"' + $work + '"'),'/N','MVPTester','/Execute',('"' + $work + '\' + $file + '"'),
         '/C',('"startup;mode=proxy;url=file://' + $root + '\exchange;channel=' + $channel + '"'),
         '/DisableStartupDialogs','/DisableStartupMessages','/Out',('"' + $work + '\' + $file + $channel + '.log"'))
     Start-Process -FilePath $exe -WindowStyle Hidden -PassThru -ArgumentList $arguments
+}
+function Assert-StandClients {
+    foreach ($child in $children) {
+        if ($child.HasExited) {
+            Write-StandSnapshot 'exit' @{pid=$child.Id;code=$child.ExitCode}
+            throw "Test client $($child.Id) exited with code $($child.ExitCode)"
+        }
+    }
 }
 function Test-StandTime($Name) {
     $a = "$root\$Name.source"
@@ -92,11 +116,19 @@ try {
     }
     Write-StandSnapshot 'ready' @{id=$run.id;version=$version;userChecked=$true;remote=$remote}
     $limit = [DateTime]::UtcNow.AddMinutes(25)
+    $promptShown = $false
     while ([DateTime]::UtcNow -lt $limit) {
         Start-Sleep -Seconds 2
-        foreach ($child in $children) { if ($child.HasExited) {throw 'Test client exited'} }
+        Assert-StandClients
         try {
             if ([IO.File]::Exists("$root\stop")) {break}
+            if ($remote -and !$promptShown -and [IO.File]::Exists("$root\disconnect.json") -and
+                ![IO.File]::Exists("$root\second.source") -and ![IO.File]::Exists("$root\second.moved")) {
+                $signal = [IO.File]::ReadAllText("$root\disconnect.json") | ConvertFrom-Json
+                if ($signal.id -ne $run.id) { throw 'Wrong disconnect signal' }
+                $promptShown = $true
+                Write-Host '>>> DISCONNECT RDP NOW <<<   Close RDP, do not sign out. Wait for chat.' -ForegroundColor Yellow -BackgroundColor DarkRed
+            }
             if ($run.load -and [IO.File]::Exists("$root\measure") -and ![IO.File]::Exists("$root\io.json")) {
                 $sample = @(Read-StandIO)
                 $timer = [Diagnostics.Stopwatch]::StartNew()
@@ -109,6 +141,10 @@ try {
     }
 } finally {
     foreach ($child in $children) {
-        if (!$child.HasExited) { Stop-Process -InputObject $child -Force }
+        if (!$child.HasExited) {
+            Stop-Process -InputObject $child -Force
+            if (!$child.WaitForExit(10000)) { throw 'Test process did not stop' }
+        }
     }
 }
+if (![IO.File]::Exists("$root\stop")) { throw 'Client timed out' }
