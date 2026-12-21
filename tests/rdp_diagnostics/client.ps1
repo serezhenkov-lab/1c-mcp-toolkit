@@ -108,7 +108,8 @@ try {
         $children += Start-StandForm '100' $epf
         $children += Start-StandForm '100' $epf
     } elseif ($run.deadline) {
-        $children += Start-StandForm '100' 'Probe.epf'
+        $route = if ($run.dynamic) { '101' } else { '100' }
+        $children += Start-StandForm $route 'Probe.epf'
     } else {
         $children += Start-StandForm '100' 'Toolkit.epf'
         $children += Start-StandForm '100' 'Legacy.epf'

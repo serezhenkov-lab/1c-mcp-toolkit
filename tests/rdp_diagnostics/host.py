@@ -81,12 +81,11 @@ def dispatches():
 
 
 @asynccontextmanager
-async def executor_guard(channel, processes):
+async def exclusive_file(path, processes):
     import ctypes
     from ctypes import wintypes
 
-    # Hold the same file that serializes 1C executors. The job must wait
-    # without receiving a replacement ID or a new expiry.
+    # Block only the selected stand file without changing permissions.
     kernel = ctypes.WinDLL("kernel32", use_last_error=True)
     create = kernel.CreateFileW
     create.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD, wintypes.LPVOID,
@@ -97,7 +96,7 @@ async def executor_guard(channel, processes):
 
     def hold():
         nonlocal lock
-        lock = create(str(channel / "executor.lock"), 0x80000000, 0, None, 3, 0, None)
+        lock = create(str(path), 0x80000000, 0, None, 3, 0, None)
         return lock != wintypes.HANDLE(-1).value
 
     await wait_for(hold, 15, processes)
@@ -130,7 +129,7 @@ async def hide_session(session, offline, ident):
 
 
 async def delivery_faults(call, processes, channel, session):
-    async with executor_guard(channel, processes):
+    async with exclusive_file(channel / "executor.lock", processes):
         job = asyncio.create_task(call("100", "execute_query", {"query":"ВЫБРАТЬ 5 КАК Ожидание"}))
         await wait_for(lambda:any(session.glob("*.request.json")), 15, processes)
         request = next(session.glob("*.request.json"))
@@ -186,10 +185,35 @@ def one_dispatch():
 
 
 async def delayed_delivery(call, processes, phase, local, run_id):
-    channel = EXCHANGE / "100"
+    dynamic = phase == "dynamic"
+    route = "101" if dynamic else "100"
+    channel = EXCHANGE / ".registration/files/101" if dynamic else EXCHANGE / route
+
+    async def visible():
+        summary = await call("100", "list_channels")
+        rows = [row for group in summary["groups"] for row in group["channels"]] + summary["ungrouped"]
+        require(summary["success"] and any(r["name"] == "100" for r in rows), "Lost control route")
+        return any(r["name"] == route and r["dynamic"] for r in rows)
+
+    async def wait_visible(expected, timeout):
+        end = time.monotonic() + timeout
+        while time.monotonic() < end:
+            if await visible() == expected:
+                return
+            await asyncio.sleep(1)
+        raise TimeoutError("Dynamic channel visibility did not change")
+
+    if dynamic:
+        await wait_visible(True, 150)
+        await wait_for(lambda: (channel / "current.json").is_file(), 30, processes)
     pointer = channel / "current.json"
     session = channel / read(pointer)["session"]
     await wait_for(lambda: any((channel / "presence").glob("????????-*.json")), 60, processes)
+    if dynamic:
+        initial = await call(route, "get_channel_status")
+        require(initial["dynamic"] and initial.get("database_id") and initial["session"] == session.name
+                and initial["admission"] == "open" and not dispatches(), "Invalid dynamic registration")
+        record("dynamic_registered", channel=route, session=session.name)
     before = phase == "before"
     expected = 0 if before else 1
 
@@ -206,7 +230,7 @@ async def delayed_delivery(call, processes, phase, local, run_id):
         # The deadline and the next reconciliation tick can race.
         end = time.monotonic() + 8
         while True:
-            status = await call("100", "get_channel_status")
+            status = await call(route, "get_channel_status")
             if status["admission"] in ("checking", "blocked"):
                 break
             require(time.monotonic() < end, "Unresolved delivery still admits work")
@@ -217,6 +241,11 @@ async def delayed_delivery(call, processes, phase, local, run_id):
         require(row[:3] == original and row[3:] == ("published", "", 0), "Dispatch replaced or lost")
         require(status["awaiting_result_count"] == 1 and (status["active"] or {}).get("command_id") == ident
                 and status["recovery"]["retry_original"] is False, "Unresolved job not protected")
+        if dynamic:
+            await wait_visible(False, 85)
+            require(one_dispatch() == row and dispatches()[0][0] == route,
+                    "Lost original dispatch after registration expired")
+            record("dynamic_expired", command=ident, session=session.name, state=row[3])
         if not local:
             # A disconnection can leave drive redirection alive. The PowerShell
             # client moves this file every time it sees it, independently of 1C.
@@ -232,15 +261,15 @@ async def delayed_delivery(call, processes, phase, local, run_id):
 
     original = checksum = None
     if before:
-        async with executor_guard(channel, processes):
-            job = asyncio.create_task(call("100", "execute_query", {"query": "ВЫБРАТЬ 6 КАК Ожидание"}))
+        async with exclusive_file(channel / "executor.lock", processes):
+            job = asyncio.create_task(call(route, "execute_query", {"query": "ВЫБРАТЬ 6 КАК Ожидание"}))
             await wait_for(lambda: any(session.glob("*.request.json")), 15, processes)
             request, = session.glob("*.request.json")
             data = read(request)
             await hold_until_timeout(job, data["id"])
             require(read(request) == data and original[2] == data["expires_at"], "Expiry changed")
     else:
-        job = asyncio.create_task(call("100", "execute_query", {"query": long_query()}))
+        job = asyncio.create_task(call(route, "execute_query", {"query": long_query()}))
         await wait_for(lambda: any(session.glob("*.entered-*")), 40, processes)
         marker, = session.glob("*.entered-*")
         ident = marker.name.split(".")[0]
@@ -250,7 +279,12 @@ async def delayed_delivery(call, processes, phase, local, run_id):
         try:
             require((offline / (ident+".running")).exists() and not list(offline.glob("*.response.json")),
                     "Missed the interval before the response")
-            await hold_until_timeout(job, ident)
+            if local and dynamic:
+                # Stop registration refresh only in the local rehearsal.
+                async with exclusive_file(EXCHANGE / ".registration/probe.json", processes):
+                    await hold_until_timeout(job, ident)
+            else:
+                await hold_until_timeout(job, ident)
             # Keep reconciliation paused until we can independently check the
             # actual response bytes, including any BOM and serialization details.
             pointer.rename(hidden)
@@ -272,7 +306,14 @@ async def delayed_delivery(call, processes, phase, local, run_id):
 
     await wait_for(lambda: one_dispatch()[5] == 1, 90, processes)
     row = one_dispatch()
-    status = await call("100", "get_channel_status")
+    if dynamic:
+        await wait_visible(True, 120)
+    status = await call(route, "get_channel_status")
+    if dynamic:
+        require(status["dynamic"] and status["database_id"] == initial["database_id"]
+                and status["channel"] == route and dispatches()[0][0] == route,
+                "Dynamic route or database changed")
+        record("dynamic_restored", channel=route, session=status["session"])
     markers = list(session.glob("*.entered-*"))
     require(len(markers) == expected and all(p.name.startswith(original[0]+".entered-") for p in markers),
             "Unexpected number of entries")
@@ -353,7 +394,7 @@ async def run(local, deadline, load, interrupt=None, external_client=False):
         path = "100/current.json" if load == "before" else "100/presence/probe.json"
         await wait_for(lambda: (EXCHANGE / path).exists(), 25, processes)
         stamp = source("first")
-        write(ROOT / "start.json", {"id": run_id, "local": local, "deadline":deadline, "load":load})
+        write(ROOT / "start.json", {"id": run_id, "local": local, "deadline":deadline, "load":load, "dynamic":interrupt == "dynamic"})
         record("ready_for_local_client" if local else "ready_for_rdp_client",
                proxy_version=manifest.get("proxy_version") if executable=="proxy.exe" else None,
                version="26.D20.Q22" if load=="before" else manifest["version"], executable=executable)
@@ -498,7 +539,7 @@ if __name__ == "__main__":
     parser.add_argument("--suite-client", action="store_true", help=argparse.SUPPRESS)
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--deadline", action="store_true", help="run test-only 60 second baseline")
-    mode.add_argument("--interrupt", choices=["before", "after"], help="recover a single delivery after the MCP timeout")
+    mode.add_argument("--interrupt", choices=["before", "after", "dynamic"], help="recover a single delivery after the MCP timeout")
     mode.add_argument("--load", choices=["before","after"], help="measure two idle forms and query latency")
     args = parser.parse_args()
     asyncio.run(supervised(args) if args.suite_client else
