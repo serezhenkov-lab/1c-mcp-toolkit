@@ -44,7 +44,7 @@
 
 [TASK-043](TASK-043.md)
 
-[TASK-038](../../../diagnostika-seansov-i-srokov-rdp/tasks/TASK-038.md)
+[TASK-038](../../2026-12-21-diagnostika-seansov-i-srokov-rdp/tasks/TASK-038.md)
 
 [Этап 3](../tasks.md#task-044)
 

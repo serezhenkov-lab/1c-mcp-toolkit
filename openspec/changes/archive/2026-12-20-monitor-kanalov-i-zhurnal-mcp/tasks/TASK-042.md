@@ -45,7 +45,7 @@ main.go, settings.go, status.go, diagnostics_windows.go, встроенные р
 
 [исследование](../research.md)
 
-[TASK-038–040](../../../diagnostika-seansov-i-srokov-rdp/tasks.md)
+[TASK-038–040](../../2026-12-21-diagnostika-seansov-i-srokov-rdp/tasks.md)
 
 [Этап 1](../tasks.md#task-042)
 
