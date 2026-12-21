@@ -335,6 +335,7 @@ async def run(local, deadline, load, interrupt=None):
         stamp = source("first")
         write(ROOT / "start.json", {"id": run_id, "local": local, "deadline":deadline, "load":load})
         record("ready_for_local_client" if local else "ready_for_rdp_client",
+               proxy_version=manifest.get("proxy_version") if executable=="proxy.exe" else None,
                version="26.D20.Q22" if load=="before" else manifest["version"], executable=executable)
         if local:
             output = stack.enter_context((ROOT / "client.log").open("wb"))
@@ -378,10 +379,17 @@ async def run(local, deadline, load, interrupt=None):
                         clocks = [f["clock"] for s in (a, b) for f in s["instances"]
                                   if f["fresh"] and "clock_probe" in f["capabilities"]]
                         if len(clocks) == 2 and all(c["age_seconds"] is not None for c in clocks):
+                            versions = sorted(f["epf_version"] for f in a["instances"] if f["fresh"])
+                            require(versions == sorted(["26.D20.T41", manifest["version"]]), "Wrong mixed builds")
+                            require([f["epf_version"] for f in b["instances"] if f["fresh"]] == [manifest["version"]],
+                                    "Wrong dynamic client build")
+                            if manifest.get("check_clock_request"):
+                                require(all(s.get("proxy_build")==manifest["proxy_version"] for s in (a,b)),
+                                        "Wrong proxy build")
                             require({"duplicate_instances","capability_not_advertised"} <= set(a["warnings"]), "Missing warnings")
                             require(a["channel"] == "100" and b["channel"] == "101", "Wrong routes")
-                            record(phase, warnings=a["warnings"], clocks=clocks, counts=[2,1])
-                            return
+                            record(phase, warnings=a["warnings"], clocks=clocks, counts=[2,1], versions=versions)
+                            return b
                 await asyncio.sleep(2)
             raise TimeoutError("No matching group, confirmations or clock probes")
 
@@ -394,7 +402,22 @@ async def run(local, deadline, load, interrupt=None):
                 await baseline(call, processes)
             require(config.read_bytes()==initial, "Config changed")
             return
-        await check_forms("before_first_command")
+        dynamic = await check_forms("before_first_command")
+        if manifest.get("check_clock_request"):
+            duplicate = await call("100", "request_clock_probe")
+            require(duplicate.get("error") == "duplicate_instances", "Expected duplicate rejection")
+            target = next(f for f in dynamic["instances"] if f["fresh"])
+            started = time.monotonic()
+            reply = await call("101", "request_clock_probe")
+            elapsed = time.monotonic() - started
+            require(reply.get("success") and reply["channel"] == "101" and reply["session"] == dynamic["session"],
+                    "Clock probe failed or generation changed: " + str(reply.get("error")))
+            fresh = [f for f in reply["instances"] if f["fresh"]]
+            require(len(fresh)==1 and fresh[0]["instance"] == target["instance"], "Clock target changed")
+            clock = fresh[0]["clock"]
+            require(clock["age_seconds"] is not None and clock["age_seconds"] <= elapsed
+                    and all("min_ms" in clock[key] for key in ("client", "server")), "No fresh clock response")
+            record("requested_clock", duplicate=duplicate["error"], elapsed_ms=round(elapsed*1000), clock=clock)
         require(not dispatches(), "Discovery created jobs")
         for channel in ("100","101"):
             start = time.monotonic()

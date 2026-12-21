@@ -1,5 +1,7 @@
 # Проверка регистрации и часов на RDP
 
+Комплект r3 использует штатные GoProxy 26.D21.L56 и Toolkit.epf 26.D20.U19. В основной серии до прикладных запросов хост проверяет версии U19 и T41, отказ request_clock_probe при дубле на 100 и новую оценку часов на временном 101. Ожидается запись requested_clock без выдачи задания. Штатный допуск по UTC сервера сохранён. Версии и состав конкретной сборки указаны в manifest.json.
+
 Одноразовый комплект для изолированного сеанса Windows. Для хоста нужен Python с пакетом mcp, для клиента — установленная 1С 8.3 x64 с COM-соединением. Используйте только тестовую копию из комплекта. Рабочие каналы, установленный прокси и системные часы не меняются.
 
 ## До запуска
@@ -49,5 +51,5 @@
 
 1. Создайте тестовые исходники командой `python tests/rdp_diagnostics/probe_source.py .local/clock-probe`.
 2. Соберите `.local/clock-probe/epf/MCPToolkit.xml` Конфигуратором в `.local/clock-probe/Probe.epf`.
-3. Выполните `go -C go-proxy build -overlay ../.local/clock-probe/overlay.json -o ../.local/clock-probe/probe-proxy.exe .`.
-4. Выполните `python tests/rdp_diagnostics/prepare.py 26.D20.U19 <новый каталог> --probe .local/clock-probe --baseline .local/presence038/baseline.exe`. Для сравнения нагрузки нужна также исходная EPF 26.D20.Q22. Файл manifest.json содержит контрольные суммы всех компонентов.
+3. Для исходников L56 выполните `go -C go-proxy build -trimpath -ldflags "-s -w -X main.proxyBuild=26.D21.L56" -overlay ../.local/clock-probe/overlay.json -o ../.local/clock-probe/probe-proxy.exe .`.
+4. Выполните `python tests/rdp_diagnostics/prepare.py 26.D20.U19 <новый каталог> --proxy-version 26.D21.L56 --check-clock-request --probe .local/clock-probe --baseline .local/presence038/baseline.exe`. Для сравнения нагрузки нужна также исходная EPF 26.D20.Q22. Файл manifest.json содержит контрольные суммы всех компонентов.

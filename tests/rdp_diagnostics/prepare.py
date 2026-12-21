@@ -13,14 +13,17 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("version", help="e.g. 26.D20.U19")
     parser.add_argument("output", type=Path)
+    parser.add_argument("--proxy-version", help="GoProxy build, defaults to the EPF version")
+    parser.add_argument("--check-clock-request", action="store_true", help="require request_clock_probe")
     parser.add_argument("--probe", type=Path, help="directory with the separate 60 s test proxy and Probe.epf")
     parser.add_argument("--baseline", type=Path, help="proxy before TASK-038, paired with Q22")
     args = parser.parse_args()
     version = args.version.replace(".", "_")
+    proxy = args.proxy_version or args.version
     files = {
         "Toolkit.epf": ROOT / "build" / f"MCPToolkit__{version}.epf",
         "Legacy.epf": ROOT / "build" / "MCPToolkit__26_D20_T41.epf",
-        "proxy.exe": ROOT / "build" / f"toolkit-proxy__{version}.exe",
+        "proxy.exe": ROOT / "build" / f"toolkit-proxy__{proxy.replace('.', '_')}.exe",
         "1Cv8.1CD": ROOT / ".local/core-check/db83/1Cv8.1CD",
         "host.py": HERE / "host.py",
         "client.ps1": HERE / "client.ps1",
@@ -42,7 +45,8 @@ def main():
         shutil.copyfile(source, dest)
         hashes[name] = hashlib.sha256(dest.read_bytes()).hexdigest()
     (args.output / "manifest.json").write_text(
-        json.dumps({"version": args.version, "files": hashes}, indent=2), encoding="utf-8"
+        json.dumps({"version": args.version, "proxy_version": proxy,
+                    "check_clock_request": args.check_clock_request, "files": hashes}, indent=2), encoding="utf-8"
     )
 
 
