@@ -18,7 +18,9 @@ import (
 const (
 	presenceTTL   = 20 * time.Second
 	probeInterval = 10 * time.Second
-	maxForms      = 128
+	// RDP publication lag reached 1.8s after rotation, plus a 1s scan tick.
+	probeGrace = 4 * time.Second
+	maxForms   = 128
 )
 
 type formSignal struct {
@@ -61,6 +63,8 @@ func (l *lane) formsLocked() map[string]formObservation {
 // One reader per configured file channel. Only immutable snapshots leave this worker.
 type presenceReader struct {
 	presenceSnapshot
+	previousProbe   string
+	previousClock   clockChallenge
 	probe           string
 	sent            time.Time
 	cursor          int
@@ -128,15 +132,9 @@ func (r *presenceReader) scan(sessionDir, channel string, now time.Time) {
 		r.probe = ""
 		return
 	}
-	// On the rotation tick a form may just have published its last signal
-	// before a synchronous call. Accept that echo for this scan only.
-	previousProbe := ""
-	var previousClock clockChallenge
 	if r.probe == "" || now.Sub(r.sent) >= probeInterval {
-		if now.Sub(r.sent) < probeInterval+time.Second {
-			previousProbe = r.probe
-			previousClock = r.clock
-		}
+		// An invalidated reader has an empty probe, so no old echo survives recovery.
+		r.previousProbe, r.previousClock = r.probe, r.clock
 		scheduled := r.probe == "" || now.Sub(r.lastMeasurement) >= clockInterval
 		if scheduled {
 			r.lastMeasurement = now
@@ -175,16 +173,20 @@ func (r *presenceReader) scan(sessionDir, channel string, now time.Time) {
 		if !ok || s.Instance != id || s.Channel != channel || s.Session != session {
 			continue
 		}
-		if s.Probe != r.probe && (previousProbe == "" || s.Probe != previousProbe) {
-			continue
-		}
 		previous, known := r.forms[id]
 		if s.Seq <= previous.Seq || (!known && len(r.forms) >= maxForms) {
 			continue
 		}
 		q := r.clock
 		if s.Probe != r.probe {
-			q = previousClock
+			// At most one late echo per form. Never roll back an already observed
+			// current probe, or extend the grace period after a stalled scan.
+			if r.previousProbe == "" || s.Probe != r.previousProbe ||
+				now.Sub(r.sent) >= probeGrace || now.Sub(r.previousClock.sent) >= probeInterval+time.Second+probeGrace ||
+				!previous.seen.Before(r.sent) {
+				continue
+			}
+			q = r.previousClock
 		}
 		prior := previous.measurement
 		if !previous.fresh(now) || (!q.scheduled && r.lastMeasurement.After(prior.received) && q.sent.After(r.lastMeasurement)) {

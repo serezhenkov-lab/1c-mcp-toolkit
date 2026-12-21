@@ -127,6 +127,120 @@ func TestPresenceSignals(t *testing.T) {
 	dispatchCount(t, j, "SELECT count(*) FROM file_dispatch", 0)
 }
 
+func TestPresenceTwoLateEchoes(t *testing.T) {
+	for _, late := range []bool{true, false} {
+		l, _ := dispatchFixture(t, t.TempDir())
+		dir := l.directory
+		id := uuid.NewString()
+		path := filepath.Join(filepath.Dir(dir), "presence", id+".json")
+		var r presenceReader
+		now := time.Now()
+		var echo string
+		seq := 0
+		for i := 0; i <= 29; i++ {
+			at := now.Add(time.Duration(i) * time.Second)
+			if i == 6 || i == 9 || i == 19 || i == 28 {
+				echo = r.probe
+			}
+			if i == 7 || i == 13 || i == 23 || i == 29 {
+				seq++
+				if !late {
+					echo = r.probe
+				}
+				body := object{"version": 1, "channel": l.name, "session": filepath.Base(dir), "instance": id, "seq": seq, "probe": echo, "state": "idle", "build": "26.D20.U19", "capabilities": []string{"presence"}}
+				if err := publish(path, body); err != nil {
+					t.Fatal(err)
+				}
+			}
+			r.scan(dir, l.name, at)
+			if i == 27 || i == 29 {
+				f := r.forms[id]
+				if !f.fresh(at) || f.Seq != uint64(seq) {
+					t.Fatal("lost form during rotation")
+				}
+			}
+		}
+	}
+}
+
+func TestPresenceLateClock(t *testing.T) {
+	l, _ := dispatchFixture(t, t.TempDir())
+	dir := l.directory
+	var r presenceReader
+	start := time.Now().Add(-12 * time.Second)
+	r.scan(dir, l.name, start)
+	id := uuid.NewString()
+	path := filepath.Join(filepath.Dir(dir), "presence", id+".json")
+	q := r.clock
+	stamp := clockStamp(start.Add(6 * time.Second))
+	body := object{
+		"version": 1, "channel": l.name, "session": r.session, "instance": id,
+		"seq": 1, "state": "idle", "probe": r.probe, "build": "26.D20.U19",
+		"capabilities": []string{"clock_probe"},
+		"clock":        object{"id": q.id, "session": r.session, "client": stamp, "server": stamp},
+	}
+	r.scan(dir, l.name, start.Add(probeInterval))
+	if err := publish(path, body); err != nil {
+		t.Fatal(err)
+	}
+	r.scan(dir, l.name, time.Now())
+	f := r.forms[id]
+	if f.measurement.id != q.id || f.measurement.duration < 12*time.Second ||
+		f.measurement.client["state"] != "ok" || f.measurement.server["state"] != "ok" {
+		t.Fatal("late measurement lost its original timing", f.measurement)
+	}
+	body["seq"] = 2
+	if err := publish(path, body); err != nil {
+		t.Fatal(err)
+	}
+	r.scan(dir, l.name, time.Now())
+	if got := r.forms[id]; got.Seq != 1 || got.measurement.received != f.measurement.received {
+		t.Fatal("second late signal renewed presence or clock")
+	}
+}
+
+func TestPresenceGraceLimits(t *testing.T) {
+	l, _ := dispatchFixture(t, t.TempDir())
+	dir := l.directory
+	var r presenceReader
+	now := time.Now()
+	r.scan(dir, l.name, now)
+	old := r.probe
+	send := func(id, probe string, seq int, at time.Duration) {
+		path := filepath.Join(filepath.Dir(dir), "presence", id+".json")
+		body := object{"version": 1, "channel": l.name, "session": r.session, "instance": id, "seq": seq, "state": "idle", "probe": probe, "build": "26.D20.U19"}
+		if err := publish(path, body); err != nil {
+			t.Fatal(err)
+		}
+		r.scan(dir, l.name, now.Add(at))
+	}
+	a, b, c := uuid.NewString(), uuid.NewString(), uuid.NewString()
+	r.scan(dir, l.name, now.Add(probeInterval))
+	send(a, r.probe, 1, 11*time.Second)
+	send(a, old, 2, 12*time.Second)
+	if r.forms[a].Seq != 1 {
+		t.Fatal("rolled back to old challenge")
+	}
+	send(b, old, 1, 13*time.Second)
+	if r.forms[b].Seq != 1 {
+		t.Fatal("lost late response")
+	}
+	send(b, old, 1, 13500*time.Millisecond)
+	if !r.forms[b].seen.Equal(now.Add(13 * time.Second)) {
+		t.Fatal("refreshed replay")
+	}
+	send(c, old, 1, probeInterval+probeGrace)
+	if _, ok := r.forms[c]; ok {
+		t.Fatal("accepted expired echo")
+	}
+	// A long pause before rotation must not reopen an expired window.
+	old = r.probe
+	send(c, old, 2, 26*time.Second)
+	if _, ok := r.forms[c]; ok {
+		t.Fatal("accepted echo after pause")
+	}
+}
+
 func TestPresenceBackground(t *testing.T) {
 	l, _ := dispatchFixture(t, t.TempDir())
 	folder := filepath.Join(filepath.Dir(l.directory), "presence")
