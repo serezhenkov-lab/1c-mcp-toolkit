@@ -65,6 +65,47 @@ func TestMonitorDefaults(t *testing.T) {
 	}
 }
 
+func TestMonitorLabelsIndependentOfVisibility(t *testing.T) {
+	cfg := defaultSettings()
+	cfg.Channels = []string{"a"}
+	cfg.AutoRegister = true
+	label := channelInfo{Project: "123", Ticket: 123, Purpose: "Тестовая", Connection: "rdp"}
+	cfg.Monitor.Labels = map[string]channelInfo{"a": label, "b": label, "c": label, "hidden": label}
+	scope, err := monitorChannels(cfg)
+	if err != nil || len(scope) != 1 || scope["a"] != label {
+		t.Fatal(scope, err)
+	}
+	m := &proxyMonitor{channels: scope, history: testHistory(t, scope), labels: cfg.Monitor.Labels}
+	m.includeChannel("b", true)
+	m.includeChannel("c", false)
+	m.includeChannel("b-2", true)
+	if m.visible()["b"] != label || m.visible()["c"].Connection != "http" || m.visible()["c"].Ticket != 123 ||
+		m.visible()["b-2"].Project != "" || len(m.visible()) != 4 || len(scope) != 1 {
+		t.Fatal(m.visible())
+	}
+	for _, allow := range []map[string]channelInfo{{}, {"a": {Project: "456", Details: true}}} {
+		cfg.Monitor.Channels = allow
+		scope, err = monitorChannels(cfg)
+		if err != nil || len(scope) != len(allow) {
+			t.Fatal(scope, err)
+		}
+		m = &proxyMonitor{channels: scope, labels: cfg.Monitor.Labels, explicitScope: true, history: testHistory(t, scope)}
+		m.includeChannel("hidden", true)
+		if len(m.visible()) != len(allow) {
+			t.Fatal("a label expanded the allowlist")
+		}
+		if a, ok := scope["a"]; ok && (a.Project != "456" || a.Ticket != 0 || !a.Details) {
+			t.Fatal(a)
+		}
+	}
+	for _, bad := range []channelInfo{{Details: true}, {Project: "../"}, {Connection: "bad"}, {Ticket: -1}} {
+		cfg.Monitor.Labels["hidden"] = bad
+		if _, err := monitorChannels(cfg); err == nil {
+			t.Fatal("invalid label accepted", bad)
+		}
+	}
+}
+
 func TestMonitorAccess(t *testing.T) {
 	cfg := defaultSettings()
 	if err := json.Unmarshal([]byte(`{"port":6004,"channels":["a"]}`), &cfg); err != nil || !cfg.Monitor.Enabled {

@@ -28,6 +28,7 @@ type monitorSettings struct {
 	UsePassword  bool                   `json:"use_password"`
 	PasswordHash string                 `json:"password_hash,omitempty"`
 	Channels     map[string]channelInfo `json:"channels"`
+	Labels       map[string]channelInfo `json:"labels,omitempty"`
 }
 type channelInfo struct {
 	Project    string `json:"project"`
@@ -41,6 +42,7 @@ type channelInfo struct {
 type proxyMonitor struct {
 	autoRegister  bool
 	explicitScope bool
+	labels        map[string]channelInfo
 	channels      map[string]channelInfo
 	lookup        func(string) *lane
 	history       *callHistory
@@ -56,7 +58,36 @@ type proxyMonitor struct {
 	expires       time.Time
 }
 
+func validMonitorInfo(name string, c channelInfo) bool {
+	return validChannel.MatchString(name) && (c.Project == "" || validChannel.MatchString(c.Project)) &&
+		(c.Title == "" || c.Project != "" && basePattern.MatchString(c.Title)) &&
+		(c.Purpose == "" || basePattern.MatchString(c.Purpose)) && c.Ticket >= 0 && c.Ticket <= 999999999
+}
+
+// Apply metadata only after visibility and transport have been determined.
+// A label cannot enable detailed logging or reassign a route to another project.
+func (c channelInfo) withLabel(label channelInfo) channelInfo {
+	if c.Project == "" && c.Title == "" && c.Ticket == 0 {
+		c.Project, c.Title, c.Ticket = label.Project, label.Title, label.Ticket
+	}
+	if c.Purpose == "" {
+		c.Purpose = label.Purpose
+	}
+	if c.Connection == "file" && (label.Connection == "local" || label.Connection == "rdp") {
+		c.Connection = label.Connection
+	}
+	return c
+}
+
 func monitorChannels(cfg settings) (map[string]channelInfo, error) {
+	if len(cfg.Monitor.Labels) > 512 {
+		return nil, errors.New("too many monitor labels")
+	}
+	for name, c := range cfg.Monitor.Labels {
+		if !validMonitorInfo(name, c) || c.Details || !slices.Contains([]string{"", "file", "local", "rdp", "http"}, c.Connection) {
+			return nil, errors.New("invalid monitor label")
+		}
+	}
 	scope := make(map[string]channelInfo)
 	// An explicit map is the complete allowlist, including channels without a project.
 	if cfg.Monitor.Channels == nil {
@@ -79,9 +110,7 @@ func monitorChannels(cfg settings) (map[string]channelInfo, error) {
 				c.Connection = "http"
 			}
 		}
-		if !validChannel.MatchString(name) || (c.Project != "" && !validChannel.MatchString(c.Project)) ||
-			(c.Project == "" && c.Title != "") || (c.Title != "" && !basePattern.MatchString(c.Title)) ||
-			(c.Purpose != "" && !basePattern.MatchString(c.Purpose)) || c.Ticket < 0 || c.Ticket > 999999999 ||
+		if !validMonitorInfo(name, c) ||
 			(!file && c.Connection != "http") || (file && !slices.Contains([]string{"file", "local", "rdp"}, c.Connection)) {
 			return nil, errors.New("invalid monitor mapping")
 		}
@@ -89,6 +118,9 @@ func monitorChannels(cfg settings) (map[string]channelInfo, error) {
 	}
 	if len(scope) > 512 {
 		return nil, errors.New("invalid monitor scope")
+	}
+	for name, c := range scope {
+		scope[name] = c.withLabel(cfg.Monitor.Labels[name])
 	}
 	return scope, nil
 }
@@ -152,6 +184,7 @@ func startMonitor(cfg settings, lookup func(string) *lane) (*proxyMonitor, error
 	}
 	m := &proxyMonitor{host: "127.0.0.1:" + strconv.Itoa(cfg.Port), channels: scope, lookup: lookup, usePassword: cfg.Monitor.UsePassword, configPath: configPath}
 	m.autoRegister, m.explicitScope = cfg.AutoRegister, cfg.Monitor.Channels != nil
+	m.labels = cfg.Monitor.Labels
 	if m.usePassword {
 		m.password = parseMonitorPassword(cfg.Monitor.PasswordHash)
 	}

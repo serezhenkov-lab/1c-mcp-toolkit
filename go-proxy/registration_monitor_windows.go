@@ -22,7 +22,7 @@ func (m *proxyMonitor) visible() map[string]channelInfo {
 }
 
 func (m *proxyMonitor) includeChannel(name string, file bool) {
-	if _, ok := m.visible()[name]; ok {
+	if _, ok := m.visible()[name]; ok || m.explicitScope {
 		return
 	}
 	scope := maps.Clone(m.visible())
@@ -30,7 +30,7 @@ func (m *proxyMonitor) includeChannel(name string, file bool) {
 	if file {
 		kind = "file"
 	}
-	scope[name] = channelInfo{Connection: kind}
+	scope[name] = (channelInfo{Connection: kind}).withLabel(m.labels[name])
 	m.history.extra.Store(&scope)
 }
 

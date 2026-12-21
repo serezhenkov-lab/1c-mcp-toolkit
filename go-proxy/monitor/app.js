@@ -261,6 +261,7 @@ function settings(d,p) {
     'Каналов в обзоре':d.visible_count,'Вход в монитор':d.monitor.use_password?'По паролю':'Без пароля'};
   if(d.policy.allowlist_count!=null)info['Имён в monitor.channels']=d.policy.allowlist_count;
   return el('section','',heading('Настройки'),facts(info),el('p','policy',visibility(d.policy)),
+      el('p','','Подписи проектов и назначение каналов задаются в monitor.labels. Подпись не открывает доступ к каналу.'),
     el('h2','','Файл конфигурации GoProxy'),box);
 }
 function signIn(unavailable) {
