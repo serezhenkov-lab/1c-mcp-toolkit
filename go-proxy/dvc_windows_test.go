@@ -522,7 +522,7 @@ func TestDVCProtocolFields(t *testing.T) {
 			t.Fatal(raw)
 		}
 	}
-	data, err := os.ReadFile("../openspec/changes/uskorenie-obmena-mcp-cherez-rdp/tasks/TASK-065/evidence/vectors.json")
+	data, err := os.ReadFile("../openspec/changes/archive/2026-12-23-uskorenie-obmena-mcp-cherez-rdp/tasks/TASK-065/evidence/vectors.json")
 	if err != nil {
 		t.Fatal(err)
 	}
