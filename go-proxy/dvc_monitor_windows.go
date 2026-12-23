@@ -1,0 +1,86 @@
+package main
+
+import (
+	"crypto/sha256"
+	"fmt"
+	"maps"
+	"time"
+)
+
+// Only the authenticated monitor of this local profile may observe its routes.
+// The SDK token does not authorize the monitor. Publish under the router lock,
+// just like the registry, before exposing a new route to MCP.
+func (h *dvcHub) connectMonitor(m *proxyMonitor) {
+	if m == nil || !m.usePassword || m.password == nil {
+		return
+	}
+	// File discovery can already be publishing a new visibility snapshot.
+	if h.registry != nil {
+		h.registry.mu.Lock()
+		defer h.registry.mu.Unlock()
+	}
+	h.monitor = m
+	for _, r := range h.routes {
+		m.includeDVC(r)
+	}
+}
+
+func (m *proxyMonitor) includeDVC(r *dvcRoute) {
+	c := m.configured[r.name]
+	if m.explicitScope && c.Connection != "rdp_dvc" {
+		return
+	}
+	c.Connection, c.dvc = "rdp_dvc", r
+	// ':' cannot occur in a legacy channel name. No raw owner IDs in history.
+	c.historyKey = fmt.Sprintf("dvc:%x", sha256.Sum256([]byte(r.h.proxy+":"+r.binding+":"+r.principal+":"+r.db+":"+r.name)))
+	scope := maps.Clone(m.visible())
+	scope[r.name] = c.withLabel(m.labels[r.name])
+	m.history.extra.Store(&scope)
+}
+
+func (r *dvcRoute) monitorView() object {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	action := "none"
+	switch r.reason {
+	case "consumer_unavailable":
+		action = "reconnect_rdp"
+	case "stopping", "syncing":
+		action = "wait_for_reconciliation"
+	case "channel_busy":
+		action = "wait_for_result"
+	case "reconciliation_required", "storage_unavailable", "protocol_error", "stale_generation", "access_denied":
+		action = "verify_previous_execution"
+	}
+	if r.stage == "awaiting_approval" {
+		action = "check_approval"
+	}
+	row := object{"transport": "rdp_dvc", "registration": "bound", "version": 1, "link": r.linkLocked(),
+		"can_dispatch": r.ready, "stage": r.stage, "reason": r.reason, "action": action}
+	if !r.seen.IsZero() {
+		row["lastSeen"] = r.seen.UTC()
+	}
+	return row
+}
+
+func (r *dvcRoute) contact(at time.Time) {
+	r.mu.Lock()
+	r.seen = at
+	r.mu.Unlock()
+}
+
+// Correlate a resumed result to its original submission, even after a proxy
+// restart. A status lookup or an idempotent retry never acquires the job ID.
+func (s *dvcSession) record(e callEvent) {
+	r := s.route
+	m := r.h.monitor
+	if m == nil || m.visible()[r.name].dvc != r {
+		return
+	}
+	e.Channel, e.Job = r.name, s.current.key.Operation
+	if s.current.ctx == nil {
+		m.history.enqueue(e)
+	} else {
+		traceFrom(s.current.ctx).event(e)
+	}
+}

@@ -1,4 +1,4 @@
-# One launcher for all six runs. The host supplies data, never shell commands.
+# One launcher for all runs. The host supplies data, never shell commands.
 param([switch]$LocalTest)
 $ErrorActionPreference = 'Stop'
 $remote = $PSScriptRoot.StartsWith('\\tsclient\', [StringComparison]::OrdinalIgnoreCase)
@@ -7,11 +7,14 @@ $runs = Join-Path $PSScriptRoot 'runs'
 if (![IO.File]::Exists("$runs\summary.json")) { throw 'Start suite.py on the host first' }
 $manifest = Get-Content -LiteralPath "$PSScriptRoot\manifest.json" -Raw | ConvertFrom-Json
 $engine = if ($PSVersionTable.PSEdition -eq 'Core') { "$PSHOME\pwsh.exe" } else { "$PSHOME\powershell.exe" }
-# Exclusive creation prevents a second launcher from starting other copies.
-[IO.File]::Open("$runs\client.lock", 'CreateNew', 'Write', 'None').Dispose()
-$first = (Get-Content -LiteralPath "$runs\summary.json" -Raw | ConvertFrom-Json).first
+$summary = Get-Content -LiteralPath "$runs\summary.json" -Raw | ConvertFrom-Json
+$first = $summary.first
 if ($first -notin @(1,4,5,6)) { throw 'Invalid first case' }
-foreach ($index in $first..6) {
+$total = $summary.total
+if ($total -notin @(2,6) -or $first -gt $total) { throw 'Invalid series' }
+# Release the summary handle before signalling the host to replace it.
+[IO.File]::Open("$runs\client.lock", 'CreateNew', 'Write', 'None').Dispose()
+foreach ($index in $first..$total) {
     $case = Join-Path $runs "$index"
     try {
         $timer = [Diagnostics.Stopwatch]::StartNew()
@@ -26,7 +29,7 @@ foreach ($index in $first..6) {
         $scriptPath = Join-Path $case 'client.ps1'
         if ((Get-FileHash -LiteralPath $scriptPath).Hash -ne $manifest.files.'client.ps1') { throw 'Bad client hash' }
         if ([IO.File]::Exists("$case\stop") -or [IO.File]::Exists("$runs\stop")) { throw 'Run stopped' }
-        Write-Host "[$index/6] Starting client"
+        Write-Host "[$index/$total] Starting client"
         $options = @()
         if ($LocalTest) { $options += '-LocalTest' }
         & $engine -NoProfile -File $scriptPath @options

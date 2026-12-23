@@ -62,14 +62,20 @@ func (h *callHistory) read(ctx context.Context, path string, q url.Values) (obje
 		return nil, 503
 	}
 	defer tx.Rollback()
+	scope := h.allowed()
+	names := make(map[string]string, len(scope))
+	for name, info := range scope {
+		names[info.storageKey(name)] = name
+	}
 	if path == "/ui/call" {
 		var raw []byte
 		var channel string
 		err = tx.QueryRow("SELECT channel,record FROM calls WHERE id=?", q.Get("id")).Scan(&channel, &raw)
-		info, ok := h.allowed()[channel]
-		if err != nil || !ok {
+		name, ok := names[channel]
+		if err != nil || !ok || q.Get("channel") != "" && q.Get("channel") != name {
 			return nil, 404
 		}
+		info := scope[name]
 		var r callRecord
 		if json.Unmarshal(raw, &r) != nil {
 			return nil, 503
@@ -110,12 +116,19 @@ func (h *callHistory) read(ctx context.Context, path string, q url.Values) (obje
 		return nil, 409
 	}
 	args := []any{}
-	for channel := range h.allowed() {
+	for channel := range names {
 		args = append(args, channel)
 	}
 	where := " WHERE channel IN (" + strings.TrimSuffix(strings.Repeat("?,", len(args)), ",") + ")"
 	for _, key := range []string{"project", "channel", "tool", "outcome", "operation"} {
 		if value := q.Get(key); value != "" {
+			if key == "channel" {
+				info, ok := scope[value]
+				if !ok {
+					return nil, 404
+				}
+				value = info.storageKey(value)
+			}
 			if key == "project" && value == "~" {
 				value = ""
 			}
@@ -194,6 +207,7 @@ func (h *callHistory) read(ctx context.Context, path string, q url.Values) (obje
 		if project == "" {
 			project = "~"
 		}
+		channel = names[channel]
 		all.add(state, duration)
 		for key, value := range map[string]string{"channel": channel, "project": project, "tool": tool, "day": time.Unix(0, start).UTC().Format(time.DateOnly), "outcome": state} {
 			if groups[key][value] == nil {

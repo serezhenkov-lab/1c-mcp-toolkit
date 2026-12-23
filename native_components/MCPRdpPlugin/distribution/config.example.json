@@ -1,0 +1,7 @@
+{
+  "port": 49271,
+  "channels": [],
+  "rdp_dvc": true,
+  "auto_register": false,
+  "monitor": {"enabled": false}
+}

@@ -159,6 +159,15 @@ func (h *callHistory) flush(batch []callEvent) {
 	}
 }
 
+// A public channel name can be reused by another profile on the same port.
+// Keep it in the display record, but scope every SQL lookup to the binding.
+func (c channelInfo) storageKey(name string) string {
+	if c.historyKey != "" {
+		return c.historyKey
+	}
+	return name
+}
+
 func (h *callHistory) write(batch []callEvent) error {
 	tx, err := h.db.Begin()
 	if err != nil {
@@ -171,15 +180,16 @@ func (h *callHistory) write(batch []callEvent) error {
 		if !ok {
 			continue
 		}
+		key := info.storageKey(e.Channel)
 		var r callRecord
 		if e.Stage == "started" {
 			r = callRecord{ID: e.ID, Channel: e.Channel, Transport: e.Transport, Info: info, Start: e.At, Times: map[string]time.Time{}, Outcome: "active"}
 		} else {
 			var raw []byte
 			if e.ID != "" {
-				err = tx.QueryRow("SELECT record FROM calls WHERE id=? AND channel=?", e.ID, e.Channel).Scan(&raw)
+				err = tx.QueryRow("SELECT record FROM calls WHERE id=? AND channel=?", e.ID, key).Scan(&raw)
 			} else {
-				err = tx.QueryRow("SELECT record FROM calls WHERE channel=? AND job=? AND session=?", e.Channel, e.Job, e.Session).Scan(&raw)
+				err = tx.QueryRow("SELECT record FROM calls WHERE channel=? AND job=? AND session=?", key, e.Job, e.Session).Scan(&raw)
 			}
 			if errors.Is(err, sql.ErrNoRows) {
 				continue
@@ -202,7 +212,7 @@ func (h *callHistory) write(batch []callEvent) error {
 		_, err = tx.Exec(`INSERT INTO calls(id,started,channel,project,tool,outcome,duration,job,session,operation,record)
     VALUES(?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET tool=excluded.tool,outcome=excluded.outcome,
     duration=excluded.duration,job=excluded.job,session=excluded.session,operation=excluded.operation,record=excluded.record`,
-			r.ID, r.Start.UnixNano(), r.Channel, r.Info.Project, r.Tool, r.Outcome, r.Duration, r.Job, r.Session, r.Operation, raw)
+			r.ID, r.Start.UnixNano(), key, r.Info.Project, r.Tool, r.Outcome, r.Duration, r.Job, r.Session, r.Operation, raw)
 		if err != nil {
 			return err
 		}
@@ -270,12 +280,13 @@ func (h *callHistory) last(name string) any {
 	if h.db == nil {
 		return nil
 	}
-	if _, ok := h.allowed()[name]; !ok {
+	info, ok := h.allowed()[name]
+	if !ok {
 		return nil
 	}
 	var id, tool, outcome string
 	var start int64
-	err := h.db.QueryRow("SELECT id,tool,outcome,started FROM calls WHERE channel=? ORDER BY started DESC,id DESC LIMIT 1", name).Scan(&id, &tool, &outcome, &start)
+	err := h.db.QueryRow("SELECT id,tool,outcome,started FROM calls WHERE channel=? ORDER BY started DESC,id DESC LIMIT 1", info.storageKey(name)).Scan(&id, &tool, &outcome, &start)
 	if err != nil {
 		if !errors.Is(err, sql.ErrNoRows) {
 			h.markGap()

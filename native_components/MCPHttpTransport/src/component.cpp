@@ -48,6 +48,10 @@ const wchar_t* MCPHttpTransportComponent::method_names_en_[] = {
     L"DrainDebugJournal",
     L"StartFileDebug",
     L"StartFileDebugAt",
+#ifdef _WIN32
+    L"StartDvc", L"NextDvc", L"ReplyDvc", L"StopDvc",
+    L"MarkDvc",
+#endif
 };
 
 const wchar_t* MCPHttpTransportComponent::method_names_ru_[] = {
@@ -69,6 +73,10 @@ const wchar_t* MCPHttpTransportComponent::method_names_ru_[] = {
     L"ЗабратьЖурналОтладки",
     L"НачатьФайловуюОтладку",
     L"НачатьФайловуюОтладкуПоАдресу",
+#ifdef _WIN32
+    L"НачатьDvc", L"ПолучитьDvc", L"ОтветитьDvc", L"ОстановитьDvc",
+    L"СостояниеDvc",
+#endif
 };
 
 // ============================================================================
@@ -109,6 +117,9 @@ void MCPHttpTransportComponent::Done() {
     // A Start already in flight when closing was set has now finished.
     transport_.Stop();
     file_debug_.Stop();
+#ifdef _WIN32
+    dvc_.Stop();
+#endif
     std::lock_guard<std::mutex> lock(addin_mutex_);
     addin_base_ = nullptr;
     mem_manager_ = nullptr;
@@ -279,6 +290,11 @@ long MCPHttpTransportComponent::GetNParams(const long lMethodNum) {
         case eMethodDrainDebugJournal: return 0;
         case eMethodStartFileDebug: return 2;
         case eMethodStartFileDebugAt: return 3;
+#ifdef _WIN32
+        case eMethodStartDvc: return 3;
+        case eMethodNextDvc: case eMethodStopDvc: return 0;
+        case eMethodMarkDvc: case eMethodReplyDvc: return 2;
+#endif
         case eMethodStop:             return 0;
         case eMethodSendResponse:     return 4;  // requestId, statusCode, headersJson, body
         case eMethodSendSSEEvent:     return 4;  // requestId, eventData, headersJson, eventType
@@ -334,6 +350,24 @@ bool MCPHttpTransportComponent::CallFunction(const long lMethodNum, tVariant* pv
     if (!pvarRetValue) return false;
 
     switch (lMethodNum) {
+#ifdef _WIN32
+        case eMethodStartDvc:
+        case eMethodNextDvc:
+        case eMethodReplyDvc:
+        case eMethodMarkDvc:
+        case eMethodStopDvc: {
+            if (lSizeArray < GetNParams(lMethodNum)) return false;
+            auto arg = [&](int i) { return WStringToUTF8(GetWStringFromVariant(&paParams[i])); };
+            if (lMethodNum == eMethodNextDvc)
+                return SetWStringToVariant(pvarRetValue, UTF8ToWString(dvc_.Next()));
+            TV_VT(pvarRetValue) = VTYPE_BOOL;
+            if (lMethodNum == eMethodStartDvc) TV_BOOL(pvarRetValue) = dvc_.Start(arg(0), arg(1), arg(2));
+            else if (lMethodNum == eMethodReplyDvc) TV_BOOL(pvarRetValue) = dvc_.Reply(arg(0), arg(1));
+            else if (lMethodNum == eMethodMarkDvc) TV_BOOL(pvarRetValue) = dvc_.Mark(arg(0), arg(1));
+            else { dvc_.Stop(); TV_BOOL(pvarRetValue) = true; }
+            return true;
+        }
+#endif
         case eMethodStart:
         case eMethodStartQueued: {
             if (lSizeArray < 1) return false;

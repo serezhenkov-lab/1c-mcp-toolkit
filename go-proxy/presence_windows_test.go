@@ -11,6 +11,149 @@ import (
 	"github.com/google/uuid"
 )
 
+func TestPresenceFailedProbeRotation(t *testing.T) {
+	l, _ := dispatchFixture(t, t.TempDir())
+	dir := l.directory
+	folder := filepath.Join(filepath.Dir(dir), "presence")
+	probe := filepath.Join(folder, "probe.json")
+	id := uuid.NewString()
+	path := filepath.Join(folder, id+".json")
+	var r presenceReader
+	now := time.Now()
+	r.scan(dir, l.name, now)
+	send := func(seq int, challenge string, elapsed time.Duration) {
+		t.Helper()
+		if err := publish(path+".ready", object{"version": 1, "channel": l.name,
+			"session": filepath.Base(dir), "instance": id, "probe": challenge,
+			"seq": seq, "state": "paused", "build": "26.D20.U19"}); err != nil {
+			t.Fatal(err)
+		}
+		r.scan(dir, l.name, now.Add(elapsed))
+	}
+	send(1, r.probe, 5*time.Second)
+	before := r
+	held, err := os.Open(probe)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.scanWithClock(dir, l.name, now.Add(probeInterval), true)
+	held.Close()
+	p, err := readObject(probe, 4096)
+	if err != nil || p["id"] != before.probe || before.probe == "" || r.forms[id].Seq != 1 {
+		t.Fatal("expected the original probe and signal on a blocked replace", err)
+	}
+	if r.probe != before.probe || r.clock != before.clock || r.sent != before.sent ||
+		r.previousProbe != before.previousProbe || r.previousClock != before.previousClock ||
+		r.lastMeasurement != before.lastMeasurement {
+		t.Fatal("failed publication advanced probe or clock state")
+	}
+	r.scanWithClock(dir, l.name, now.Add(11*time.Second), true)
+	if r.previousProbe != before.probe || r.previousClock != before.clock ||
+		r.probe == before.probe || !r.lastMeasurement.Equal(now.Add(11*time.Second)) {
+		t.Fatal("retry lost the published challenge")
+	}
+	send(2, before.probe, 12*time.Second)
+	s, ok := readFormSignal(path)
+	if !ok || s.Seq != 2 || r.forms[id].Seq != 2 {
+		t.Fatal("late echo lost after retry")
+	}
+	send(3, r.probe, 13*time.Second)
+	send(4, before.probe, 14*time.Second)
+	if r.forms[id].Seq != 3 {
+		t.Fatal("old echo accepted after current signal")
+	}
+
+	// Repeated failures must not extend the absolute lifetime of a probe.
+	stale := r.probe
+	held, err = os.Open(probe)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for second := 21; second <= 26; second++ {
+		r.scan(dir, l.name, now.Add(time.Duration(second)*time.Second))
+	}
+	held.Close()
+	send(5, stale, 27*time.Second)
+	if r.previousProbe != stale || r.forms[id].Seq != 3 {
+		t.Fatal("long lock reopened the grace window")
+	}
+	send(6, r.probe, 28*time.Second)
+	if r.forms[id].Seq != 6 {
+		t.Fatal("fresh signal lost after long lock")
+	}
+}
+
+func TestPresenceReady(t *testing.T) {
+	l, _ := dispatchFixture(t, t.TempDir())
+	dir := l.directory
+	folder := filepath.Join(filepath.Dir(dir), "presence")
+	now := time.Now()
+	var r presenceReader
+	r.scan(dir, l.name, now)
+	probe, err := readObject(filepath.Join(folder, "probe.json"), 4096)
+	if err != nil || probe["presence_ready"] != true {
+		t.Fatal("missing ready negotiation", err)
+	}
+	id := uuid.NewString()
+	path := filepath.Join(folder, id+".json")
+	put := func(dest string, seq int, session string) {
+		t.Helper()
+		if err := publish(dest, object{"version": 1, "channel": l.name, "session": session,
+			"instance": id, "seq": seq, "probe": r.probe, "state": "busy", "build": "26.D20.U19"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	session := filepath.Base(dir)
+	put(path, 1, session)
+	put(path+".tmp", 2, session)
+	r.scan(dir, l.name, now)
+	check := func(seq uint64) {
+		t.Helper()
+		s, valid := readFormSignal(path)
+		if !valid || s.Seq != seq || r.forms[id].Seq != seq {
+			t.Fatalf("want %d, disk %d, memory %d", seq, s.Seq, r.forms[id].Seq)
+		}
+	}
+	check(1)
+	if err := os.Rename(path+".tmp", path+".ready"); err != nil {
+		t.Fatal(err)
+	}
+	check(1)
+	r.scan(dir, l.name, now)
+	check(2)
+	for _, bad := range []struct {
+		seq     int
+		session string
+	}{{1, session}, {3, uuid.NewString()}} {
+		put(path+".ready", bad.seq, bad.session)
+		r.scan(dir, l.name, now)
+		check(2)
+	}
+	if err := os.WriteFile(path+".ready", []byte("{"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	r.scan(dir, l.name, now)
+	check(2)
+	// A Windows reader denying delete sharing must leave the previous
+	// publication visible. A later sequence can recover without a gap.
+	held, err := os.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	put(path+".ready", 3, session)
+	r.scan(dir, l.name, now)
+	held.Close()
+	check(2)
+	put(path+".ready", 4, session)
+	r.scan(dir, l.name, now)
+	check(4)
+	for _, file := range []string{path + ".ready", filepath.Join(folder, id+".claimed")} {
+		if _, err := os.Stat(file); !os.IsNotExist(err) {
+			t.Fatal("pending signal", err)
+		}
+	}
+}
+
 func TestPresenceSignals(t *testing.T) {
 	l, j := dispatchFixture(t, t.TempDir())
 	dir := l.directory

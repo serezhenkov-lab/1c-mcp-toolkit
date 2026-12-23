@@ -149,19 +149,19 @@ func (r *presenceReader) scanWithClock(sessionDir, channel string, now time.Time
 		return
 	}
 	if force || r.probe == "" || now.Sub(r.sent) >= probeInterval {
-		// An invalidated reader has an empty probe, so no old echo survives recovery.
-		r.previousProbe, r.previousClock = r.probe, r.clock
 		scheduled := force || r.probe == "" || now.Sub(r.lastMeasurement) >= clockInterval
+		nextClock := clockChallenge{uuid.NewString(), now, scheduled}
+		nextProbe := uuid.NewString()
+		if err = publish(filepath.Join(folder, "probe.json"), object{"version": 1, "id": nextProbe, "session": session, "channel": channel,
+			"clock_id": nextClock.id, "measure_clock": scheduled, "presence_ready": true}); err != nil {
+			return
+		}
+		// A failed replace leaves the published challenge on disk. Rotate only
+		// on success so its in-flight echo still gets the original grace window.
+		r.previousProbe, r.previousClock = r.probe, r.clock
+		r.probe, r.clock, r.sent = nextProbe, nextClock, now
 		if scheduled {
 			r.lastMeasurement = now
-		}
-		r.clock = clockChallenge{uuid.NewString(), now, scheduled}
-		r.probe = uuid.NewString()
-		r.sent = now
-		if err = publish(filepath.Join(folder, "probe.json"), object{"version": 1, "id": r.probe, "session": session, "channel": channel,
-			"clock_id": r.clock.id, "measure_clock": scheduled}); err != nil {
-			r.probe = ""
-			return
 		}
 	}
 	f, err := os.Open(folder)
@@ -181,11 +181,29 @@ func (r *presenceReader) scanWithClock(sessionDir, channel string, now time.Time
 	for i := 0; i < len(names) && time.Now().Before(until); i++ {
 		name := names[r.cursor%len(names)]
 		r.cursor = (r.cursor + 1) % len(names)
-		id, ok := strings.CutSuffix(name, ".json")
-		if !ok || !canonical(id) {
+		id, ready := strings.CutSuffix(name, ".json.ready")
+		if !ready {
+			var ok bool
+			id, ok = strings.CutSuffix(name, ".json")
+			if !ok {
+				continue
+			}
+		}
+		if !canonical(id) {
 			continue
 		}
-		s, ok := readFormSignal(filepath.Join(folder, name))
+		path := filepath.Join(folder, name)
+		if ready {
+			// Claim a complete signal before validation. The form can immediately
+			// post the next sequence without racing the local replace below.
+			claimed := filepath.Join(folder, id+".claimed")
+			if plain(path, false) != nil || os.Rename(path, claimed) != nil {
+				continue
+			}
+			path = claimed
+			defer os.Remove(claimed)
+		}
+		s, ok := readFormSignal(path)
 		if !ok || s.Instance != id || s.Channel != channel || s.Session != session {
 			continue
 		}
@@ -203,6 +221,20 @@ func (r *presenceReader) scanWithClock(sessionDir, channel string, now time.Time
 				continue
 			}
 			q = r.previousClock
+		}
+		if ready {
+			final := filepath.Join(folder, id+".json")
+			if !known {
+				// Directory enumeration can return the ready file first.
+				if old, valid := readFormSignal(final); valid && old.Instance == id &&
+					old.Session == session && old.Channel == channel && old.Seq >= s.Seq {
+					continue
+				}
+			}
+			// Same directory, no delete-before-rename. Keep the old signal on error.
+			if os.Rename(path, final) != nil {
+				continue
+			}
 		}
 		prior := previous.measurement
 		if !previous.fresh(now) || (!q.scheduled && r.lastMeasurement.After(prior.received) && q.sent.After(r.lastMeasurement)) {

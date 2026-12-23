@@ -76,6 +76,8 @@ func classify(out object) (string, string) {
 		return "denied", code
 	case "cancelled", "canceled":
 		return "cancelled", "cancelled"
+	case "channel_busy", "message_too_large", "operation_pending", "storage_unavailable", "timeout":
+		return "error", code
 	case "file_channel_blocked", "file_channel_read_only", "file_repeat_blocked", "consumer_changed", "consumer_unavailable", "request_conflict", "operation_not_found", "operation_store_unavailable", "expired_before_claim", "tool_unavailable", "client_context_unavailable", "invalid_request_id", "invalid_wait_timeout":
 		return "error", code
 	case "Для разрешения на весь сеанс выберите режим в форме обработки 1С.":
@@ -91,21 +93,22 @@ func receiptEvent(body object) callEvent {
 	}
 	return e
 }
-func (m *proxyMonitor) observe(ctx context.Context, l *lane, req *mcp.CallToolRequest, index map[string]*definition, next mcp.MethodHandler) (result mcp.Result, err error) {
-	c, ok := m.visible()[l.name]
-	if !ok {
+func (m *proxyMonitor) observe(ctx context.Context, channel string, route *dvcRoute, req *mcp.CallToolRequest, index map[string]*definition, next mcp.MethodHandler) (result mcp.Result, err error) {
+	c, ok := m.visible()[channel]
+	if !ok || c.dvc != route {
 		return next(ctx, "tools/call", req)
 	}
 	start := time.Now()
 	name := req.Params.Name
-	if index[name] == nil && !discoveryTool(name) {
+	known := index[name] != nil || discoveryTool(name) || route != nil && name == "get_operation_by_request_id"
+	if !known {
 		name = "unknown_tool"
 	}
 	transport := "Streamable HTTP"
 	if req.Session.ID() == "" {
 		transport = "SSE"
 	}
-	t := &callTrace{id: uuid.NewString(), channel: l.name, h: m.history, details: c.Details}
+	t := &callTrace{id: uuid.NewString(), channel: channel, h: m.history, details: c.Details}
 	t.event(callEvent{Stage: "started", Tool: name, Transport: transport, At: start})
 	defer func() {
 		ms := time.Since(start).Milliseconds()
@@ -113,11 +116,11 @@ func (m *proxyMonitor) observe(ctx context.Context, l *lane, req *mcp.CallToolRe
 		if r, ok := result.(*mcp.CallToolResult); ok && r != nil && !r.IsError && err == nil {
 			wrapper, _ := r.StructuredContent.(object)
 			out, _ := wrapper["result"].(object)
-			if index[name] == nil && !discoveryTool(name) {
+			if !known {
 				out = wrapper
 			}
 			e.Outcome, e.Reason = classify(out)
-			if name == "execute_code_operation" || name == "get_operation" {
+			if name == "execute_code_operation" || name == "get_operation" || name == "get_operation_by_request_id" {
 				if id, _ := out["operation_id"].(string); canonical(id) {
 					e.Operation = id
 					switch out["status"] {
@@ -175,7 +178,11 @@ func (r *callRecord) apply(e callEvent) {
 		r.Order = append(r.Order, e.Stage)
 	}
 	if e.Outcome != "" {
-		r.Outcome, r.MCP, r.Reason = e.Outcome, e.Outcome, e.Reason
+		r.Outcome, r.MCP = e.Outcome, e.Outcome
+		// A successful MCP snapshot may describe a denied operation.
+		if e.Reason != "" || r.Receipt == "" {
+			r.Reason = e.Reason
+		}
 		r.Duration, r.Limit, r.Rows = e.Duration, e.Limit, e.Rows
 		if e.Stage == "stopped" && !r.Times["dispatched"].IsZero() {
 			r.Outcome = "unknown"

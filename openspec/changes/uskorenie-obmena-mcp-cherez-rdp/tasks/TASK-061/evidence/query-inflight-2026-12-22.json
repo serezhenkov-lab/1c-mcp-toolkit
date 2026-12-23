@@ -1,0 +1,64 @@
+[
+  {
+    "remote": false,
+    "version": "8.3.27.2342",
+    "same_process": true,
+    "prepared": {
+      "id": "b7e5bd63-07f3-498f-a2a4-a2e81c163f83",
+      "hash": "D266182D12BAF089750FD1ED418142C8BBFF228A52C7514227F66AFDBCD6A1B9",
+      "executions": 1
+    },
+    "confirmed": {
+      "id": "b7e5bd63-07f3-498f-a2a4-a2e81c163f83",
+      "hash": "D266182D12BAF089750FD1ED418142C8BBFF228A52C7514227F66AFDBCD6A1B9",
+      "executions": 1
+    },
+    "recovery": {
+      "gap_ms": 507,
+      "changed": false,
+      "matched": 3,
+      "rejected": 2
+    },
+    "timing": {
+      "index": "0",
+      "pause_s": "0",
+      "sdk_ms": "1201.889",
+      "id": "b7e5bd63-07f3-498f-a2a4-a2e81c163f83",
+      "request_bytes": "131",
+      "reply_bytes": "227",
+      "component_ms": "",
+      "bridge_ms": "888.838"
+    }
+  },
+  {
+    "remote": true,
+    "version": "8.3.27.2325",
+    "same_process": true,
+    "prepared": {
+      "executions": 1,
+      "id": "0006c213-eece-4809-86a7-fe10b04b8ab9",
+      "hash": "E3782E68D5F55619D7849F4EDBAA3CB5A32226EB25A62439DBBAF5F802846B67"
+    },
+    "confirmed": {
+      "executions": 1,
+      "id": "0006c213-eece-4809-86a7-fe10b04b8ab9",
+      "hash": "E3782E68D5F55619D7849F4EDBAA3CB5A32226EB25A62439DBBAF5F802846B67"
+    },
+    "recovery": {
+      "gap_ms": 8596,
+      "changed": true,
+      "matched": 3,
+      "rejected": 2
+    },
+    "timing": {
+      "index": "0",
+      "pause_s": "0",
+      "sdk_ms": "10528.062",
+      "id": "0006c213-eece-4809-86a7-fe10b04b8ab9",
+      "request_bytes": "131",
+      "reply_bytes": "227",
+      "component_ms": "",
+      "bridge_ms": "10155.513"
+    }
+  }
+]

@@ -1,0 +1,137 @@
+{
+  "label": "rdp-P02",
+  "warmup_ms": 22318.571,
+  "response_bytes": [
+    94
+  ],
+  "idle": {
+    "seconds": 16.9,
+    "cpu_core_pct": 0.55,
+    "peak_private_mib": 238.4,
+    "probes": 13,
+    "invisible": 0,
+    "failed": 3,
+    "failed_ge_1900ms": 3,
+    "p95_ok_ms": 920.871,
+    "max_ok_ms": 920.871,
+    "io": {
+      "read": 120,
+      "write": 3,
+      "other": 233
+    },
+    "directory_subset": {
+      "calls": 56,
+      "ms": 14905
+    }
+  },
+  "burst": {
+    "p50": 11008.822,
+    "p95": 11107.963,
+    "maximum": 11180.792,
+    "window": {
+      "seconds": 214.41,
+      "cpu_core_pct": 1.01,
+      "peak_private_mib": 251.3,
+      "probes": 361,
+      "invisible": 0,
+      "failed": 360,
+      "failed_ge_1900ms": 59,
+      "p95_ok_ms": 0.49,
+      "max_ok_ms": 0.49,
+      "io": {
+        "read": 1932,
+        "write": 234,
+        "other": 5886
+      },
+      "directory_subset": {
+        "calls": 272,
+        "ms": 83625
+      }
+    },
+    "file_ms": [
+      6742,
+      6827
+    ],
+    "file_calls": [
+      22,
+      22
+    ],
+    "busy": [
+      1685,
+      1707
+    ],
+    "ack": [
+      1423,
+      1451
+    ],
+    "receive_ms": [
+      2729,
+      2767
+    ],
+    "publish": [
+      1331,
+      1348
+    ],
+    "execute_end": [
+      16,
+      17
+    ],
+    "holds": 0,
+    "admission_ms": 0
+  },
+  "pause": {
+    "p50": 7040.149,
+    "p95": 7171.09,
+    "maximum": 7203.251,
+    "window": {
+      "seconds": 214.29,
+      "cpu_core_pct": 0.93,
+      "peak_private_mib": 252.4,
+      "probes": 368,
+      "invisible": 0,
+      "failed": 367,
+      "failed_ge_1900ms": 58,
+      "p95_ok_ms": 0.185,
+      "max_ok_ms": 0.185,
+      "io": {
+        "read": 911,
+        "write": 97,
+        "other": 4990
+      },
+      "directory_subset": {
+        "calls": 272,
+        "ms": 83875
+      }
+    },
+    "file_ms": [
+      6752,
+      6859
+    ],
+    "file_calls": [
+      22,
+      22
+    ],
+    "busy": [
+      1686,
+      1710
+    ],
+    "ack": [
+      1426,
+      1449
+    ],
+    "receive_ms": [
+      2734,
+      2792
+    ],
+    "publish": [
+      1334,
+      1351
+    ],
+    "execute_end": [
+      16,
+      19
+    ],
+    "holds": 0,
+    "admission_ms": 0
+  }
+}

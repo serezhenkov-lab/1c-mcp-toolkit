@@ -112,7 +112,8 @@ if(WIN32)
         _CRT_SECURE_NO_WARNINGS
     )
     # Link ws2_32 for cpp-httplib (sockets); iphlpapi for GetAdaptersAddresses (GetLocalAddresses)
-    target_link_libraries(${PROJECT_NAME} PRIVATE ws2_32 iphlpapi)
+    target_sources(${PROJECT_NAME} PRIVATE src/dvc.cpp)
+    target_link_libraries(${PROJECT_NAME} PRIVATE ws2_32 iphlpapi wtsapi32 crypt32 bcrypt ole32 shell32)
 
     # Export symbols for 1C Native API via .def file
     set_target_properties(${PROJECT_NAME} PROPERTIES
@@ -162,7 +163,8 @@ if(MCPHTTPTRANSPORT_SMOKE_TEST)
     target_link_libraries(mcp_smoke_test PRIVATE Threads::Threads)
     if(WIN32)
         # http_transport.cpp (compiled here) calls GetAdaptersAddresses/sockets on Windows
-        target_link_libraries(mcp_smoke_test PRIVATE ws2_32 iphlpapi)
+        target_sources(mcp_smoke_test PRIVATE src/dvc.cpp)
+        target_link_libraries(mcp_smoke_test PRIVATE ws2_32 iphlpapi wtsapi32 crypt32 bcrypt ole32 shell32)
     endif()
     add_executable(mcp_queue_test
         tests/queue_test.cpp
@@ -181,7 +183,8 @@ if(MCPHTTPTRANSPORT_SMOKE_TEST)
         target_compile_options(mcp_queue_test PRIVATE -Wall -Wextra -fexceptions)
     endif()
     if(WIN32)
-        target_link_libraries(mcp_queue_test PRIVATE ws2_32 iphlpapi)
+        target_sources(mcp_queue_test PRIVATE src/dvc.cpp)
+        target_link_libraries(mcp_queue_test PRIVATE ws2_32 iphlpapi wtsapi32 crypt32 bcrypt ole32 shell32)
     endif()
     foreach(test_target mcp_smoke_test mcp_queue_test)
         if(WIN32)

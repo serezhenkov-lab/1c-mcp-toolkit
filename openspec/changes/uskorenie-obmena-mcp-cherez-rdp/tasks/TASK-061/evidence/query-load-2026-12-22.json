@@ -1,0 +1,94 @@
+{
+  "remote": true,
+  "version": "8.3.27.2325",
+  "responses": 62,
+  "idle": {
+    "elapsed_ms": 120078,
+    "cpu_ms": 546.875,
+    "cpu_pct": 0.455,
+    "private_delta_KiB": 11680.0,
+    "probes": 639,
+    "probe_failed": 0,
+    "probe_ms": [
+      0.107,
+      0.137,
+      1.052
+    ]
+  },
+  "timeouts": 7,
+  "first_after_idle_ms": 107.155,
+  "load": {
+    "elapsed_ms": 1906,
+    "cpu_ms": 687.5,
+    "cpu_pct": 36.07,
+    "private_delta_KiB": 32.0,
+    "probes": 10,
+    "probe_failed": 0,
+    "probe_ms": [
+      0.084,
+      33.793,
+      33.793
+    ],
+    "count": 20,
+    "sdk_ms": [
+      97.008,
+      107.155,
+      109.32
+    ]
+  },
+  "peak_sampled_private_MiB": 250.04,
+  "change": {
+    "gap_ms": 40947,
+    "changed": true
+  },
+  "error": 233,
+  "first_after_reconnect_ms": 668.031,
+  "terminal_gap_through_first_ms": 42328,
+  "first_request": {
+    "elapsed_ms": 594,
+    "cpu_ms": 93.75,
+    "cpu_pct": 15.783,
+    "private_delta_KiB": 0.0,
+    "probes": 1,
+    "probe_failed": 1,
+    "probe_ms": []
+  },
+  "resumed": {
+    "elapsed_ms": 4922,
+    "cpu_ms": 1687.5,
+    "cpu_pct": 34.285,
+    "private_delta_KiB": 1036.0,
+    "probes": 24,
+    "probe_failed": 0,
+    "probe_ms": [
+      0.388,
+      74.7,
+      82.618
+    ],
+    "count": 40,
+    "sdk_ms": [
+      103.553,
+      170.918,
+      480.868
+    ]
+  },
+  "last_twenty": {
+    "elapsed_ms": 1969,
+    "cpu_ms": 750.0,
+    "cpu_pct": 38.09,
+    "private_delta_KiB": 1028.0,
+    "probes": 11,
+    "probe_failed": 0,
+    "probe_ms": [
+      0.101,
+      36.032,
+      36.032
+    ],
+    "count": 20,
+    "sdk_ms": [
+      99.149,
+      105.748,
+      109.744
+    ]
+  }
+}

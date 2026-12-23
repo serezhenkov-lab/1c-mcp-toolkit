@@ -1,0 +1,305 @@
+package main
+
+import (
+	"context"
+	"crypto/rand"
+	"crypto/sha256"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"time"
+	"unicode/utf8"
+
+	"github.com/google/uuid"
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+)
+
+// Only local SDK clients need this credential. Never send it over DVC or
+// include it in URLs, discovery, diagnostic replies or logs.
+func dvcLocalToken(root, proxy, binding string) (string, error) {
+	// A binding is immutable and unique in a profile. Never fall back to
+	// the former shared mcp.token, even when upgrading an existing journal.
+	if !dvcUUID(proxy) || !dvcUUID(binding) {
+		return "", errors.New("invalid credential scope")
+	}
+	path := filepath.Join(root, "mcp-"+proxy+"-"+binding+".token")
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+	if err == nil {
+		token := fmt.Sprintf("%x", randKey())
+		_, err = f.WriteString(token)
+		if e := f.Close(); err == nil {
+			err = e
+		}
+		return token, err
+	}
+	if !errors.Is(err, os.ErrExist) {
+		return "", err
+	}
+	if err = plain(path, false); err != nil {
+		return "", err
+	}
+	b, err := os.ReadFile(path)
+	if err != nil || !databaseID.Match(b) {
+		return "", errors.New("invalid local DVC credential")
+	}
+	return string(b), nil
+}
+func randKey() []byte { var b [32]byte; rand.Read(b[:]); return b[:] }
+
+func (r *dvcRoute) status() object {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	out := object{"success": true, "version": 1, "transport": "rdp_dvc", "channel": r.name, "link": r.linkLocked(), "can_dispatch": r.ready, "reason": r.reason}
+	describeProxy(out)
+	return out
+}
+
+func (r *dvcRoute) linkLocked() string {
+	state := "offline"
+	if r.active != nil {
+		state = "online"
+		if r.reason == "syncing" {
+			state = "syncing"
+		}
+	}
+	return state
+}
+
+func (r *dvcRoute) mcpHandler() http.Handler {
+	server := mcp.NewServer(&mcp.Implementation{Name: "toolkit-proxy", Version: proxyVersion}, nil)
+	server.AddReceivingMiddleware(func(next mcp.MethodHandler) mcp.MethodHandler {
+		return func(ctx context.Context, method string, req mcp.Request) (mcp.Result, error) {
+			if call, ok := req.(*mcp.CallToolRequest); ok && method == "tools/call" && call.Params != nil && r.h.monitor != nil {
+				return r.h.monitor.observe(ctx, r.name, r, call, r.h.index, next)
+			}
+			return next(ctx, method, req)
+		}
+	})
+	for _, name := range []string{"execute_query", "get_metadata", "execute_code_operation", "get_operation", "get_operation_by_request_id", "get_channel_status"} {
+		def := r.h.index[name]
+		schema := object{"type": "object", "properties": object{}, "additionalProperties": false}
+		description := "Read the DVC channel status"
+		if def != nil {
+			if err := json.Unmarshal(def.InputSchema, &schema); err != nil {
+				panic(err)
+			}
+			description = def.Description
+		}
+		if name == "execute_query" || name == "get_metadata" || name == "get_operation_by_request_id" {
+			schema["properties"].(object)["request_id"] = object{"type": "string", "minLength": 1, "maxLength": 128}
+			if name == "get_operation_by_request_id" {
+				schema["required"] = []string{"request_id"}
+				description = "Read an existing operation by its original request_id without dispatching a command"
+			}
+		}
+		server.AddTool(&mcp.Tool{Name: name, Description: description, InputSchema: schema}, func(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+			args := object{}
+			if raw := req.Params.Arguments; len(raw) != 0 && (!dvcJSON(raw) || dvcDecode(raw, &args) != nil) {
+				return asMCP(name, failure("invalid_params"))
+			}
+			return asMCP(name, r.invoke(ctx, name, args))
+		})
+	}
+	return mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return server }, &mcp.StreamableHTTPOptions{JSONResponse: true})
+}
+
+func (r *dvcRoute) snapshot(id string) object {
+	var found int
+	err := r.h.j.db.QueryRow("SELECT 1 FROM dvc_delivery WHERE binding=? AND operation=?", r.binding, id).Scan(&found)
+	if err == sql.ErrNoRows {
+		return failure("operation_not_found")
+	}
+	if err != nil {
+		return failure("operation_store_unavailable")
+	}
+	v, e := r.h.j.snapshot(r.name, id)
+	if e != nil {
+		return failure("operation_store_unavailable")
+	}
+	return v
+}
+func (r *dvcRoute) invoke(ctx context.Context, name string, args object) object {
+	if name == "get_channel_status" {
+		return r.status()
+	}
+	if name == "get_operation" {
+		id, _ := args["operation_id"].(string)
+		if !dvcUUID(id) || len(args) != 1 {
+			return failure("operation_not_found")
+		}
+		return r.snapshot(id)
+	}
+	// Only the journalled API may issue code. Waiting is a property of the
+	// caller, not part of the command fingerprint or its start deadline.
+	operation := name == "execute_code_operation"
+	var waitMS int64
+	if operation {
+		if invalid := r.h.index[name].prepare(args); invalid != nil {
+			return invalid
+		}
+		n, ok := integer(args["wait_timeout_ms"])
+		if !ok || n < 0 || n > 30000 {
+			return failure("invalid_wait_timeout")
+		}
+		waitMS = int64(n)
+		code := strings.TrimSpace(args["code"].(string))
+		if code == "" {
+			return failure("invalid_params")
+		}
+		args = object{"request_id": args["request_id"], "code": code, "execution_context": args["execution_context"]}
+		name = "execute_code"
+	}
+	key := uuid.NewString()
+	if v, ok := args["request_id"]; ok {
+		key, _ = v.(string)
+		delete(args, "request_id")
+		if n := utf8.RuneCountInString(key); n == 0 || n > 128 {
+			return failure("invalid_request_id")
+		}
+	} else if name == "get_operation_by_request_id" {
+		return failure("invalid_request_id")
+	}
+	var prior, fp string
+	err := r.h.j.db.QueryRow("SELECT id,fingerprint FROM operations JOIN dvc_delivery ON operation=id WHERE channel=? AND binding=? AND request_key=?", r.name, r.binding, key).Scan(&prior, &fp)
+	if err != nil && err != sql.ErrNoRows {
+		return failure("operation_store_unavailable")
+	}
+	if name == "get_operation_by_request_id" {
+		if len(args) != 0 {
+			return failure("invalid_params")
+		}
+		return r.snapshot(prior)
+	}
+	if !operation && name != "execute_query" && name != "get_metadata" {
+		return failure("tool_unavailable")
+	}
+	if !operation {
+		if invalid := r.h.index[name].prepare(args); invalid != nil {
+			return invalid
+		}
+	}
+	if name == "execute_query" {
+		q, _ := args["query"].(string)
+		if strings.TrimSpace(q) == "" {
+			return failure("invalid_params")
+		}
+		if args["params"] == nil {
+			args["params"] = object{}
+		}
+	}
+	canonical, err := json.Marshal(object{"tool": name, "params": args})
+	if err != nil {
+		return failure("invalid_params")
+	}
+	fingerprint := fmt.Sprintf("%x", sha256.Sum256(canonical))
+	if prior != "" {
+		if fp != fingerprint {
+			return failure("request_conflict")
+		}
+		v := r.snapshot(prior)
+		if operation {
+			return v
+		}
+		if result, ok := v["result"].(object); ok {
+			return result
+		}
+		if v["success"] == true {
+			v["success"] = false
+			if v["error"] == nil {
+				v["error"] = "operation_pending"
+			}
+		}
+		return v
+	}
+	if !r.occupied.CompareAndSwap(false, true) {
+		return failure("channel_busy")
+	}
+	defer r.occupied.Store(false)
+	r.mu.Lock()
+	s := r.active
+	ready := r.ready
+	reason := r.reason
+	r.mu.Unlock()
+	if s == nil {
+		return failure("consumer_unavailable")
+	}
+	if !ready && reason != "channel_busy" {
+		return failure("consumer_unavailable")
+	}
+	if !slices.Contains(s.tools, name) {
+		return failure("tool_unavailable")
+	}
+	ctx, cancel := context.WithTimeout(ctx, 180*time.Second)
+	defer cancel()
+	id := uuid.NewString()
+	c := &dvcCall{key: dvcKey{id, uuid.NewString(), s.gen, fingerprint}, ctx: ctx, request: key, tool: name, done: make(chan object, 1)}
+	if operation {
+		c.reserved = make(chan string, 1)
+	}
+	j := job{id: id, tool: name, args: args, journal: r.h.j}
+	deadline, _ := ctx.Deadline()
+	c.command, err = json.Marshal(struct {
+		Generation string `json:"generation"`
+		dvcKey
+		Job   object `json:"job"`
+		Start int64  `json:"start_ms"`
+	}{s.gen, c.key, j.wire(), max(1, time.Until(deadline).Milliseconds())})
+	if err != nil || len(c.command) > s.w.lim.Request {
+		return failure("message_too_large")
+	}
+	wait := time.NewTimer(5 * time.Second)
+	defer wait.Stop()
+	select {
+	case <-ctx.Done():
+		return failure("timeout")
+	case <-s.stopped:
+		return failure("consumer_unavailable")
+	case <-wait.C:
+		return failure("channel_busy")
+	case s.submit <- c:
+	}
+	if operation {
+		// Once the session accepts the submission it always reports the
+		// reservation before doing I/O. Disconnecting the SDK only ends its wait.
+		if reason := <-c.reserved; reason != "" {
+			return failure(reason)
+		}
+		if waitMS > 0 {
+			timer := time.NewTimer(time.Duration(waitMS) * time.Millisecond)
+			defer timer.Stop()
+			select {
+			case <-timer.C:
+			case <-ctx.Done():
+			case <-s.stopped:
+			case <-c.done:
+			}
+		}
+		return r.snapshot(id)
+	}
+	select {
+	case reply := <-c.done:
+		return reply
+	case <-s.stopped:
+		select {
+		case reply := <-c.done:
+			return reply
+		default:
+		}
+	case <-ctx.Done():
+	}
+	state := r.snapshot(id)
+	if v, ok := state["result"].(object); ok {
+		return v
+	}
+	code := "consumer_unavailable"
+	if ctx.Err() != nil {
+		code = "timeout"
+	}
+	return object{"success": false, "error": code, "operation_id": id, "request_id": key, "status": state["status"]}
+}

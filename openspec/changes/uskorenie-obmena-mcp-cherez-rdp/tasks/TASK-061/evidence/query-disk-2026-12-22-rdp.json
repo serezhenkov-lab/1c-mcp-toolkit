@@ -1,0 +1,50 @@
+[
+  {
+    "mode": "crash",
+    "remote": true,
+    "version": "8.3.27.2325",
+    "restarted": true,
+    "proof": {
+      "executions": 1,
+      "id": "d9627bca-8088-410b-9ba4-220d738f43b4",
+      "hash": "65A3FB744D6B4FCD48EE2B1787AD3101BBCFB121E40C8AB5E67552E27771FC3B"
+    },
+    "recovery": {
+      "gap_ms": 15478,
+      "changed": false,
+      "matched": 3,
+      "rejected": 2
+    },
+    "pending": {
+      "before": 1,
+      "after": 0
+    },
+    "sdk_ms": 17109.093,
+    "sdk_result": "42",
+    "bridge_ms": 16793.081
+  },
+  {
+    "mode": "timeout",
+    "remote": true,
+    "version": "8.3.27.2325",
+    "restarted": false,
+    "proof": {
+      "executions": 1,
+      "id": "1792428e-c75a-451d-ad68-945b8fff334b",
+      "hash": "EF216B45FAEF8A89DC408764E50CA911BD5EE3640C71A207AB4184BE69CF8A34"
+    },
+    "recovery": {
+      "gap_ms": 0,
+      "changed": false,
+      "matched": 3,
+      "rejected": 2
+    },
+    "pending": {
+      "before": 1,
+      "after": 0
+    },
+    "sdk_ms": 180050.956,
+    "sdk_result": "deadline exceeded",
+    "bridge_ms": 180165.493
+  }
+]

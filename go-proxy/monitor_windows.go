@@ -31,6 +31,8 @@ type monitorSettings struct {
 	Labels       map[string]channelInfo `json:"labels,omitempty"`
 }
 type channelInfo struct {
+	dvc        *dvcRoute
+	historyKey string
 	Project    string `json:"project"`
 	Title      string `json:"title"`
 	Ticket     int    `json:"ticket"`
@@ -40,8 +42,10 @@ type channelInfo struct {
 }
 
 type proxyMonitor struct {
+	rdpEnabled    bool
 	autoRegister  bool
 	explicitScope bool
+	configured    map[string]channelInfo
 	labels        map[string]channelInfo
 	channels      map[string]channelInfo
 	lookup        func(string) *lane
@@ -110,13 +114,20 @@ func monitorChannels(cfg settings) (map[string]channelInfo, error) {
 				c.Connection = "http"
 			}
 		}
+		if c.Connection == "rdp_dvc" {
+			// Publish only an actual binding, never a placeholder by name.
+			if !validMonitorInfo(name, c) || file || name == cfg.httpChannel {
+				return nil, errors.New("invalid monitor mapping")
+			}
+			continue
+		}
 		if !validMonitorInfo(name, c) ||
 			(!file && c.Connection != "http") || (file && !slices.Contains([]string{"file", "local", "rdp"}, c.Connection)) {
 			return nil, errors.New("invalid monitor mapping")
 		}
 		scope[name] = c
 	}
-	if len(scope) > 512 {
+	if len(scope) > 512 || len(cfg.Monitor.Channels) > 512 {
 		return nil, errors.New("invalid monitor scope")
 	}
 	for name, c := range scope {
@@ -183,6 +194,8 @@ func startMonitor(cfg settings, lookup func(string) *lane) (*proxyMonitor, error
 		return nil, err
 	}
 	m := &proxyMonitor{host: "127.0.0.1:" + strconv.Itoa(cfg.Port), channels: scope, lookup: lookup, usePassword: cfg.Monitor.UsePassword, configPath: configPath}
+	m.configured = cfg.Monitor.Channels
+	m.rdpEnabled = cfg.RDP
 	m.autoRegister, m.explicitScope = cfg.AutoRegister, cfg.Monitor.Channels != nil
 	m.labels = cfg.Monitor.Labels
 	if m.usePassword {
@@ -295,6 +308,15 @@ func (m *proxyMonitor) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			if !settings && q.Get("channel") != "" && q.Get("channel") != name {
 				continue
 			}
+			if c.dvc != nil {
+				visible[name] = c
+				if !settings {
+					row := c.dvc.monitorView()
+					row["name"], row["info"], row["last"] = name, c, m.history.last(name)
+					rows = append(rows, row)
+				}
+				continue
+			}
 			var state object
 			l := m.lookup(name)
 			if !settings && l != nil {
@@ -315,10 +337,17 @@ func (m *proxyMonitor) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			rows = append(rows, row)
 		}
 		policy := object{"auto_register": m.autoRegister, "visibility": "automatic"}
+		if m.rdpEnabled {
+			policy["rdp_monitor"] = m.usePassword
+		}
 		if m.explicitScope {
 			policy["visibility"] = "allowlist"
-			policy["allowlist_count"] = len(m.channels)
-			if len(m.channels) == 0 {
+			count := len(m.channels)
+			if m.usePassword && m.configured != nil {
+				count = len(m.configured)
+			}
+			policy["allowlist_count"] = count
+			if count == 0 {
 				policy["visibility"] = "empty"
 			}
 		}
@@ -336,6 +365,12 @@ func (m *proxyMonitor) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	result, status := m.history.read(r.Context(), r.URL.Path, q)
+	if status == http.StatusOK && r.URL.Path == "/ui/call" {
+		call := result["call"].(callRecord)
+		if route := m.visible()[call.Channel].dvc; route != nil {
+			result["channel_status"] = route.monitorView()
+		}
+	}
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
 	json.NewEncoder(w).Encode(result)

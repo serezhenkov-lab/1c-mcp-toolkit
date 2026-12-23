@@ -84,10 +84,7 @@ func schemaInstance(v any) any {
 		return v
 	}
 }
-func (d *definition) execute(ctx context.Context, l *lane, j *journal, args object) (object, error) {
-	if args == nil {
-		args = object{}
-	}
+func (d *definition) prepare(args object) object {
 	// The EPF distinguishes a missing optional key from a JSON null.
 	for key, v := range args {
 		if v == nil {
@@ -95,7 +92,7 @@ func (d *definition) execute(ctx context.Context, l *lane, j *journal, args obje
 		}
 	}
 	if err := d.compiled.Validate(schemaInstance(args)); err != nil {
-		return failure("invalid_params: " + err.Error()), nil
+		return failure("invalid_params: " + err.Error())
 	}
 	for key, s := range d.ValidationSchema.Properties {
 		if _, ok := args[key]; !ok && len(s.Default) > 0 {
@@ -103,7 +100,7 @@ func (d *definition) execute(ctx context.Context, l *lane, j *journal, args obje
 			decoder := json.NewDecoder(bytes.NewReader(s.Default))
 			decoder.UseNumber()
 			if err := decoder.Decode(&v); err != nil {
-				return nil, err
+				return failure("invalid_params")
 			}
 			if v != nil {
 				args[key] = v
@@ -111,7 +108,17 @@ func (d *definition) execute(ctx context.Context, l *lane, j *journal, args obje
 		}
 	}
 	if err := normalize(d.Name, args); err != nil {
-		return failure("invalid_params: " + err.Error()), nil
+		return failure("invalid_params: " + err.Error())
+	}
+	return nil
+}
+
+func (d *definition) execute(ctx context.Context, l *lane, j *journal, args object) (object, error) {
+	if args == nil {
+		args = object{}
+	}
+	if invalid := d.prepare(args); invalid != nil {
+		return invalid, nil
 	}
 	switch d.Name {
 	case "get_operation":
@@ -222,7 +229,7 @@ func toolServer(l *lane, j *journal, index map[string]*definition, overview *cha
 		return func(ctx context.Context, method string, req mcp.Request) (mcp.Result, error) {
 			if method == "tools/call" && l.monitor != nil {
 				if call, ok := req.(*mcp.CallToolRequest); ok && call.Params != nil {
-					return l.monitor.observe(ctx, l, call, index, next)
+					return l.monitor.observe(ctx, l.name, nil, call, index, next)
 				}
 			}
 			result, err := next(ctx, method, req)

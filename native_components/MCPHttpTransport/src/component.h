@@ -5,6 +5,9 @@
 #include "IMemoryManager.h"
 #include "http_transport.h"
 #include "file_debug.h"
+#ifdef _WIN32
+#include "dvc.h"
+#endif
 
 #include <string>
 #include <vector>
@@ -83,6 +86,10 @@ private:
         eMethodDrainDebugJournal,
         eMethodStartFileDebug,
         eMethodStartFileDebugAt,
+#ifdef _WIN32
+        eMethodStartDvc, eMethodNextDvc, eMethodReplyDvc, eMethodStopDvc,
+        eMethodMarkDvc,
+#endif
         eMethodLast
     };
 
@@ -111,6 +118,9 @@ private:
     HttpTransport transport_;
     std::mutex file_debug_mutex_;
     FileDebugRelay file_debug_;
+#ifdef _WIN32
+    DvcTransport dvc_;
+#endif
 
     // Property/method name tables
     static const wchar_t* prop_names_en_[];

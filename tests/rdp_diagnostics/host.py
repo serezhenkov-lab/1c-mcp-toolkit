@@ -42,7 +42,14 @@ def read(path):
 def write(path, value):
     tmp = path.with_suffix(".tmp")
     tmp.write_text(json.dumps(value), encoding="utf-8")
-    tmp.replace(path)
+    for attempt in range(21):
+        try:
+            tmp.replace(path)
+            return
+        except PermissionError:
+            if path.name != "summary.json" or attempt == 20:
+                raise
+            time.sleep(.1)
 
 
 async def wait_for(check, seconds, processes):
@@ -346,6 +353,15 @@ async def baseline(call, processes):
     await delivery_faults(call, processes, channel, session)
 
 
+def receipts_complete():
+    con = sqlite3.connect(JOURNAL.as_uri() + "?mode=ro", uri=True)
+    try:
+        return con.execute("SELECT count(*) FROM file_dispatch WHERE tool='execute_query' "
+                           "AND state='finished' AND cleaned=1 AND ack_reaped=1").fetchone()[0] == 41
+    finally:
+        con.close()
+
+
 async def measure_load(call, processes, variant):
     async def control():
         start = time.monotonic()
@@ -354,6 +370,28 @@ async def measure_load(call, processes, variant):
         return round((time.monotonic()-start)*1000)
 
     await control()
+    if variant in ("trace", "control"):
+        for pause in (0, 4):
+            for index in range(20):
+                if pause:
+                    await asyncio.sleep(pause)
+                current = read(EXCHANGE / "100/current.json")["session"]
+                folder = EXCHANGE / "100" / current
+                start = time.monotonic()
+                seen = {}
+                job = asyncio.create_task(control())
+                while not job.done():
+                    for path in folder.iterdir():
+                        ident, _, suffix = path.name.partition(".")
+                        if suffix in ("request.json", "running", "fence.json", "response.json.tmp", "response.json"):
+                            seen.setdefault(ident, {}).setdefault(suffix, round((time.monotonic()-start)*1000))
+                    await asyncio.wait([job], timeout=.05)
+                elapsed = await job
+                record("timing", pause=pause, index=index, sdk_ms=elapsed, files=seen)
+        if variant == "trace":
+            await wait_for(lambda: (ROOT / "trace.json").exists(), 90, processes)
+        await wait_for(receipts_complete, 90, processes)
+        return
     await asyncio.sleep(10)
     (ROOT / "measure").touch()
     await wait_for(lambda: (ROOT / "io.json").exists(), 60, processes)
@@ -540,7 +578,7 @@ if __name__ == "__main__":
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--deadline", action="store_true", help="run test-only 60 second baseline")
     mode.add_argument("--interrupt", choices=["before", "after", "dynamic"], help="recover a single delivery after the MCP timeout")
-    mode.add_argument("--load", choices=["before","after"], help="measure two idle forms and query latency")
+    mode.add_argument("--load", choices=["before","after","trace","control"], help="idle load or TASK-059 series")
     args = parser.parse_args()
     asyncio.run(supervised(args) if args.suite_client else
                 run(args.local_test, args.deadline, args.load, args.interrupt))

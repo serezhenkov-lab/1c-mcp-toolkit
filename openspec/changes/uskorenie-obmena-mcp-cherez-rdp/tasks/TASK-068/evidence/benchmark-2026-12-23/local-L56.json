@@ -1,0 +1,137 @@
+{
+  "label": "local-L56",
+  "warmup_ms": 4896.772,
+  "response_bytes": [
+    94
+  ],
+  "idle": {
+    "seconds": 18.83,
+    "cpu_core_pct": 1.41,
+    "peak_private_mib": 238.1,
+    "probes": 73,
+    "invisible": 0,
+    "failed": 0,
+    "failed_ge_1900ms": 0,
+    "p95_ok_ms": 0.21,
+    "max_ok_ms": 6.998,
+    "io": {
+      "read": 230,
+      "write": 4,
+      "other": 1793
+    },
+    "directory_subset": {
+      "calls": 96,
+      "ms": 52
+    }
+  },
+  "burst": {
+    "p50": 2063.203,
+    "p95": 2079.334,
+    "maximum": 2082.07,
+    "window": {
+      "seconds": 38.61,
+      "cpu_core_pct": 5.06,
+      "peak_private_mib": 245.1,
+      "probes": 148,
+      "invisible": 0,
+      "failed": 0,
+      "failed_ge_1900ms": 0,
+      "p95_ok_ms": 1.403,
+      "max_ok_ms": 50.382,
+      "io": {
+        "read": 1297,
+        "write": 137,
+        "other": 8138
+      },
+      "directory_subset": {
+        "calls": 274,
+        "ms": 173
+      }
+    },
+    "file_ms": [
+      12,
+      15
+    ],
+    "file_calls": [
+      23,
+      23
+    ],
+    "busy": [
+      5,
+      6
+    ],
+    "ack": [
+      1016,
+      1030
+    ],
+    "receive_ms": [
+      4,
+      6
+    ],
+    "publish": [
+      2,
+      2
+    ],
+    "execute_end": [
+      16,
+      23
+    ],
+    "holds": 0,
+    "admission_ms": 181.787
+  },
+  "pause": {
+    "p50": 1103.037,
+    "p95": 1122.016,
+    "maximum": 1135.809,
+    "window": {
+      "seconds": 95.25,
+      "cpu_core_pct": 2.51,
+      "peak_private_mib": 251.1,
+      "probes": 364,
+      "invisible": 0,
+      "failed": 0,
+      "failed_ge_1900ms": 0,
+      "p95_ok_ms": 1.756,
+      "max_ok_ms": 63.806,
+      "io": {
+        "read": 2317,
+        "write": 202,
+        "other": 16577
+      },
+      "directory_subset": {
+        "calls": 594,
+        "ms": 318
+      }
+    },
+    "file_ms": [
+      12,
+      14
+    ],
+    "file_calls": [
+      23,
+      23
+    ],
+    "busy": [
+      4,
+      6
+    ],
+    "ack": [
+      1020,
+      1032
+    ],
+    "receive_ms": [
+      5,
+      6
+    ],
+    "publish": [
+      2,
+      3
+    ],
+    "execute_end": [
+      14,
+      22
+    ],
+    "holds": 0,
+    "admission_ms": 139.993
+  }
+}

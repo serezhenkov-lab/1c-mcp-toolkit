@@ -1,0 +1,108 @@
+{
+  "label": "DVC",
+  "warmup_ms": 246.719,
+  "response_bytes": [
+    78
+  ],
+  "clock_bound_ms": 49.3,
+  "resume_ms": [
+    144.077,
+    196.287,
+    194.297,
+    209.122,
+    209.741,
+    202.454
+  ],
+  "resume_window": {
+    "seconds": 2.95,
+    "cpu_core_pct": 14.31,
+    "peak_private_mib": 145.4,
+    "probes": 12,
+    "invisible": 0,
+    "failed": 0,
+    "failed_ge_1900ms": 0,
+    "p95_ok_ms": 0.125,
+    "max_ok_ms": 0.125,
+    "io": {
+      "read": 37,
+      "write": 57,
+      "other": 1349
+    }
+  },
+  "offline_s": 23.17,
+  "bound_ready_ms": 142.2,
+  "idle": {
+    "seconds": 18.77,
+    "cpu_core_pct": 0.25,
+    "peak_private_mib": 128.8,
+    "probes": 71,
+    "invisible": 0,
+    "failed": 0,
+    "failed_ge_1900ms": 0,
+    "p95_ok_ms": 0.132,
+    "max_ok_ms": 0.474,
+    "io": {
+      "read": 11,
+      "write": 1,
+      "other": 35
+    },
+    "directory_subset": {
+      "calls": 0,
+      "ms": 0
+    }
+  },
+  "burst": {
+    "p50": 202.262,
+    "p95": 216.291,
+    "maximum": 255.224,
+    "window": {
+      "seconds": 3.75,
+      "cpu_core_pct": 16.25,
+      "peak_private_mib": 128.8,
+      "probes": 15,
+      "invisible": 0,
+      "failed": 0,
+      "failed_ge_1900ms": 0,
+      "p95_ok_ms": 0.129,
+      "max_ok_ms": 0.129,
+      "io": {
+        "read": 60,
+        "write": 93,
+        "other": 2555
+      },
+      "directory_subset": {
+        "calls": 0,
+        "ms": 0
+      }
+    },
+    "holds": 0,
+    "admission_ms": 0
+  },
+  "pause": {
+    "p50": 253.627,
+    "p95": 283.571,
+    "maximum": 344.611,
+    "window": {
+      "seconds": 80.98,
+      "cpu_core_pct": 1.49,
+      "peak_private_mib": 136.9,
+      "probes": 303,
+      "invisible": 0,
+      "failed": 0,
+      "failed_ge_1900ms": 0,
+      "p95_ok_ms": 0.133,
+      "max_ok_ms": 23.975,
+      "io": {
+        "read": 1170,
+        "write": 230,
+        "other": 3702
+      },
+      "directory_subset": {
+        "calls": 0,
+        "ms": 0
+      }
+    },
+    "holds": 0,
+    "admission_ms": 0
+  }
+}

@@ -13,6 +13,7 @@ $manifest = Get-Content -LiteralPath "$root\manifest.json" -Raw | ConvertFrom-Js
 $files = @('1Cv8.1CD','Toolkit.epf','Legacy.epf','StandUserCheck.epf')
 if ($run.deadline) { $files += 'Probe.epf' }
 if ($run.load -eq 'before') { $files += 'Baseline.epf' }
+if ($run.load -eq 'trace') { $files += 'Trace.epf' }
 foreach ($file in $files) {
     Copy-Item -LiteralPath "$root\$file" -Destination "$work\$file"
     if ((Get-FileHash -LiteralPath "$work\$file").Hash -ne $manifest.files.$file) { throw "Checksum mismatch $file" }
@@ -103,7 +104,12 @@ function Read-StandIO {
 $children = @()
 try {
     Test-StandTime 'first'
-    if ($run.load) {
+    if ($run.load -eq 'trace') {
+        $started = [DateTime]::UtcNow
+        $children += Start-StandForm '100' 'Trace.epf'
+    } elseif ($run.load -eq 'control') {
+        $children += Start-StandForm '100' 'Toolkit.epf'
+    } elseif ($run.load) {
         $epf = if ($run.load -eq 'before') {'Baseline.epf'} else {'Toolkit.epf'}
         $children += Start-StandForm '100' $epf
         $children += Start-StandForm '100' $epf
@@ -116,13 +122,22 @@ try {
         $children += Start-StandForm '101' 'Toolkit.epf'
     }
     Write-StandSnapshot 'ready' @{id=$run.id;version=$version;userChecked=$true;remote=$remote}
-    $limit = [DateTime]::UtcNow.AddMinutes(25)
+    $limit = [DateTime]::UtcNow.AddMinutes(45)
     $promptShown = $false
     while ([DateTime]::UtcNow -lt $limit) {
         Start-Sleep -Seconds 2
         Assert-StandClients
         try {
             if ([IO.File]::Exists("$root\stop")) {break}
+            if ($run.load -eq 'trace' -and ![IO.File]::Exists("$root\trace.json")) {
+                $trace = @(Get-ChildItem -LiteralPath $env:TEMP -Filter 'Toolkit059-*.json' -File |
+                    Where-Object { $_.LastWriteTimeUtc -ge $started })
+                if ($trace.Count -gt 1) { throw 'Ambiguous trace' }
+                if ($trace.Count -eq 1) {
+                    Copy-Item -LiteralPath $trace[0].FullName -Destination "$root\trace.tmp"
+                    [IO.File]::Move("$root\trace.tmp","$root\trace.json")
+                }
+            }
             if ($remote -and !$promptShown -and [IO.File]::Exists("$root\disconnect.json") -and
                 ![IO.File]::Exists("$root\second.source") -and ![IO.File]::Exists("$root\second.moved")) {
                 $signal = [IO.File]::ReadAllText("$root\disconnect.json") | ConvertFrom-Json

@@ -1,0 +1,726 @@
+package main
+
+import (
+	"context"
+	"crypto/sha256"
+	"crypto/subtle"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"net/url"
+	"os"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/google/uuid"
+)
+
+// DVC has its own protected MCP handlers. A legacy poll, host or file
+// registration must never obtain a pointer to a DVC queue or journal.
+type dvcHub struct {
+	monitor     *proxyMonitor
+	router      *sync.Mutex
+	lanes       map[string]*lane
+	registry    *channelRegistry
+	index       map[string]*definition
+	routes      map[string]*dvcRoute
+	proxy, root string
+	j           *journal
+	memory      atomic.Int64
+}
+type dvcRoute struct {
+	token                  string
+	h                      *dvcHub
+	name                   string
+	binding, principal, db string
+	handler                http.Handler
+	mu                     sync.Mutex
+	active                 *dvcSession
+	ready                  bool
+	occupied               atomic.Bool
+	reason                 string
+	stage                  string
+	seen                   time.Time
+}
+type dvcSession struct {
+	route   *dvcRoute
+	w       *dvcWire
+	gen     string
+	tools   []string
+	submit  chan *dvcCall
+	stopped chan struct{}
+	current *dvcCall
+	failure string
+}
+type dvcHello struct {
+	Minor     *int      `json:"minor"`
+	Caps      []string  `json:"caps"`
+	Required  []string  `json:"required"`
+	Tools     []string  `json:"tools"`
+	Limits    dvcLimits `json:"limits"`
+	Binding   string    `json:"binding_id"`
+	Principal string    `json:"principal_id"`
+	DB        string    `json:"database_id"`
+	Channel   string    `json:"channel"`
+	Session   string    `json:"session"`
+	Instance  string    `json:"instance"`
+	Attempt   string    `json:"attempt"`
+	Resume    *bool     `json:"resume"`
+}
+type dvcKey struct {
+	Operation string `json:"operation_id"`
+	Delivery  string `json:"delivery_id"`
+	Origin    string `json:"origin"`
+	FP        string `json:"fp"`
+}
+type dvcMessage struct {
+	Generation string `json:"generation"`
+	dvcKey
+	Binding string          `json:"binding_id"`
+	Proxy   string          `json:"proxy_id"`
+	Pending *dvcKey         `json:"pending"`
+	Digest  string          `json:"digest"`
+	Body    json.RawMessage `json:"body"`
+	State   string          `json:"state"`
+	Nonce   string          `json:"nonce"`
+	Code    string          `json:"code"`
+}
+type dvcCall struct {
+	key           dvcKey
+	request, tool string
+	command       []byte
+	reserved      chan string
+	done          chan object
+	ctx           context.Context
+}
+
+var dvcCaps = []string{"binding", "journal", "resume", "approval"}
+var dvcName = regexp.MustCompile("^[A-Za-z0-9_-]{1,64}$")
+
+func dvcUUID(v string) bool { return canonical(v) && v != uuid.Nil.String() }
+func (m *dvcHello) negotiate() string {
+	if m.Minor == nil || *m.Minor != 0 {
+		return "incompatible_version"
+	}
+	if !validChannel.MatchString(m.Channel) || !databaseID.MatchString(m.DB) || m.Resume == nil {
+		return "access_denied"
+	}
+	for _, v := range []string{m.Binding, m.Principal, m.Instance, m.Session, m.Attempt} {
+		if !dvcUUID(v) {
+			return "access_denied"
+		}
+	}
+	for _, list := range [][]string{m.Caps, m.Required, m.Tools} {
+		if len(list) == 0 || len(list) > 32 {
+			return "protocol_error"
+		}
+		for i, v := range list {
+			if !dvcName.MatchString(v) || slices.Contains(list[:i], v) {
+				return "protocol_error"
+			}
+		}
+	}
+	for _, v := range dvcCaps {
+		if !slices.Contains(m.Caps, v) {
+			return "missing_capability"
+		}
+	}
+	for _, v := range m.Required {
+		if !slices.Contains(dvcCaps, v) {
+			return "missing_capability"
+		}
+	}
+	if !m.Limits.negotiate() {
+		return "limits_mismatch"
+	}
+	m.Tools = slices.DeleteFunc(m.Tools, func(v string) bool {
+		return v != "execute_query" && v != "get_metadata" && v != "execute_code"
+	})
+	if len(m.Tools) == 0 {
+		return "tool_unavailable"
+	}
+	return ""
+}
+
+const dvcSchema = `
+ CREATE TABLE IF NOT EXISTS dvc_profile(singleton INTEGER PRIMARY KEY CHECK(singleton=1),id TEXT NOT NULL);
+ CREATE TABLE IF NOT EXISTS dvc_binding(
+  name TEXT PRIMARY KEY COLLATE NOCASE,binding TEXT UNIQUE NOT NULL,principal TEXT NOT NULL,
+  db TEXT NOT NULL,generation TEXT NOT NULL,bound INTEGER NOT NULL DEFAULT 0);
+ CREATE TABLE IF NOT EXISTS dvc_delivery(
+  operation TEXT PRIMARY KEY, binding TEXT NOT NULL, delivery TEXT NOT NULL UNIQUE,
+  origin TEXT NOT NULL, digest TEXT);
+ CREATE UNIQUE INDEX IF NOT EXISTS dvc_one_pending ON dvc_delivery(binding) WHERE digest IS NULL;`
+
+// Disabling the listener must not let a legacy transport claim a DVC name.
+// Read only names, without starting DVC or mutating its recovery state.
+func (cfg *settings) reserveDormantDVC() error {
+	if cfg.RDP {
+		return nil
+	}
+	path, err := filepath.Abs(filepath.Join(filepath.Dir(cfg.journal), "rdp", "operations.sqlite3"))
+	if err != nil {
+		return err
+	}
+	if _, err := os.Stat(path); os.IsNotExist(err) {
+		return nil
+	} else if err != nil {
+		return err
+	}
+	u := url.URL{Scheme: "file", Path: "/" + filepath.ToSlash(path), RawQuery: "mode=ro"}
+	db, err := sql.Open("sqlite", u.String())
+	if err != nil {
+		return err
+	}
+	defer db.Close()
+	rows, err := db.Query("SELECT name FROM dvc_binding")
+	if err != nil {
+		return fmt.Errorf("cannot verify reserved DVC names: %w", err)
+	}
+	defer rows.Close()
+	cfg.dormantDVC = make(map[string]bool)
+	for rows.Next() {
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			return err
+		}
+		cfg.dormantDVC[strings.ToLower(name)] = true
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	for _, name := range append(slices.Clone(cfg.Channels), cfg.httpChannel) {
+		if cfg.dormantDVC[strings.ToLower(name)] {
+			return errors.New("channel reserved by disabled DVC profile")
+		}
+	}
+	return nil
+}
+
+func openDVC(cfg settings, router *sync.Mutex, lanes map[string]*lane, r *channelRegistry, index map[string]*definition) (*dvcHub, error) {
+	root := filepath.Join(filepath.Dir(cfg.journal), "rdp")
+	if err := privateMonitorDir(root); err != nil {
+		return nil, err
+	}
+	j, err := openJournal(filepath.Join(root, "operations.sqlite3"))
+	if err != nil {
+		return nil, err
+	}
+	j.interval = time.Duration(cfg.JournalCleanupInterval)
+	h := &dvcHub{router: router, lanes: lanes, registry: r, index: index, routes: map[string]*dvcRoute{}, j: j}
+	if err = h.load(root); err != nil {
+		j.close()
+		return nil, err
+	}
+	return h, nil
+}
+func (h *dvcHub) load(root string) error {
+	var err error
+	h.root = root
+	db := h.j.db
+	if _, err = db.Exec(dvcSchema); err != nil {
+		return err
+	}
+	if _, err = db.Exec("INSERT OR IGNORE INTO dvc_profile VALUES(1,?)", uuid.NewString()); err != nil {
+		return err
+	}
+	if err = db.QueryRow("SELECT id FROM dvc_profile WHERE singleton=1").Scan(&h.proxy); err != nil || !dvcUUID(h.proxy) {
+		return errors.New("invalid DVC profile")
+	}
+	if h.registry != nil {
+		h.registry.mu.Lock()
+		defer h.registry.mu.Unlock()
+	}
+	h.router.Lock()
+	defer h.router.Unlock()
+	rows, err := db.Query("SELECT name,binding,principal,db FROM dvc_binding")
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var m dvcHello
+		if err = rows.Scan(&m.Channel, &m.Binding, &m.Principal, &m.DB); err != nil {
+			return err
+		}
+		if !validChannel.MatchString(m.Channel) || !databaseID.MatchString(m.DB) || !dvcUUID(m.Binding) || !dvcUUID(m.Principal) || h.conflict(m.Channel) {
+			return errors.New("invalid or conflicting DVC channel")
+		}
+		if _, err := h.install(m, ""); err != nil {
+			return err
+		}
+	}
+	if h.registry != nil {
+		h.registry.dvc = h
+	}
+	return rows.Err()
+}
+func (h *dvcHub) conflict(name string) bool {
+	if h.registry != nil {
+		if _, ok := h.registry.bindings[strings.ToLower(name)]; ok {
+			return true
+		}
+	}
+	for key := range h.lanes {
+		if strings.EqualFold(name, key) {
+			return true
+		}
+	}
+	return false
+}
+func (h *dvcHub) install(m dvcHello, generation string) (*dvcRoute, error) {
+	token, err := dvcLocalToken(h.root, h.proxy, m.Binding)
+	if err != nil {
+		return nil, err
+	}
+	if generation != "" {
+		if _, err := h.j.db.Exec("INSERT INTO dvc_binding(name,binding,principal,db,generation) VALUES(?,?,?,?,?)", m.Channel, m.Binding, m.Principal, m.DB, generation); err != nil {
+			return nil, err
+		}
+	}
+	r := &dvcRoute{h: h, name: m.Channel, binding: m.Binding, principal: m.Principal, db: m.DB, reason: "consumer_unavailable", stage: "offline"}
+	r.token = token
+	r.handler = r.mcpHandler()
+	h.routes[strings.ToLower(m.Channel)] = r
+	if h.monitor != nil {
+		h.monitor.includeDVC(r)
+	}
+	return r, nil
+}
+
+func (h *dvcHub) route(name string, w http.ResponseWriter, req *http.Request) bool {
+	// On the monitor endpoints "channel" is a filter, not an MCP route.
+	// Leave authorization and visibility to proxyMonitor, including login.
+	if req.URL.Path == "/ui" || strings.HasPrefix(req.URL.Path, "/ui/") {
+		return false
+	}
+	h.router.Lock()
+	r := h.routes[strings.ToLower(name)]
+	h.router.Unlock()
+	if r == nil {
+		return false
+	}
+	if req.URL.Path != "/mcp" || r.name != name || len(req.Header.Values("Authorization")) != 1 || subtle.ConstantTimeCompare([]byte(req.Header.Get("Authorization")), []byte("Bearer "+r.token)) != 1 {
+		http.NotFound(w, req)
+		return true
+	}
+	r.handler.ServeHTTP(w, req)
+	return true
+}
+
+// Lock ordering matches channelRegistry.attach. Registration never replaces
+// a routing entry (including a case-only collision or a cached MCP server).
+func (h *dvcHub) attach(m dvcHello, s *dvcSession) string {
+	if h.registry != nil {
+		h.registry.mu.Lock()
+		defer h.registry.mu.Unlock()
+	}
+	h.router.Lock()
+	defer h.router.Unlock()
+	r := h.routes[strings.ToLower(m.Channel)]
+	if r == nil {
+		if *m.Resume || len(h.routes) >= maxBindings || h.conflict(m.Channel) {
+			return "access_denied"
+		}
+		for _, existing := range h.routes {
+			if existing.binding == m.Binding {
+				return "access_denied"
+			}
+		}
+		var err error
+		r, err = h.install(m, s.gen)
+		if err != nil {
+			return "storage_unavailable"
+		}
+	} else if r.binding != m.Binding || r.principal != m.Principal || r.name != m.Channel || r.db != m.DB {
+		return "access_denied"
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.active != nil {
+		return "channel_busy"
+	}
+	if err := requireTransition(h.j.db.Exec("UPDATE dvc_binding SET generation=? WHERE binding=? AND (bound=0 OR ?)", s.gen, m.Binding, *m.Resume)); err != nil {
+		return "access_denied"
+	}
+	r.active = s
+	r.stage, r.seen = "syncing", time.Now()
+	r.reason = "syncing"
+	r.ready = false
+	s.route = r
+	return ""
+}
+func (s *dvcSession) release() {
+	r := s.route
+	if s.current != nil {
+		r.h.j.abandon(s.current.key.Operation, "reconciling")
+		s.record(callEvent{Stage: "delivery_unknown"})
+		if s.failure == "" {
+			s.failure = "reconciliation_required"
+		}
+	}
+	r.mu.Lock()
+	if r.active == s {
+		r.active = nil
+		r.ready = false
+		r.reason = "consumer_unavailable"
+		r.stage = "offline"
+		if s.failure != "" {
+			r.reason = s.failure
+		}
+	}
+	close(s.stopped)
+	r.mu.Unlock()
+}
+func dvcFailure(code string) string {
+	switch code {
+	case "reconciliation_required", "storage_unavailable", "protocol_error", "stale_generation", "access_denied":
+		return code
+	}
+	return "protocol_error"
+}
+
+func (s *dvcSession) error(code string) {
+	m := object{"code": code}
+	if s.route != nil {
+		s.failure = dvcFailure(code)
+		m["generation"] = s.gen
+	}
+	s.w.send(dError, m)
+}
+func (s *dvcSession) signal(kind byte) error { return s.w.send(kind, object{"generation": s.gen}) }
+
+func (h *dvcHub) serve(ctx context.Context, p dvcStream) {
+	w := &dvcWire{pipe: p, lim: dvcMax, memory: &h.memory}
+	s := &dvcSession{w: w, gen: uuid.NewString(), submit: make(chan *dvcCall), stopped: make(chan struct{})}
+	until := time.Now().Add(10 * time.Second)
+	kind, raw, err := w.read(until)
+	var m dvcHello
+	if err != nil || kind != dHello || !dvcShape(kind, raw) || dvcDecode(raw, &m) != nil {
+		s.error("protocol_error")
+		return
+	}
+	if why := m.negotiate(); why != "" {
+		s.error(why)
+		return
+	}
+	s.tools = m.Tools
+	if why := h.attach(m, s); why != "" {
+		s.error(why)
+		return
+	}
+	defer s.release()
+	if w.send(dWelcome, object{"generation": s.gen, "binding_id": m.Binding, "attempt": m.Attempt, "proxy_id": h.proxy,
+		"minor": 0, "caps": dvcCaps, "required": dvcCaps, "tools": s.tools, "limits": m.Limits}) != nil {
+		return
+	}
+	w.lim = m.Limits
+	kind, raw, err = w.read(until)
+	var bound dvcMessage
+	if err != nil || kind != dBound || !dvcShape(kind, raw) || dvcDecode(raw, &bound) != nil || bound.Binding != m.Binding || bound.Proxy != h.proxy || bound.Generation != s.gen || (!*m.Resume && bound.Pending != nil) {
+		s.error("access_denied")
+		return
+	}
+	if requireTransition(h.j.db.Exec("UPDATE dvc_binding SET bound=1 WHERE binding=? AND generation=?", m.Binding, s.gen)) != nil {
+		s.error("storage_unavailable")
+		return
+	}
+	if !s.sync(bound.Pending) {
+		return
+	}
+	s.loop(ctx)
+}
+
+func (s *dvcSession) sync(pending *dvcKey) bool {
+	var k dvcKey
+	db := s.route.h.j.db
+	err := db.QueryRow("SELECT operation,delivery,origin,fingerprint FROM dvc_delivery JOIN operations ON operation=id WHERE binding=? AND digest IS NULL", s.route.binding).Scan(&k.Operation, &k.Delivery, &k.Origin, &k.FP)
+	switch {
+	case err == sql.ErrNoRows && pending == nil:
+		var blocked bool
+		if db.QueryRow("SELECT EXISTS(SELECT 1 FROM operations WHERE channel=? AND state='unknown')", s.route.name).Scan(&blocked) != nil || blocked {
+			s.error("reconciliation_required")
+			return false
+		}
+		return s.signal(dSynced) == nil
+	case err == sql.ErrNoRows:
+		k = *pending
+		var ok int
+		if db.QueryRow("SELECT 1 FROM dvc_delivery JOIN operations ON operation=id WHERE binding=? AND operation=? AND delivery=? AND origin=? AND fingerprint=?", s.route.binding, k.Operation, k.Delivery, k.Origin, k.FP).Scan(&ok) != nil {
+			s.error("reconciliation_required")
+			return false
+		}
+	case err != nil || pending != nil && *pending != k:
+		s.error("reconciliation_required")
+		return false
+	}
+	s.current = &dvcCall{key: k}
+	return s.w.send(dResume, struct {
+		Generation string `json:"generation"`
+		dvcKey
+	}{s.gen, k}) == nil
+}
+
+// The event loop is the only writer. Reader exit is joined before the lane
+// becomes available for another generation.
+func (s *dvcSession) loop(ctx context.Context) {
+	inbox := make(chan dvcPacket)
+	done := make(chan struct{})
+	stopped := make(chan struct{})
+	go func() {
+		defer close(stopped)
+		for {
+			k, b, e := s.w.read(time.Now().Add(30 * time.Second))
+			select {
+			case inbox <- dvcPacket{k, b, e}:
+			case <-done:
+				return
+			}
+			if e != nil {
+				return
+			}
+		}
+	}()
+	defer func() { close(done); s.w.pipe.Close(); <-stopped }()
+	ping := time.NewTicker(10 * time.Second)
+	defer ping.Stop()
+	last := time.Now()
+	var nonce string
+	var next chan *dvcCall
+	shutdown := ctx.Done()
+	var closing <-chan time.Time
+	for {
+		select {
+		case <-shutdown:
+			shutdown = nil
+			next = nil
+			s.route.setState("stopping", "stopping")
+			if s.signal(dClose) != nil {
+				return
+			}
+			closing = time.After(5 * time.Second)
+		case <-closing:
+			return
+		case <-ping.C:
+			if time.Since(last) >= 10*time.Second && nonce == "" {
+				nonce = uuid.NewString()
+				if s.w.send(dPing, object{"generation": s.gen, "nonce": nonce}) != nil {
+					return
+				}
+			}
+		case c := <-next:
+			reason := "timeout"
+			if c.ctx.Err() == nil {
+				reason = s.reserve(c)
+			}
+			if c.reserved != nil {
+				c.reserved <- reason
+			}
+			if reason != "" {
+				c.done <- failure(reason)
+				continue
+			}
+			s.current = c
+			next = nil
+			s.route.setState("dispatched", "channel_busy")
+			s.record(callEvent{Stage: "queued", Operation: c.key.Operation, OperationState: "queued"})
+			if s.w.write(dRequest, c.command) != nil {
+				return
+			}
+			s.record(callEvent{Stage: "dispatched"})
+		case packet := <-inbox:
+			if packet.err != nil {
+				if errors.Is(packet.err, errFragment) || errors.Is(packet.err, errDVCSize) || errors.Is(packet.err, errDVCProtocol) {
+					s.error(packet.err.Error())
+				}
+				return
+			}
+			var m dvcMessage
+			if !dvcShape(packet.kind, packet.raw) || dvcDecode(packet.raw, &m) != nil {
+				s.error("protocol_error")
+				return
+			}
+			if m.Generation != s.gen {
+				s.error("stale_generation")
+				return
+			}
+			last = time.Now()
+			s.route.contact(last)
+			switch packet.kind {
+			case dPing:
+				if !dvcUUID(m.Nonce) || s.w.send(dPong, object{"generation": s.gen, "nonce": m.Nonce}) != nil {
+					return
+				}
+			case dPong:
+				if nonce == "" || nonce != m.Nonce {
+					return
+				}
+				nonce = ""
+			case dReady:
+				if closing != nil {
+					continue
+				}
+				if s.current != nil || next != nil {
+					s.error("protocol_error")
+					return
+				}
+				next = s.submit
+				s.route.setState("idle", "")
+			case dState:
+				if s.current == nil || s.current.key != m.dvcKey {
+					s.error("reconciliation_required")
+					return
+				}
+				switch m.State {
+				case "accepted": // Acceptance alone does not mean execution.
+				case "awaiting_approval", "running":
+					seq := 2
+					if m.State == "awaiting_approval" {
+						seq = 1
+					}
+					if err := requireTransition(s.route.h.j.db.Exec(
+						"UPDATE operations SET state=?,event_seq=?,updated=unixepoch('subsec') WHERE id=? AND state IN ('queued','awaiting_approval','unknown') AND event_seq<? AND (tool='execute_code' OR ?=2)",
+						m.State, seq, m.Operation, seq, seq)); err != nil {
+						s.error("storage_unavailable")
+						return
+					}
+					s.route.setState(m.State, "channel_busy")
+					s.record(lifecycleEvent(object{"lifecycle_event": m.State}))
+				default:
+					s.error("reconciliation_required")
+					return
+				}
+			case dResult:
+				if s.current == nil || m.dvcKey != s.current.key {
+					s.error("reconciliation_required")
+					return
+				}
+				out, err := s.save(m, packet.raw)
+				if err != nil {
+					s.error("reconciliation_required")
+					return
+				}
+				s.record(receiptEvent(out))
+				s.route.setState("received", "channel_busy")
+				if s.current.done != nil {
+					s.current.done <- out
+				}
+				s.current = nil
+				if s.w.send(dAck, struct {
+					Generation string `json:"generation"`
+					dvcKey
+					Digest string `json:"digest"`
+				}{s.gen, m.dvcKey, m.Digest}) != nil {
+					return
+				}
+				if out["lifecycle_outcome"] == "unknown" {
+					s.error("reconciliation_required")
+					return
+				}
+				if closing == nil && s.signal(dSynced) != nil {
+					return
+				}
+			case dClosed:
+				if closing == nil {
+					s.error("protocol_error")
+				}
+				return
+			case dClose:
+				s.signal(dClosed)
+				return
+			case dError:
+				s.failure = dvcFailure(m.Code)
+				return
+			default:
+				s.error("protocol_error")
+				return
+			}
+		}
+	}
+}
+func (r *dvcRoute) setState(stage, reason string) {
+	r.mu.Lock()
+	r.stage = stage
+	r.ready = reason == ""
+	r.reason = reason
+	r.mu.Unlock()
+}
+
+func (s *dvcSession) reserve(c *dvcCall) string {
+	tx, err := s.route.h.j.db.Begin()
+	if err != nil {
+		return "operation_store_unavailable"
+	}
+	defer tx.Rollback()
+	u, err := measure(tx)
+	var pending int64
+	if err != nil || u.reason() != "" || tx.QueryRow("SELECT count(*) FROM dvc_delivery WHERE digest IS NULL").Scan(&pending) != nil ||
+		u.payload+pending*int64(dvcMax.Result)+int64(s.w.lim.Result) > payloadLimit {
+		return "operation_store_unavailable"
+	}
+	k := c.key
+	_, err = tx.Exec("INSERT INTO operations(id,channel,request_key,fingerprint,tool,state,created,updated) VALUES(?,?,?,?,?,'queued',unixepoch('subsec'),unixepoch('subsec'))",
+		k.Operation, s.route.name, c.request, k.FP, c.tool)
+	if err != nil {
+		return "operation_store_unavailable"
+	}
+	_, err = tx.Exec("INSERT INTO dvc_delivery(operation,binding,delivery,origin) VALUES(?,?,?,?)", k.Operation, s.route.binding, k.Delivery, k.Origin)
+	if err != nil || tx.Commit() != nil {
+		return "operation_store_unavailable"
+	}
+	return ""
+}
+
+func (s *dvcSession) save(m dvcMessage, raw []byte) (object, error) {
+	if len(m.Body) > s.w.lim.Result || len(raw)-len(m.Body) > 4096 || fmt.Sprintf("%x", sha256.Sum256(m.Body)) != m.Digest {
+		return nil, errDVCProtocol
+	}
+	var out object
+	if dvcDecode(m.Body, &out) != nil || out["id"] != m.Operation || out["lifecycle_event"] != nil {
+		return nil, errDVCProtocol
+	}
+	if _, ok := out["success"].(bool); !ok {
+		return nil, errDVCProtocol
+	}
+	delete(out, "id")
+	tx, err := s.route.h.j.db.Begin()
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+	var digest sql.NullString
+	if err = tx.QueryRow("SELECT digest FROM dvc_delivery WHERE binding=? AND operation=? AND delivery=? AND origin=?", s.route.binding, m.Operation, m.Delivery, m.Origin).Scan(&digest); err != nil {
+		return nil, err
+	}
+	if digest.Valid {
+		if digest.String != m.Digest {
+			return nil, errDVCProtocol
+		}
+		return out, nil
+	}
+	// A denial is final without a running event. Never infer approval from a
+	// success response for a command that is still awaiting a decision.
+	rejected := out["success"] == false && out["lifecycle_outcome"] == "rejected"
+	if err = requireTransition(tx.Exec("UPDATE operations SET state='running' WHERE id=? AND fingerprint=? AND (state IN ('running','unknown') OR (state='queued' AND tool<>'execute_code') OR (? AND state IN ('queued','awaiting_approval')))", m.Operation, m.FP, rejected)); err != nil {
+		return nil, err
+	}
+	if err = finishOperation(tx, m.Operation, out); err != nil {
+		return nil, err
+	}
+	// finishOperation can report success while saving only result_storage_quota.
+	// ACK requires a stored response, not merely a successful transaction.
+	if err = requireTransition(tx.Exec("UPDATE dvc_delivery SET digest=? WHERE operation=? AND digest IS NULL AND EXISTS (SELECT 1 FROM operations WHERE id=? AND result IS NOT NULL)", m.Digest, m.Operation, m.Operation)); err != nil {
+		return nil, err
+	}
+	if err = tx.Commit(); err != nil {
+		return nil, err
+	}
+	return out, nil
+}

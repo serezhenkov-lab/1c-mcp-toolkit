@@ -59,6 +59,7 @@ func (v *cleanupInterval) UnmarshalJSON(raw []byte) error {
 }
 
 type settings struct {
+	RDP                    bool              `json:"rdp_dvc,omitempty"`
 	DiscoveryChannels      []string          `json:"mcp_discovery_channels"`
 	AutoRegister           bool              `json:"auto_register,omitempty"`
 	Monitor                monitorSettings   `json:"monitor"`
@@ -76,6 +77,7 @@ type settings struct {
 	fileDebugEndpoints     map[string]fileDebugEndpoint
 	httpChannel            string
 	exchange, journal      string
+	dormantDVC             map[string]bool
 }
 
 func defaultSettings() settings {

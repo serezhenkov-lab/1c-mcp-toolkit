@@ -2,6 +2,10 @@
 const $ = s => document.querySelector(s);
 const view = $('#view'), login = $('#login'), health = $('#health');
 const labels = {
+  rdp_dvc:'Виртуальный канал RDP',bound:'Привязан',online:'На связи',offline:'Нет связи',syncing:'Сверка состояния',stopping:'Остановка прокси',
+  channel_busy:'Канал занят',reconnect_rdp:'Проверьте подключение RDP и форму 1С',check_approval:'Проверьте запрос подтверждения в 1С',
+  reconciliation_required:'Нужна сверка результата',storage_unavailable:'Хранилище недоступно',protocol_error:'Ошибка протокола',
+  stale_generation:'Соединение устарело',access_denied:'Доступ запрещён',message_too_large:'Превышен размер сообщения',operation_pending:'Итог ещё не получен',
   configured:'Постоянный',dynamic:'Временный',legacy:'HTTP без регистрации',skew:'Расхождение часов',
   idle:'Свободна',polling:'Опрашивает прокси',waiting_executor:'Ожидает исполнителя',busy:'Занята',paused:'Пауза',awaiting_approval:'Ждёт подтверждения',
   compatible:'Совместимо',not_advertised:'Возможности не заявлены',unsupported_protocol:'Протокол не поддерживается',
@@ -89,6 +93,11 @@ function coverage(d) {
     d.partial ? el('p','warn','Начало периода выходит за границу сохранённой истории.') : null);
 }
 function visibility(policy) {
+  const rdp=policy.rdp_monitor===false?' Для просмотра виртуальных каналов RDP включите пароль монитора.':
+    policy.rdp_monitor?(policy.visibility==='automatic'?' Также видны привязки RDP этого профиля.':' Для виртуального канала RDP укажите connection = rdp_dvc.'):'';
+  return scopeHint(policy)+rdp;
+}
+function scopeHint(policy) {
   if(policy.visibility==='empty') return 'Список monitor.channels пуст. Чтобы увидеть канал, добавьте его имя в этот список в конфигурации прокси.';
   if(policy.visibility==='allowlist') return 'Видны только имена из monitor.channels. Подключение формы не добавляет имя в этот список.';
   return policy.auto_register?'Видны постоянные каналы и временные каналы с действующей регистрацией.':'Видны постоянные каналы из конфигурации и параметров запуска прокси.';
@@ -111,6 +120,15 @@ function formTable(forms) {
       clock?el('div','',ms(clock.round_trip_ms),clock.age_seconds==null?null:small('Замер '+Math.floor(clock.age_seconds)+' с назад')):'—'];
   }));
 }
+function dispatch(c) {
+  return c.can_dispatch?'Выдача доступна':'Выдача приостановлена';
+}
+function dvcFacts(c) {
+  return facts({
+    'Протокол':'RDP DVC · v'+c.version,'Связь с 1С':badge(c.link),'Последний контакт · UTC':date(c.lastSeen),
+    'Допуск':dispatch(c),'Этап':label(c.stage),'Ограничение':c.reason?label(c.reason):'Нет','Что делать':label(c.action)
+  });
+}
 function channels(d,p) {
   const rows=d.channels.sort((a,b)=>a.name.localeCompare(b.name));
   const result=el('section','',heading('Каналы',el('span','count',rows.length),button('Обновить',()=>render())),warning(d));
@@ -129,14 +147,20 @@ function channels(d,p) {
     result.append(table(['Проект','Канал / база','Связь с 1С','Допуск','Последний вызов · UTC','Итог',''],items.map(c=>{
     const last=c.last;
     return [projectCell(c.info),el('div','',link(c.name,'channels',{channel:c.name}),small(registration(c)+' · '+label(c.info.connection)),small(base(c.info))),
-      el('div','',c.signal==='unknown'?'Нет данных о связи':badge(c.signal),small(c.lastSeen?date(c.lastSeen):'Сигнал не получен')),
-      label(c.admission),last?el('div','',link(last.Tool,'call',{id:last.ID}),small(date(last.Start))):'Вызовов нет',
+      el('div','',c.signal==='unknown'?'Нет данных о связи':badge(c.link||c.signal),small(c.lastSeen?date(c.lastSeen):'Сигнал не получен')),
+      c.transport==='rdp_dvc'?el('div','',dispatch(c),c.reason && c.reason!==c.link?small(label(c.reason)):null,c.reason?small(label(c.action)):null):label(c.admission),
+      last?el('div','',link(last.Tool,'call',{id:last.ID}),small(date(last.Start))):'Вызовов нет',
       last?badge(last.Outcome):'—',link('Журнал →','log',{channel:c.name})];
   })));
   }
   if(p.channel && rows.length) {
     const c=rows[0];
-    result.append(heading(c.name,link('Все каналы','channels')),facts({
+    result.append(heading(c.name,link('Все каналы','channels')));
+    if(c.transport==='rdp_dvc'){
+      result.append(dvcFacts(c),small('Привязка сохраняется после разрыва RDP. Для выдачи новой команды дождитесь готовности 1С.'));
+      return result;
+    }
+    result.append(facts({
       'Регистрация':registration(c),'Версия прокси':d.build||d.version,'Платформа':c.platform,'Форм со свежим сигналом':c.session_count,
       'В очереди':c.queue,'Ожидают ответа':c.waiting,'Поколение':c.generation,'Этап':label(c.stage),'Ограничение':c.reason||'Не сообщено','Что делать':label(c.action)
     }),small('Без регистрации формы время последнего контакта не подтверждает готовность 1С.'));
@@ -202,7 +226,7 @@ function list(route,p,d) {
   } else {
     const page=Number(p.page||0);
     section.append(table(['Начало · UTC','Проект','Канал','Инструмент','Итог','Время','Сводка'],d.calls.map(r=>[
-      date(r.Start),project(r.Info),r.Channel,link(r.Tool,'call',{id:r.ID}),badge(r.Outcome),ms(r.Duration),summary(r)
+      date(r.Start),project(r.Info),el('div','',r.Channel,small(label(r.Info.connection))),link(r.Tool,'call',{id:r.ID}),badge(r.Outcome),ms(r.Duration),summary(r)
     ])),el('div','pager',small('Всего '+d.count+' · страница '+(page+1)),
       page?link('← Назад','log',{...baseParams,page:page-1}):null,
       (page+1)*d.size<d.count?link('Далее →','log',{...baseParams,page:page+1}):null));
@@ -223,12 +247,14 @@ function card(d) {
   const result=el('section','',heading(r.Tool,back(),button('Обновить',()=>render())),warning(d),
     el('div','summary',badge(r.Outcome),summary(r)),facts({
       'Проект':projectCell(r.Info),'Канал':link(r.Channel,'channels',{channel:r.Channel}),'Назначение базы':base(r.Info),'Подключение':label(r.Info.connection),
-      'Вызов':r.ID,'Транспорт':r.Transport,'Задание 1С':r.Job||'Не наблюдалось','Сеанс выдачи':r.Session||'Не наблюдался',
+      'Вызов':r.ID,'Транспорт MCP':r.Transport,'Задание 1С':r.Job||'Не наблюдалось',...(!d.channel_status?{'Сеанс выдачи':r.Session||'Не наблюдался'}:{}),
       'Итог MCP':label(r.MCP),'Ответ 1С':r.Receipt?label(r.Receipt):'Не наблюдался','Длительность вызова':ms(r.Duration),'Исполнение по данным 1С':ms(r.Execution),
       'Очередь':span('queued','publishing'),'Ожидание подтверждения':span('approval','running'),'Выдача до ответа':span('dispatched','received'),'Причина':r.Reason?label(r.Reason):'—'
-    }),el('h2','','Ход команды · UTC'));
+    }));
+  if(d.channel_status)result.append(el('h2','','Канал сейчас'),dvcFacts(d.channel_status));
+  result.append(el('h2','','Ход команды · UTC'));
   const line=el('ol','timeline');
-  for(const k of r.Order || Object.keys(times).sort((a,b)=>Date.parse(times[a])-Date.parse(times[b])))line.append(el('li','',el('time','',date(times[k])),label(k)));
+  for(const k of r.Order || Object.keys(times).sort((a,b)=>Date.parse(times[a])-Date.parse(times[b])))line.append(el('li','',el('time','',date(times[k])),el('span','',label(k))));
   result.append(line,small('Показаны только полученные этапы. Решение о выполнении принимается в 1С.'));
   if(r.Operation)result.append(el('h2','','Операция · '+label(r.OperationState)),el('code','',r.Operation),...d.related.map(id=>link(id,'call',{id},'related')));
   result.append(el('h2','','Запрос и результат'),!d.details?el('p','','Сводка скрыта настройками канала.'):facts({'Лимит строк':r.Limit,'Получено строк':r.Rows}),

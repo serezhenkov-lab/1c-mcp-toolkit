@@ -74,6 +74,7 @@ func (c *channelRegistration) touch(instance, attempt string, now time.Time) boo
 // Persist the binding independently of the volatile form lease. In particular a
 // restart with a pending file must never let a different database claim its name.
 type channelRegistry struct {
+	dvc      *dvcHub
 	ctx      context.Context
 	cancel   context.CancelFunc
 	wg       sync.WaitGroup
@@ -136,7 +137,7 @@ func (r *channelRegistry) load() error {
 		}
 		key := strings.ToLower(b.name)
 		prev, configured := r.bindings[key]
-		if !validChannel.MatchString(b.name) || !databaseID.MatchString(b.database) || (configured && (prev.name != b.name || prev.file != b.file || b.dynamic && b.file)) {
+		if r.cfg.dormantDVC[key] || !validChannel.MatchString(b.name) || !databaseID.MatchString(b.database) || (configured && (prev.name != b.name || prev.file != b.file || b.dynamic && b.file)) {
 			return errors.New("channel binding conflicts with configuration")
 		}
 		if configured {
@@ -192,6 +193,9 @@ func (r *channelRegistry) resumeDeliveries() error {
 }
 
 func (r *channelRegistry) attach(name, db, instance, attempt string, file bool, now time.Time) (channelBinding, string) {
+	if r.cfg.dormantDVC[strings.ToLower(name)] || r.dvc != nil && r.dvc.routes[strings.ToLower(name)] != nil {
+		return channelBinding{}, "channel_conflict"
+	}
 	if r.ctx.Err() != nil {
 		return channelBinding{}, "registration_unavailable"
 	}

@@ -9,6 +9,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 import suite
+import trace_report
 
 
 class SequenceTests(unittest.TestCase):
@@ -45,6 +46,76 @@ class SequenceTests(unittest.TestCase):
         self.assertEqual(suite.read(self.runs / "summary.json")["state"], "passed")
         with self.assertRaises(FileExistsError):
             suite.prepare()
+
+    def test_timings(self):
+        manifest = suite.read(self.root / "manifest.json")
+        (self.root / "Trace.epf").write_bytes(b"fixture")
+        manifest["files"]["Trace.epf"] = hashlib.sha256(b"fixture").hexdigest()
+        suite.write(self.root / "manifest.json", manifest)
+
+        def complete(command, cwd, check):
+            suite.write(cwd / "start.json", {"id": cwd.name})
+            (cwd / "client.done").write_text(cwd.name, encoding="ascii")
+
+        with patch.object(suite.subprocess, "run", side_effect=complete) as run:
+            suite.main(False, timings=True)
+        self.assertEqual([c.args[0][-2:] for c in run.call_args_list],
+                         [["--load", "trace"], ["--load", "control"]])
+        self.assertEqual(suite.read(self.runs / "summary.json")["total"], 2)
+
+    def test_invalid_trace(self):
+        events = [dict(id="a", ms=2, stage="request"), dict(id="a", ms=1, stage="confirmed")]
+        with self.assertRaisesRegex(ValueError, "backwards"):
+            list(trace_report.client(events, ["a"]))
+        events[1]["ms"] = 3
+        with self.assertRaisesRegex(ValueError, "publication"):
+            list(trace_report.client(events, ["a"]))
+        with self.assertRaisesRegex(ValueError, "request"):
+            list(trace_report.client(events, ["b"]))
+
+    def test_paired_epf(self):
+        manifest = suite.read(self.root / "manifest.json")
+        for name in ("Reference.epf", "Trace.epf"):
+            (self.root / name).write_bytes(name.encode())
+            manifest["files"][name] = hashlib.sha256(name.encode()).hexdigest()
+        suite.write(self.root / "manifest.json", manifest)
+
+        def complete(command, cwd, check):
+            self.assertEqual(command[-2:], ["--load", "trace"])
+            expected = "Reference.epf" if cwd.name == "1" else "Trace.epf"
+            self.assertEqual((cwd / "Trace.epf").read_bytes(), expected.encode())
+            self.assertEqual(suite.read(cwd / "manifest.json")["files"]["Trace.epf"],
+                             manifest["files"][expected])
+            suite.write(cwd / "start.json", {"id": cwd.name})
+            (cwd / "client.done").write_text(cwd.name, encoding="ascii")
+
+        with patch.object(suite.subprocess, "run", side_effect=complete):
+            suite.main(False, timings=True)
+        self.assertEqual(suite.read(self.runs / "summary.json")["passed"], ["reference", "candidate"])
+
+    def test_wait_for_client_does_not_start_proxy_on_timeout(self):
+        with patch.object(suite.time, "monotonic", side_effect=[0, 2]), \
+                patch.object(suite.subprocess, "run") as run:
+            with self.assertRaisesRegex(RuntimeError, "Waiting for suite.ps1"):
+                suite.main(False, wait_client=1)
+        run.assert_not_called()
+        self.assertTrue((self.runs / "stop").exists())
+
+    def test_summary_replace_retries_only_for_the_launcher(self):
+        dest = self.root / "summary.json"
+        with patch.object(Path, "replace", side_effect=[PermissionError(), None]) as replace, \
+                patch.object(host.time, "sleep") as sleep:
+            host.write(dest, {"state": "running"})
+            self.assertEqual(replace.call_count, 2)
+            sleep.assert_called_once_with(.1)
+        with patch.object(Path, "replace", side_effect=PermissionError()), \
+                patch.object(host.time, "sleep") as sleep:
+            with self.assertRaises(PermissionError):
+                host.write(dest, {})
+            self.assertEqual(sleep.call_count, 20)
+            with self.assertRaises(PermissionError):
+                host.write(self.root / "start.json", {})
+            self.assertEqual(sleep.call_count, 20)
 
     def test_host_failure_stops_suite(self):
         with patch.object(suite.subprocess, "run", side_effect=subprocess.CalledProcessError(1, "host")) as run:

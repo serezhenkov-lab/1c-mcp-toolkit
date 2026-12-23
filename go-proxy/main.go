@@ -39,6 +39,9 @@ func run() error {
 	if cfg.setMonitorPassword {
 		return setMonitorPassword(cfg.configPath)
 	}
+	if err := cfg.reserveDormantDVC(); err != nil {
+		return err
+	}
 	index, err := loadCatalog()
 	if err != nil {
 		return err
@@ -156,6 +159,37 @@ func run() error {
 		}
 		defer registry.close()
 		mux.HandleFunc("POST /1c/disconnect", registry.disconnect)
+	}
+	var dvc *dvcHub
+	if cfg.RDP {
+		dvc, err = openDVC(cfg, &mu, lanes, registry, index)
+		if err != nil {
+			return err
+		}
+		defer dvc.j.close()
+		dvc.connectMonitor(monitor)
+		listener, e := newDVCListener()
+		if e != nil {
+			return e
+		}
+		h, e := listener.create(true)
+		if e != nil {
+			return fmt.Errorf("DVC listener: %w", e)
+		}
+		runCtx, stop := context.WithCancel(ctx)
+		var group sync.WaitGroup
+		defer func() { stop(); group.Wait() }()
+		group.Add(2)
+		go func() { defer group.Done(); dvc.j.maintain(runCtx) }()
+		go func() {
+			defer group.Done()
+			if e := listener.serve(runCtx, h, dvc.serve); e != nil {
+				select {
+				case fail <- e:
+				case <-runCtx.Done():
+				}
+			}
+		}()
 	}
 	laneFor := func(r *http.Request) *lane {
 		name := channel(r)
@@ -410,6 +444,13 @@ func run() error {
 		}
 		if !validChannel.MatchString(channel(r)) || len(r.URL.Query()["channel"]) > 1 {
 			http.Error(w, "invalid channel", 400)
+			return
+		}
+		if cfg.dormantDVC[strings.ToLower(channel(r))] && r.URL.Path != "/ui" && !strings.HasPrefix(r.URL.Path, "/ui/") {
+			http.NotFound(w, r)
+			return
+		}
+		if dvc != nil && dvc.route(channel(r), w, r) {
 			return
 		}
 		mux.ServeHTTP(w, r)

@@ -1,0 +1,311 @@
+#include "dvc.h"
+#include "dvc_store.h"
+
+namespace mcp {
+using namespace dvc;
+
+bool DvcTransport::Start(std::string channel,std::string database,std::string user) {
+    std::lock_guard<std::mutex> guard(lifecycle_);
+    if(worker_.joinable() || channel.empty() || channel.size()>64 ||
+       channel.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-")!=std::string::npos ||
+       database.size()!=64 || database.find_first_not_of("0123456789abcdef")!=std::string::npos ||
+       !validUuid(user)) return false;
+    stop_=false;
+    try { worker_=std::thread(&DvcTransport::Run,this,channel,database,user); }
+    catch(...) { return false; }
+    return true;
+}
+
+void DvcTransport::Stop() {
+    std::lock_guard<std::mutex> guard(lifecycle_);
+    stop_=true;
+    if(worker_.joinable()) worker_.join();
+    std::lock_guard<std::mutex> lock(mutex_);
+    status_.clear();
+    id_.clear();
+    job_.clear();
+    response_.clear();
+    phase_=Phase::None;
+    notifyApproval_=notifyRunning_=invalidate_=false;
+}
+
+void DvcTransport::Status(const std::string& value) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    status_=":"+value;
+}
+
+std::string DvcTransport::Next() {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if(std::exchange(invalidate_,false)) return ":permissions_reset";
+    ExpireCode(false);
+    if(!job_.empty()) {
+        if(GetTickCount64()<deadline_) return std::exchange(job_,{});
+        job_.clear();
+        response_=Json{{"success",false},{"id",id_},{"error","timeout"}}.dump();
+    }
+    return std::exchange(status_,{});
+}
+
+bool DvcTransport::Reply(const std::string& id,std::string body) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if(id.empty() || id_!=id || !job_.empty() || !response_.empty() || body.empty() || phase_==Phase::Finished) return false;
+    if(body.size()>maxResult) body=Json{{"success",false},{"id",id},{"error","message_too_large"}}.dump();
+    response_=std::move(body);
+    phase_=Phase::Finished;
+    return true;
+}
+
+// Linearize start with expiry and disconnect. Only a command which the
+// current form already took from the queue can advance to running.
+bool DvcTransport::Mark(const std::string& id,const std::string& state) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if(stop_ || id.empty() || id!=id_ || !job_.empty() || !response_.empty() ||
+       GetTickCount64()>=deadline_ || (phase_!=Phase::Offered && phase_!=Phase::Awaiting)) return false;
+    if(state=="current") return phase_==Phase::Awaiting;
+    if(state=="awaiting_approval" && phase_==Phase::Offered) {
+        phase_=Phase::Awaiting;
+        notifyApproval_=true;
+    } else if(state=="running") {
+        phase_=Phase::Running;
+        notifyRunning_=true;
+    } else return false;
+    return true;
+}
+
+void DvcTransport::ExpireCode(bool disconnected) {
+    if(disconnected) invalidate_=true;
+    if(phase_!=Phase::Offered && phase_!=Phase::Awaiting) return;
+    if(!disconnected && GetTickCount64()<deadline_) return;
+    phase_=Phase::Finished;
+    job_.clear();
+    response_=Json{{"success",false},{"id",id_},{"error","approval_stale"},
+                   {"lifecycle_outcome","rejected"},{"rejection_reason","approval_stale"}}.dump();
+}
+
+namespace {
+// Extract the validated job without converting numeric arguments to doubles.
+// No other top-level field in REQUEST can contain a nested object.
+std::string jobText(const std::string& raw) {
+    bool quoted=false;
+    size_t start=0;
+    int depth=0;
+    for(size_t i=0;i<raw.size();++i) {
+        char c=raw[i];
+        if(quoted && c=='\\') { ++i; continue; }
+        if(c=='"') quoted=!quoted;
+        if(quoted) continue;
+        if(c=='{' && ++depth==2) start=i;
+        if(c=='}' && --depth==1) return raw.substr(start,i-start+1);
+    }
+    throw Rejected{"invalid_job"};
+}
+
+Json requestKey(const Json& m,const std::string& generation,const Json& tools) {
+    const auto& job=m.at("job");
+    std::string fp=m.at("fp");
+    check(m.size()==7 && validUuid(m.at("operation_id")) && validUuid(m.at("delivery_id")) &&
+          m.at("origin")==generation && fp.size()==64 && fp.find_first_not_of("0123456789abcdef")==std::string::npos &&
+          m.at("start_ms").is_number_unsigned() && m.at("start_ms")>0 && m.at("start_ms")<=180000 &&
+          job.is_object() && job.size()==5 && job.at("id")==m.at("operation_id") &&
+          job.at("params").is_object() && job.at("lifecycle_version")==1 && job.at("lifecycle_progress_version")==1 &&
+          std::find(tools.begin(),tools.end(),job.at("tool"))!=tools.end(),"invalid_job");
+    return {{"operation_id",m.at("operation_id")},{"delivery_id",m.at("delivery_id")},
+            {"origin",generation},{"fp",fp}};
+}
+
+const Json capabilities={"binding","journal","resume","approval"};
+const Json readTools={"execute_query","get_metadata"};
+const Json allowedTools={"execute_query","get_metadata","execute_code"};
+const Json limits={{"fragment",fragment},{"control",fragment},{"credit",1},{"request",maxRequest},{"result",maxResult}};
+}
+
+void DvcTransport::Run(std::string channel,std::string database,std::string user) {
+    try {
+        const auto subject=principal(database,user);
+        const auto instance=uuid(),session=uuid();
+        Record record("binding/"+subject+"/"+channel);
+        auto& state=record.data;
+        if(state.is_null()) {
+            state={{"binding_id",uuid()},{"proxy_id",""}};
+            record.save();
+        }
+        const std::string binding=state.at("binding_id");
+        check(validUuid(binding) && validUuid(subject),"invalid_profile");
+        if(state.contains("pending") && !state.contains("body")) throw Rejected{"reconciliation_required"};
+
+        // Persist independently of the link. A late reply can arrive while offline.
+        auto collect=[&](bool disconnected=false) {
+            std::string body;
+            {
+                std::lock_guard<std::mutex> lock(mutex_);
+                ExpireCode(disconnected);
+                if(response_.empty()) return;
+                body=std::exchange(response_,{});
+            }
+            auto reply=parse(body);
+            check(reply.at("id")==state.at("pending").at("operation_id") && reply.at("success").is_boolean()
+                  && !reply.contains("lifecycle_event"),"invalid_reply");
+            state["body"]=std::move(body);
+            record.save();
+        };
+
+        unsigned retry=250;
+        while(!stop_) {
+            try {
+                Channel link(stop_);
+                Wire wire;
+                std::string generation,attempt=uuid();
+                bool ready=false, waiting=false, awaitingAck=false;
+                Json receipt,gen,tools;
+                auto send=[&](Kind kind,const Json& data) { wire.send(link,kind,data.dump()); };
+                send(Hello,{{"minor",0},{"caps",capabilities},{"required",capabilities},{"tools",allowedTools},
+                            {"limits",limits},{"binding_id",binding},{"principal_id",subject},{"database_id",database},
+                            {"channel",channel},{"session",session},{"instance",instance},{"attempt",attempt},
+                            {"resume",state.at("proxy_id")!=""}});
+                auto opened=GetTickCount64();
+                while(!stop_) {
+                    collect();
+                    if(waiting) {
+                        bool approval,running;
+                        {
+                            std::lock_guard<std::mutex> lock(mutex_);
+                            approval=std::exchange(notifyApproval_,false);
+                            running=std::exchange(notifyRunning_,false);
+                        }
+                        auto notify=[&](const char* value) {
+                            auto event=state.at("pending");
+                            event["generation"]=generation;
+                            event["state"]=value;
+                            send(State,event);
+                        };
+                        if(approval) notify("awaiting_approval");
+                        if(running) notify("running");
+                    }
+                    if(waiting && state.contains("body")) {
+                        const auto& body=state.at("body").get_ref<const std::string&>();
+                        receipt=state.at("pending");
+                        receipt["generation"]=generation;
+                        receipt["digest"]=sha(body);
+                        auto raw=receipt.dump();
+                        raw.pop_back();
+                        wire.send(link,Result,raw+",\"body\":"+body+"}");
+                        waiting=false;
+                        awaitingAck=true;
+                    }
+
+                    unsigned char kind;
+                    std::string raw;
+                    if(!wire.next(kind,raw)) {
+                        auto now=GetTickCount64();
+                        if((generation.empty() && now-opened>10000) || now-wire.last>35000 ||
+                           (wire.began && (now-wire.began>30000 || now-wire.last>5000)))
+                            throw Disconnected{ERROR_TIMEOUT};
+                        if(link.receive(wire.stream,waiting?10:50)) wire.last=GetTickCount64();
+                        continue;
+                    }
+                    auto m=parse(raw);
+                    if(kind==Error) {
+                        auto code=m.at("code").get<std::string>();
+                        check(!code.empty() && code.size()<=64 &&
+                              code.find_first_not_of("abcdefghijklmnopqrstuvwxyz_")==std::string::npos);
+                        stop_=true;
+                        Status(code);
+                        return;
+                    }
+                    if(generation.empty()) {
+                        check(kind==Welcome && m.size()==9 && m.at("binding_id")==binding && m.at("attempt")==attempt &&
+                              m.at("minor")==0 && m.at("limits")==limits && m.at("caps")==capabilities &&
+                              m.at("required")==capabilities && (m.at("tools")==allowedTools || m.at("tools")==readTools));
+                        tools=m.at("tools");
+                        generation=m.at("generation");
+                        check(validUuid(generation) && validUuid(m.at("proxy_id")));
+                        if(state.at("proxy_id")=="") {
+                            state["proxy_id"]=m.at("proxy_id");
+                            record.save();
+                        }
+                        check(m.at("proxy_id")==state.at("proxy_id"),"profile_mismatch");
+                        gen={{"generation",generation}};
+                        Json bound={{"binding_id",binding},{"proxy_id",state.at("proxy_id")},{"generation",generation}};
+                        if(state.contains("pending")) bound["pending"]=state.at("pending");
+                        send(Bound,bound);
+                        retry=250;
+                        continue;
+                    }
+                    check(m.at("generation")==generation);
+                    switch(kind) {
+                    case Ping:
+                        check(m.size()==2 && validUuid(m.at("nonce")));
+                        send(Pong,m);
+                        break;
+                    case Synced:
+                        check(m==gen && !ready && !state.contains("pending"));
+                        send(Ready,gen);
+                        ready=true;
+                        Status("ready");
+                        break;
+                    case Request: {
+                        check(ready && !state.contains("pending"));
+                        auto key=requestKey(m,generation,tools);
+                        const bool code=m.at("job").at("tool")=="execute_code";
+                        if(code) {
+                            const auto& args=m.at("job").at("params");
+                            check(args.size()==2 && args.at("code").is_string() &&
+                                  !args.at("code").get_ref<const std::string&>().empty() &&
+                                  (args.at("execution_context")=="server" || args.at("execution_context")=="client"),"invalid_job");
+                        }
+                        check(key.at("operation_id")!=state.value("last",""),"reconciliation_required");
+                        ready=false;
+                        waiting=true;
+                        auto deadline=GetTickCount64()+m.at("start_ms").get<unsigned>();
+                        state["pending"]=key;
+                        record.save();
+                        std::lock_guard<std::mutex> lock(mutex_);
+                        deadline_=deadline;
+                        phase_=code?Phase::Offered:Phase::None;
+                        id_=key.at("operation_id");
+                        job_=jobText(raw);
+                        break;
+                    }
+                    case Resume: {
+                        check(!ready && !waiting && !awaitingAck && state.contains("pending"),"reconciliation_required");
+                        auto key=state.at("pending");
+                        key["generation"]=generation;
+                        check(m==key,"reconciliation_required");
+                        waiting=true;
+                        break;
+                    }
+                    case Ack: {
+                        check(awaitingAck && m==receipt,"reconciliation_required");
+                        state["last"]=m.at("operation_id");
+                        state.erase("pending");
+                        state.erase("body");
+                        record.save();
+                        awaitingAck=false;
+                        std::lock_guard<std::mutex> lock(mutex_);
+                        id_.clear();
+                        phase_=Phase::None;
+                        break;
+                    }
+                    case Close:
+                        check(m==gen);
+                        send(Closed,gen);
+                        throw Disconnected{ERROR_BROKEN_PIPE};
+                    default: throw Rejected{"protocol_error"};
+                    }
+                }
+                if(!generation.empty()) send(Close,gen);
+            } catch(const Disconnected& d) {
+                collect(true);
+                Status("disconnected_"+std::to_string(d.error));
+                for(unsigned elapsed=0;elapsed<retry && !stop_;elapsed+=50) {
+                    collect();
+                    Sleep(50);
+                }
+                retry=std::min(5000u,retry*2);
+            }
+        }
+        collect(true);
+    } catch(const Rejected& e) { stop_=true; Status(e.reason); }
+      catch(...) { stop_=true; Status("protocol_error"); }
+}
+}
