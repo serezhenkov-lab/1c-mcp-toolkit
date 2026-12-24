@@ -3,9 +3,11 @@
 Форк [ROCTUP/1c-mcp-toolkit v1.10.0](https://github.com/ROCTUP/1c-mcp-toolkit).
 Во внешней обработке версии показаны отдельными ссылками «Toolkit» и «Fork».
 
-**Fork 26.D23.J28 · Канал RDP · пилот Windows x64** · [Комплект для ПК и терминала](./build/Toolkit-RDP-26.D23.J28-9134ea0570a75e27-win-x64.zip?raw=true) · [SHA-256](./build/Toolkit-RDP-26.D23.J28-9134ea0570a75e27-win-x64.zip.sha256?raw=true) · [Установка и откат](native_components/MCPRdpPlugin/distribution/README.md)
+**Fork 26.D24.L50 · Канал RDP · пилот Windows x64** · [Комплект для ПК и терминала](./build/Toolkit-RDP-26.D24.L50-0dac315c3b5b7c3f-win-x64.zip?raw=true) · [SHA-256](./build/Toolkit-RDP-26.D24.L50-0dac315c3b5b7c3f-win-x64.zip.sha256?raw=true) · [Установка и откат](native_components/MCPRdpPlugin/distribution/README.md)
 
 Виртуальный канал RDP позволяет работать с открытой 1С через системный mstsc без перенаправления дисков. На ПК установите GoProxy и плагин из одного архива, на терминале откройте EPF из папки Terminal. В форме выберите **Канал RDP**. Для каждой базы используйте отдельный Channel ID. Пилот рассчитан на короткие запросы и контролируемую запись на копиях баз.
+
+В L50 можно сменить транспорт для той же базы с сохранением Channel ID. Сначала отключите прежнюю форму и дождитесь освобождения канала. В мониторе доступны сведения о подключении, сброс и удаление отключённых постоянных каналов при включённом управлении.
 
 **Toolkit Core 26.D19.S05 для файлового профилирования** · [Скачать EPF](./build/MCPToolkit__26_D19_S05.epf?raw=true) · [Скачать Go-прокси для Windows x64](./build/toolkit-proxy__26_D19_S05.exe?raw=true)
 
