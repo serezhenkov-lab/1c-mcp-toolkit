@@ -4,19 +4,31 @@
 namespace mcp {
 using namespace dvc;
 
-bool DvcTransport::Start(std::string channel,std::string database,std::string user) {
+// The profile follows the logical database, never its current location.
+static std::string logicalDatabase(const std::string& value) {
+    auto hash=[](const std::string& s) {
+        return s.size()==64 && s.find_first_not_of("0123456789abcdef")==std::string::npos;
+    };
+    if(hash(value)) return value;
+    if(value.size()!=136 || (value.compare(0,7,"v2:bsp:") && value.compare(0,7,"v2:own:")) ||
+       value[71]!=':' || !hash(value.substr(7,64)) || !hash(value.substr(72))) return {};
+    return value.substr(7,64);
+}
+
+bool DvcTransport::Start(std::string channel,std::string database,std::string user,std::string details) {
     std::lock_guard<std::mutex> guard(lifecycle_);
     if(worker_.joinable() || channel.empty() || channel.size()>64 ||
        channel.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-")!=std::string::npos ||
-       database.size()!=64 || database.find_first_not_of("0123456789abcdef")!=std::string::npos ||
+       logicalDatabase(database).empty() ||
        !validUuid(user)) return false;
     stop_=false;
-    try { worker_=std::thread(&DvcTransport::Run,this,channel,database,user); }
+    closed_=false;
+    try { worker_=std::thread(&DvcTransport::Run,this,channel,database,user,details); }
     catch(...) { return false; }
     return true;
 }
 
-void DvcTransport::Stop() {
+bool DvcTransport::Stop() {
     std::lock_guard<std::mutex> guard(lifecycle_);
     stop_=true;
     if(worker_.joinable()) worker_.join();
@@ -27,6 +39,7 @@ void DvcTransport::Stop() {
     response_.clear();
     phase_=Phase::None;
     notifyApproval_=notifyRunning_=invalidate_=false;
+    return closed_;
 }
 
 void DvcTransport::Status(const std::string& value) {
@@ -119,9 +132,15 @@ const Json allowedTools={"execute_query","get_metadata","execute_code"};
 const Json limits={{"fragment",fragment},{"control",fragment},{"credit",1},{"request",maxRequest},{"result",maxResult}};
 }
 
-void DvcTransport::Run(std::string channel,std::string database,std::string user) {
+void DvcTransport::Run(std::string channel,std::string database,std::string user,std::string details) {
     try {
-        const auto subject=principal(database,user);
+        Json offered=capabilities;
+        Json report;
+        if(!details.empty() && details.size()<=3072) {
+            report=Json::parse(details,nullptr,false);
+            if(report.is_object()) offered.push_back("monitor_details");
+        }
+        const auto subject=principal(logicalDatabase(database),user);
         const auto instance=uuid(),session=uuid();
         Record record("binding/"+subject+"/"+channel);
         auto& state=record.data;
@@ -149,16 +168,20 @@ void DvcTransport::Run(std::string channel,std::string database,std::string user
             record.save();
         };
 
+        Json withClose=offered;
+        withClose.push_back("close_ack");
+        Json basicClose=capabilities;
+        basicClose.push_back("close_ack");
         unsigned retry=250;
         while(!stop_) {
             try {
                 Channel link(stop_);
                 Wire wire;
                 std::string generation,attempt=uuid();
-                bool ready=false, waiting=false, awaitingAck=false;
+                bool ready=false, waiting=false, awaitingAck=false, confirmClose=false;
                 Json receipt,gen,tools;
                 auto send=[&](Kind kind,const Json& data) { wire.send(link,kind,data.dump()); };
-                send(Hello,{{"minor",0},{"caps",capabilities},{"required",capabilities},{"tools",allowedTools},
+                send(Hello,{{"minor",0},{"caps",withClose},{"required",capabilities},{"tools",allowedTools},
                             {"limits",limits},{"binding_id",binding},{"principal_id",subject},{"database_id",database},
                             {"channel",channel},{"session",session},{"instance",instance},{"attempt",attempt},
                             {"resume",state.at("proxy_id")!=""}});
@@ -214,7 +237,8 @@ void DvcTransport::Run(std::string channel,std::string database,std::string user
                     }
                     if(generation.empty()) {
                         check(kind==Welcome && m.size()==9 && m.at("binding_id")==binding && m.at("attempt")==attempt &&
-                              m.at("minor")==0 && m.at("limits")==limits && m.at("caps")==capabilities &&
+                              m.at("minor")==0 && m.at("limits")==limits &&
+                              (m.at("caps")==capabilities || m.at("caps")==offered || m.at("caps")==withClose || m.at("caps")==basicClose) &&
                               m.at("required")==capabilities && (m.at("tools")==allowedTools || m.at("tools")==readTools));
                         tools=m.at("tools");
                         generation=m.at("generation");
@@ -227,6 +251,8 @@ void DvcTransport::Run(std::string channel,std::string database,std::string user
                         gen={{"generation",generation}};
                         Json bound={{"binding_id",binding},{"proxy_id",state.at("proxy_id")},{"generation",generation}};
                         if(state.contains("pending")) bound["pending"]=state.at("pending");
+                        confirmClose=m.at("caps")==withClose || m.at("caps")==basicClose;
+                        if(offered!=capabilities && (m.at("caps")==offered || m.at("caps")==withClose)) bound["details"]=report;
                         send(Bound,bound);
                         retry=250;
                         continue;
@@ -293,7 +319,8 @@ void DvcTransport::Run(std::string channel,std::string database,std::string user
                     default: throw Rejected{"protocol_error"};
                     }
                 }
-                if(!generation.empty()) send(Close,gen);
+                if(!generation.empty() && !waiting && !awaitingAck && !state.contains("pending"))
+                    closed_=closeSession(link,wire,gen,confirmClose);
             } catch(const Disconnected& d) {
                 collect(true);
                 Status("disconnected_"+std::to_string(d.error));

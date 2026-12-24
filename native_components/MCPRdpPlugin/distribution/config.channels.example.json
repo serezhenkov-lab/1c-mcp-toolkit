@@ -1,0 +1,8 @@
+{
+  "port": 6004,
+  "channels": [],
+  "rdp_dvc": true,
+  "auto_register": true,
+  "require_identity_v2": true,
+  "monitor": {"enabled": true, "allow_management": false}
+}

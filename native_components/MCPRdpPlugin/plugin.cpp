@@ -166,6 +166,9 @@ class Channel final : public RuntimeClass<RuntimeClassFlags<ClassicCom>,IWTSVirt
         Identity self;
         if (!self.read(GetCurrentProcess())) { TRACE_FAILURE(); return; }
         auto name=std::wstring(LR"(\\.\pipe\1c-mcp-toolkit-dvc1-)")+self.logon;
+#ifdef TOOLKIT_ISOLATED_TEST_PIPE
+        name+=L"-stand";
+#endif
         Handle pipe;
         const auto end=GetTickCount64()+3000;
         do {

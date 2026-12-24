@@ -59,25 +59,31 @@ func (v *cleanupInterval) UnmarshalJSON(raw []byte) error {
 }
 
 type settings struct {
-	RDP                    bool              `json:"rdp_dvc,omitempty"`
-	DiscoveryChannels      []string          `json:"mcp_discovery_channels"`
-	AutoRegister           bool              `json:"auto_register,omitempty"`
-	Monitor                monitorSettings   `json:"monitor"`
-	JournalCleanupInterval cleanupInterval   `json:"journal_cleanup_interval"`
-	Port                   int               `json:"port"`
-	Channels               []string          `json:"channels"`
-	DebugFileAliases       map[string]string `json:"debug_file_aliases,omitempty"`
-	DebugFileEndpoints     map[string]string `json:"debug_file_endpoints,omitempty"`
-	debugPort              int
-	debugFile              bool
-	localRecovery          bool
-	localReview            bool
-	setMonitorPassword     bool
-	configPath             string
-	fileDebugEndpoints     map[string]fileDebugEndpoint
-	httpChannel            string
-	exchange, journal      string
-	dormantDVC             map[string]bool
+	RequireIdentity               bool                     `json:"require_identity_v2,omitempty"`
+	DatabaseAliases               map[string]locationAlias `json:"database_aliases,omitempty"`
+	DatabaseMove                  *databaseMove            `json:"database_move,omitempty"`
+	RDP                           bool                     `json:"rdp_dvc,omitempty"`
+	DiscoveryChannels             []string                 `json:"mcp_discovery_channels"`
+	AutoRegister                  bool                     `json:"auto_register,omitempty"`
+	Monitor                       monitorSettings          `json:"monitor"`
+	JournalCleanupInterval        cleanupInterval          `json:"journal_cleanup_interval"`
+	Port                          int                      `json:"port"`
+	Channels                      []string                 `json:"channels"`
+	DebugFileAliases              map[string]string        `json:"debug_file_aliases,omitempty"`
+	DebugFileEndpoints            map[string]string        `json:"debug_file_endpoints,omitempty"`
+	debugPort                     int
+	debugFile                     bool
+	localRecovery                 bool
+	localReview                   bool
+	setMonitorPassword            bool
+	configPath                    string
+	fileOverride, implicitDefault bool
+	configDigest                  string
+	fileDebugEndpoints            map[string]fileDebugEndpoint
+	httpChannel                   string
+	exchange, journal             string
+	dormantDVC                    map[string]bool
+	removedChannels               map[string]bool // shared with removal under the router lock
 }
 
 func defaultSettings() settings {
@@ -113,6 +119,9 @@ func readSettings() (settings, error) {
 	}
 	cfg.configPath = config
 	raw, err := os.ReadFile(config)
+	cfg.fileOverride = fileName != ""
+	cfg.implicitDefault = root != "" && !explicit
+	cfg.configDigest = digest(raw)
 	if err == nil {
 		if err = json.Unmarshal(bytes.TrimPrefix(raw, []byte{0xef, 0xbb, 0xbf}), &cfg); err != nil {
 			return cfg, err
@@ -121,6 +130,14 @@ func readSettings() (settings, error) {
 		return cfg, err
 	} else {
 		cfg.Port = 6004
+	}
+	if (cfg.RequireIdentity || cfg.DatabaseMove != nil || len(cfg.DatabaseAliases) > 0) && !cfg.AutoRegister {
+		return cfg, errors.New("database identity management requires auto_register")
+	}
+	for id, a := range cfg.DatabaseAliases {
+		if !databaseID.MatchString(id) || !databaseID.MatchString(a.Primary) || !databaseID.MatchString(a.Alternate) || a.Primary == a.Alternate || a.Generation < 1 {
+			return cfg, errors.New("invalid database_aliases")
+		}
 	}
 	if port != 0 {
 		cfg.Port = port

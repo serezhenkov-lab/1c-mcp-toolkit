@@ -50,7 +50,7 @@ const wchar_t* MCPHttpTransportComponent::method_names_en_[] = {
     L"StartFileDebugAt",
 #ifdef _WIN32
     L"StartDvc", L"NextDvc", L"ReplyDvc", L"StopDvc",
-    L"MarkDvc",
+    L"MarkDvc", L"StartDvcWithDetails",
 #endif
 };
 
@@ -75,7 +75,7 @@ const wchar_t* MCPHttpTransportComponent::method_names_ru_[] = {
     L"НачатьФайловуюОтладкуПоАдресу",
 #ifdef _WIN32
     L"НачатьDvc", L"ПолучитьDvc", L"ОтветитьDvc", L"ОстановитьDvc",
-    L"СостояниеDvc",
+    L"СостояниеDvc", L"НачатьDvcСоСведениями",
 #endif
 };
 
@@ -292,6 +292,7 @@ long MCPHttpTransportComponent::GetNParams(const long lMethodNum) {
         case eMethodStartFileDebugAt: return 3;
 #ifdef _WIN32
         case eMethodStartDvc: return 3;
+        case eMethodStartDvcWithDetails: return 4;
         case eMethodNextDvc: case eMethodStopDvc: return 0;
         case eMethodMarkDvc: case eMethodReplyDvc: return 2;
 #endif
@@ -352,6 +353,7 @@ bool MCPHttpTransportComponent::CallFunction(const long lMethodNum, tVariant* pv
     switch (lMethodNum) {
 #ifdef _WIN32
         case eMethodStartDvc:
+        case eMethodStartDvcWithDetails:
         case eMethodNextDvc:
         case eMethodReplyDvc:
         case eMethodMarkDvc:
@@ -362,9 +364,10 @@ bool MCPHttpTransportComponent::CallFunction(const long lMethodNum, tVariant* pv
                 return SetWStringToVariant(pvarRetValue, UTF8ToWString(dvc_.Next()));
             TV_VT(pvarRetValue) = VTYPE_BOOL;
             if (lMethodNum == eMethodStartDvc) TV_BOOL(pvarRetValue) = dvc_.Start(arg(0), arg(1), arg(2));
+            else if (lMethodNum == eMethodStartDvcWithDetails) TV_BOOL(pvarRetValue) = dvc_.Start(arg(0), arg(1), arg(2), arg(3));
             else if (lMethodNum == eMethodReplyDvc) TV_BOOL(pvarRetValue) = dvc_.Reply(arg(0), arg(1));
             else if (lMethodNum == eMethodMarkDvc) TV_BOOL(pvarRetValue) = dvc_.Mark(arg(0), arg(1));
-            else { dvc_.Stop(); TV_BOOL(pvarRetValue) = true; }
+            else TV_BOOL(pvarRetValue) = dvc_.Stop();
             return true;
         }
 #endif

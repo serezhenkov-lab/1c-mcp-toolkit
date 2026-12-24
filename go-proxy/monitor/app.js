@@ -2,6 +2,10 @@
 const $ = s => document.querySelector(s);
 const view = $('#view'), login = $('#login'), health = $('#health');
 const labels = {
+  expired_before_claim:'Отозвана до захвата',consumer_changed:'Поколение канала изменилось',
+  command_in_progress:'Команда выполняется',file_io_pending:'Ожидание файлового обмена',
+  previous_read_unconfirmed:'Предыдущее чтение не подтверждено',file_dispatch_unresolved:'Выдача команды не подтверждена',
+  inconsistent_file_evidence:'Сведения о выполнении расходятся',file_evidence_unavailable:'Сведения о выполнении недоступны',
   rdp_dvc:'Виртуальный канал RDP',bound:'Привязан',online:'На связи',offline:'Нет связи',syncing:'Сверка состояния',stopping:'Остановка прокси',
   channel_busy:'Канал занят',reconnect_rdp:'Проверьте подключение RDP и форму 1С',check_approval:'Проверьте запрос подтверждения в 1С',
   reconciliation_required:'Нужна сверка результата',storage_unavailable:'Хранилище недоступно',protocol_error:'Ошибка протокола',
@@ -13,6 +17,7 @@ const labels = {
   threshold_overlap:'Интервал пересекает порог',clock_jump:'Обнаружен скачок часов',probe_timeout:'Проба просрочена',
   no_response:'Нет ответа на пробу',invalid_stamp:'Некорректная метка',missing_stamp:'Нет метки времени',
   success:'Успешно',error:'Ошибка',unknown:'Исход неизвестен',active:'Выполняется',denied:'Отказ в доступе',cancelled:'Отмена',
+  obsolete:'Устарел',channel_obsolete:'Старые привязки несовместимы. Подключение отключено.',
   ready:'Есть связь',stale:'Сигнал устарел',duplicate:'Несколько форм',contact:'Есть контакт',open:'Допуск открыт',
   blocked:'Заблокирован',checking:'Идёт проверка',read_only:'Только чтение',rdp:'Файлы · RDP',local:'Файлы · локально',
   file:'Файловый',http:'HTTP',started:'Вызов принят',queued:'В очереди',publishing:'Подготовка выдачи',intent:'Выдача зарегистрирована',
@@ -84,17 +89,13 @@ function button(text,action) {
   return b;
 }
 function heading(title,...actions) {return el('div','heading',el('h1','',title),...actions)}
-function warning(d) {
-  return d.gap ? el('p','warn','История неполна. Возможны пропуски с '+date(d.gap)+' UTC.') : null;
-}
+const proxyBuild = d => d.build || 'Сборка неизвестна';
 function coverage(d) {
-  return el('div','',small('Вызовы инструментов MCP с '+date(d.since)+' UTC · '+new Date(d.since).toLocaleString('ru')+' по местному времени'),
-    small('Просмотр монитора и служебные опросы не создают записей. Старые задания из базы операций не учитываются в статистике MCP.'),warning(d),
+  return el('div','',small('Вызовы инструментов MCP с '+date(d.since)+' UTC · '+new Date(d.since).toLocaleString('ru')+' по местному времени'+(d.gap?' · Неполное покрытие':'')),
     d.partial ? el('p','warn','Начало периода выходит за границу сохранённой истории.') : null);
 }
 function visibility(policy) {
-  const rdp=policy.rdp_monitor===false?' Для просмотра виртуальных каналов RDP включите пароль монитора.':
-    policy.rdp_monitor?(policy.visibility==='automatic'?' Также видны привязки RDP этого профиля.':' Для виртуального канала RDP укажите connection = rdp_dvc.'):'';
+  const rdp=policy.rdp_monitor?(policy.visibility==='automatic'?' Также видны привязки RDP этого профиля.':' Для виртуального канала RDP укажите connection = rdp_dvc.'):'';
   return scopeHint(policy)+rdp;
 }
 function scopeHint(policy) {
@@ -109,11 +110,18 @@ function clockValue(side) {
   if(side.state==='skew')return el('div','',badge('skew'),small(value));
   return el('div','',value,side.reason?small(label(side.reason)):null);
 }
+function duration(seconds) {
+  if(seconds==null)return 'Нет данных';
+  return Math.floor(seconds/3600)+' ч '+Math.floor(seconds%3600/60)+' мин '+seconds%60+' с';
+}
 function formTable(forms) {
-  return table(['Форма','Состояние','Версия EPF','Совместимость','Часы клиента','Часы сервера','Обмен'],forms.map(f=>{
+  return table(['Форма','Состояние','База и конфигурация','Клиент 1С','Регистрация · UTC','Версия EPF','Совместимость','Часы клиента','Часы сервера','Обмен'],forms.map(f=>{
     const clock=f.clock;
     const compatibility=f.compatibility==='unknown'?'Нет данных о версии протокола':label(f.compatibility);
     return [f.instance||'Последний опрос',el('div','',f.fresh?label(f.state):badge('stale'),small(Math.floor(f.age_seconds)+' с назад')),
+      el('div','',f.base||'Нет данных',small(f.configuration||'Конфигурация неизвестна'),small(f.release||'Релиз неизвестен')),
+      el('div','',f.client_host||'Хост неизвестен',small(f.client_ips?.join(', ')||'IP неизвестен'),small('Платформа '+(f.platform_version||'неизвестна'))),
+      el('div','',date(f.registered_at),small(duration(f.connected_seconds)),small('Сигнал · '+date(f.last_seen_at))),
       el('div','',f.epf_version||'Нет данных',f.protocol_version?small('Протокол '+f.protocol_version):null),
       el('div','',compatibility,f.missing_capabilities?small(f.missing_capabilities.map(label).join(', ')):null),
       clock?clockValue(clock.client):'—',clock?clockValue(clock.server):'—',
@@ -129,39 +137,202 @@ function dvcFacts(c) {
     'Допуск':dispatch(c),'Этап':label(c.stage),'Ограничение':c.reason?label(c.reason):'Нет','Что делать':label(c.action)
   });
 }
+const kinds=['configured','dynamic','legacy','bound','obsolete'];
+const kindOf=c=>c.signal==='obsolete'?'obsolete':kinds.includes(c.registration)?c.registration:'other';
+function typeFilter(selected) {
+  const select=el('select');
+  for(const [key,title] of [['','Все типы'],...kinds.map(k=>[k,label(k)]),['other','Тип регистрации неизвестен']]){
+    select.add(new Option(title,key,false,key===selected));
+  }
+  select.onchange=()=>{
+    history.pushState({},'',url('channels',{type:select.value}));
+    render();
+  };
+  return el('label','channel-filter','Тип регистрации',select);
+}
+function versions(items) {
+  const builds=[...new Set(items.flatMap(c=>c.epf_versions||[]))].sort();
+  const unknown=items.some(c=>c.unknown_build);
+  if(!builds.length)return 'EPF неизвестна';
+  const value=builds.length>1?'Разные сборки · '+builds.join(', '):'EPF '+builds[0];
+  return value+(unknown?' · есть формы без версии':'');
+}
+const deletionReasons={
+  dynamic:'Временный канал не хранится в файле настроек.',
+  not_configured:'Канал не задан в списке channels файла настроек.',
+  service_dependency:'Проверьте активную отладку и режим проверки файловых команд.',
+  connected:'Сначала отключите формы Toolkit и дождитесь окончания регистрации.',
+  unsettled:'Дождитесь завершения команд и сверки файлового канала.'
+};
+const actionOutcomes={
+  accepted:'Действие принято',reset:'Канал сброшен',deleted:'Канал удалён из настроек',
+  reset_unknown:'Канал сброшен. Исход переданной команды неизвестен.',
+  verification_required:'Требуется сверка выполнения в 1С',
+  write_denied:'Не удалось записать настройки. Проверьте права на файл и каталог.',
+  config_changed:'Настройки изменились. Сверьте файл и перезапустите прокси.',
+  config_dependency:'Проверьте зависимости и состав списка каналов в файле настроек.',
+  restart_required:'Изменение прервано. Сверьте файл и перезапустите прокси для восстановления.',
+  channel_busy:'Канал занят. Дождитесь завершения обмена.',
+  storage_unavailable:'Недоступен журнал операций. Проверьте диск.'
+};
+function channelActions(c) {
+  if(!c.can_reset && !c.can_delete && !c.delete_reason)return null;
+  return el('div','channel-actions',
+    c.can_reset?button('Сбросить',()=>confirmChannel(c.name,'reset')):null,
+    c.can_delete?button('Удалить',()=>confirmChannel(c.name,'delete')):null,
+    c.delete_reason?small('Удаление недоступно. '+(deletionReasons[c.delete_reason]||'Проверьте настройку '+c.delete_reason)):null);
+}
+async function confirmChannel(channel,action) {
+  if(document.querySelector('dialog[open]'))return;
+  const token=sessionStorage.monitorToken;
+  const dialog=el('dialog','management');
+  const close=()=>dialog.close();
+  const cancel=button('Отмена',close);
+  const remove=action==='delete';
+  const title=el('h2','',remove?'Удалить канал?':'Сбросить канал?');
+  dialog.append(title,el('p','','Проверяем состояние канала…'),cancel);
+  document.body.append(dialog);
+  dialog.onclose=()=>dialog.remove();
+  dialog.showModal();
+  const show=(msg)=>dialog.replaceChildren(title,el('p','warn',msg),button('Закрыть',close));
+  const send=async confirmation=>{
+    if(sessionStorage.monitorToken!==token){show('Сеанс изменился. Откройте подтверждение заново.');return}
+    const res=await fetch('/ui/'+action,{method:'POST',headers:{...(token?{Authorization:'Bearer '+token}:{}),'Content-Type':'application/json'},
+      body:JSON.stringify({channel,confirmation}),signal:AbortSignal.timeout(10000)});
+    if(!dialog.open)return;
+    if(res.status===401){close();signIn();return}
+    if(res.status===409){show('Подтверждение устарело или действие недоступно. Проверьте канал заново.');return}
+    if(res.status===403 || res.status===404){show('Управление каналом недоступно.');return}
+    if(!res.ok)throw Error();
+    return res.json();
+  };
+  try {
+    const p=await send();
+    if(!p || !dialog.open)return;
+    const accept=button(remove?'Удалить канал':'Сбросить канал',async()=>{
+      if(accept.disabled)return;
+      accept.disabled=cancel.disabled=true;
+      dialog.oncancel=e=>e.preventDefault();
+      try{
+        const response=await send(p.confirmation);
+        if(response?.outcome){
+          const outcome=response.outcome;
+          const detail=['verification_required','reset_unknown'].includes(outcome)?
+            'Проверьте последнюю команду и состояние формы в 1С. Не повторяйте команду до сверки.':
+            outcome==='deleted'?'Журнал сохранён.':outcome==='reset'?'Проверьте подключение Toolkit.':'Проверьте состояние канала после обновления.';
+          dialog.replaceChildren(el('h2','',actionOutcomes[outcome]||'Проверьте результат'),el('p','',detail),button('Закрыть',close));
+          if(outcome==='deleted')location.hash='channels';
+          render();
+        }
+      }catch{show('Исход неизвестен. Проверьте состояние канала перед повтором.')}
+      finally{dialog.oncancel=null}
+    });
+    accept.classList.add('danger');
+    dialog.replaceChildren(title,facts({'Канал':channel,'База':p.database_label||p.bases?.join(', ')||'Неизвестна',
+      'ID базы':p.database_id||'Нет данных','Активные формы':p.forms,'В очереди':p.queued,'Ожидают ответа':p.awaiting}),
+      el('p','',remove?'Прокси удалит канал, его подпись и настройки отладки этого канала. История сохранится.'+(p.auto_register?' При новом подключении возможна временная регистрация.':''):
+        'Выдача команд приостановится. Команды в очереди будут отозваны. Уже переданная работа может завершиться в 1С. Откат не гарантирован.'),
+      el('div','channel-actions',cancel,accept));
+    cancel.focus();
+  }catch{show('Не удалось получить состояние канала. Действие не отправлено.')}
+}
+function groupTitle(items) {
+  const first=items[0];
+  const id=items.find(c=>c.database_id)?.database_id;
+  const distinct=field=>[...new Set(items.flatMap(c=>c[field]||[]))].sort().join(' / ');
+  const title=first.database_label||distinct('bases')||(id?'База '+id.slice(0,12):'Канал '+first.name);
+  const head=el('div','db-title',el('h2','',title),el('span','count','Каналов '+items.length));
+  if(first.database_source) head.append(small(first.database_source==='bsp'?'GUID БСП':'GUID Toolkit'));
+  if(id){
+    const copy=button('Копировать ID',async()=>{
+      try{await navigator.clipboard.writeText(id);copy.textContent='ID скопирован'}
+      catch{copy.replaceWith(el('code','',id))}
+    });
+    copy.title=id;
+    head.append(el('code','',id.slice(0,12)),copy);
+  }
+  return el('div','db-group',head,small([distinct('configurations'),distinct('releases'),versions(items)].filter(Boolean).join(' · ')));
+}
+function workload(c) {
+  const counter=(title,count,seconds)=>title+' '+(count??'—')+(count>0 && seconds!=null?' · до '+duration(seconds):'');
+  return el('div','',counter('В очереди',c.queue,c.oldest_queued_seconds),
+    small(counter('Ждут ответа',c.waiting,c.oldest_awaiting_result_seconds)));
+}
+function diagnosis(c) {
+  const dvc=c.transport==='rdp_dvc';
+  const box=el('div','',dvc?dispatch(c):c.admission?label(c.admission):c.info.connection==='http'?'HTTP':'Допуск неизвестен');
+  if(c.reset_result){
+    box.append(small('Последний сброс · '+(actionOutcomes[c.reset_result]||'Выполняется')));
+    if(c.reset_result!=='resetting')box.append(small(!c.session_count && c.signal!=='ready'?'Ожидает подключения':
+      c.admission==='open'||c.signal==='ready'?'Готов к командам':'Подключён · проверьте допуск'));
+  }
+  if(c.reason && c.reason!==c.link)box.append(small(label(c.reason)));
+  if(c.action && c.action!=='none')box.append(small(label(c.action)));
+  else if(!dvc){
+    if(c.signal==='stale'||c.signal==='unknown')box.append(small('Проверьте подключение формы 1С'));
+    else if(c.signal==='duplicate')box.append(small('Проверьте список экземпляров'));
+    else if(c.waiting>0)box.append(small(label('wait_for_result')));
+    else if(c.queue>0)box.append(small('Дождитесь выдачи команды'));
+  }
+  return box;
+}
 function channels(d,p) {
-  const rows=d.channels.sort((a,b)=>a.name.localeCompare(b.name));
-  const result=el('section','',heading('Каналы',el('span','count',rows.length),button('Обновить',()=>render())),warning(d));
-  result.append(small('Прокси '+(d.build||d.version)+' · обновлено '+date(d.now)+' UTC · каждые 5 с'));
+  const type=[...kinds,'other'].includes(p.type)?p.type:'';
+  const rows=d.channels.filter(c=>p.channel||!type||kindOf(c)===type).sort((a,b)=>a.name.localeCompare(b.name));
+  const result=el('section','',heading('Каналы',el('span','count',rows.length),p.channel?null:typeFilter(type),button('Обновить',()=>render())));
+  result.append(small('Прокси · '+proxyBuild(d)+' · обновлено '+date(d.now)+' UTC · каждые 5 с'));
   if(!p.channel) result.append(el('p','policy','Авторегистрация '+(d.policy.auto_register?'включена':'выключена')+'. '+visibility(d.policy)));
   const groups=new Map();
   for(const c of rows){
-    const id=c.database_id||'';
+    const id=c.database_group||c.database_id||c;
     if(!groups.has(id)) groups.set(id,[]);
     groups.get(id).push(c);
   }
-  if(!rows.length) groups.set('',[]);
-  for(const [id,items] of groups){
-    if(id) result.append(el('h2','','База · '+id.slice(0,12)+' · каналов '+items.length));
-    else if(groups.size>1) result.append(el('h2','','Без идентификатора базы'));
-    result.append(table(['Проект','Канал / база','Связь с 1С','Допуск','Последний вызов · UTC','Итог',''],items.map(c=>{
+  if(!rows.length) result.append(el('p','empty','Нет совпадений'));
+  for(const items of groups.values()){
+    result.append(groupTitle(items));
+    result.append(table(['Проект','Канал','Связь с 1С','Команды','Допуск и действия','Последний вызов · UTC','Итог',''],items.map(c=>{
     const last=c.last;
-    return [projectCell(c.info),el('div','',link(c.name,'channels',{channel:c.name}),small(registration(c)+' · '+label(c.info.connection)),small(base(c.info))),
-      el('div','',c.signal==='unknown'?'Нет данных о связи':badge(c.link||c.signal),small(c.lastSeen?date(c.lastSeen):'Сигнал не получен')),
-      c.transport==='rdp_dvc'?el('div','',dispatch(c),c.reason && c.reason!==c.link?small(label(c.reason)):null,c.reason?small(label(c.action)):null):label(c.admission),
+    if(c.signal==='obsolete')return [projectCell(c.info),link(c.name,'channels',{channel:c.name,type}),
+      badge('obsolete'),'—',label('channel_obsolete'),'—','—','—'];
+    return [projectCell(c.info),el('div','',link(c.name,'channels',{channel:c.name,type}),
+      el('small','',el('span','kind '+kindOf(c),registration(c)),' · '+label(c.info.connection)),
+      small(base(c.info)),items.length>1?small(versions([c])):null),
+      el('div','',c.signal==='unknown'?'Нет данных о связи':badge(c.link||c.signal),small('Свежих форм · '+(c.session_count??'—')),small(c.lastSeen?date(c.lastSeen):'Сигнал не получен')),
+      workload(c),diagnosis(c),
       last?el('div','',link(last.Tool,'call',{id:last.ID}),small(date(last.Start))):'Вызовов нет',
-      last?badge(last.Outcome):'—',link('Журнал →','log',{channel:c.name})];
+      last?badge(last.Outcome):'—',el('div','',link('Журнал →','log',{channel:c.name}),channelActions(c))];
   })));
   }
   if(p.channel && rows.length) {
     const c=rows[0];
-    result.append(heading(c.name,link('Все каналы','channels')));
+    result.append(heading(c.name,link(type?'К отбору':'Все каналы','channels',{type})));
+    if(c.signal==='obsolete'){
+      result.append(el('p','policy','Сведения сохранены для сверки. Для работы создайте канал с другим ID.'));
+      return result;
+    }
+    const actions=channelActions(c);
+    if(actions)result.append(actions);
+    if(c.location_id){
+      result.append(el('h2','','Привязка базы'),facts({'Поколение':c.database_generation,
+        'Отпечаток размещения':c.location_id}));
+      if(c.requested_location_id){
+        result.append(el('p','policy','Подключение с другого адреса отклонено. Перед переносом сверьте источник заявки. Копия может содержать тот же GUID.'),
+          facts({'Последняя отклонённая заявка':c.requested_location_id}));
+      }
+    }
+    const prev=c.last_connection;
+    if(prev) result.append(el('h2','','Последнее подключение · '+date(prev.last_seen_at)+' UTC'),
+      facts({'База':prev.base,'Конфигурация':prev.configuration,'Релиз':prev.release,'Платформа':prev.platform_version,
+        'Версия EPF':prev.epf_version,'Хост клиента':prev.client_host,'IP клиента':prev.client_ips?.join(', ')}));
     if(c.transport==='rdp_dvc'){
-      result.append(dvcFacts(c),small('Привязка сохраняется после разрыва RDP. Для выдачи новой команды дождитесь готовности 1С.'));
+      result.append(facts({'База':c.base,'Конфигурация':c.configuration,'Релиз':c.release,'Платформа':c.platform_version,
+        'Версия EPF':c.epf_version,'Хост клиента':c.client_host,'IP клиента':c.client_ips?.join(', ')}));
+      result.append(facts({'Версия прокси':proxyBuild(d),'Регистрация DVC · UTC':date(c.registered_at),'Длительность':duration(c.connected_seconds)}),dvcFacts(c),small('Привязка сохраняется после разрыва RDP. Для выдачи новой команды дождитесь готовности 1С.'));
       return result;
     }
     result.append(facts({
-      'Регистрация':registration(c),'Версия прокси':d.build||d.version,'Платформа':c.platform,'Форм со свежим сигналом':c.session_count,
+      'Регистрация':registration(c),'Версия прокси':proxyBuild(d),'Платформа':c.platform,'Форм со свежим сигналом':c.session_count,
       'В очереди':c.queue,'Ожидают ответа':c.waiting,'Поколение':c.generation,'Этап':label(c.stage),'Ограничение':c.reason||'Не сообщено','Что делать':label(c.action)
     }),small('Без регистрации формы время последнего контакта не подтверждает готовность 1С.'));
     if(c.registration==='dynamic')result.append(small('После отключения последней формы или истечения срока регистрации временный канал исчезнет из обзора.'));
@@ -244,7 +415,7 @@ function back() {return button('← Назад',()=>{if(history.state?.inside)hi
 function card(d) {
   const r=d.call, times=r.Times;
   const span=(a,b)=>times[a] && times[b]?ms(Math.max(0,Date.parse(times[b])-Date.parse(times[a]))):'Нет замера';
-  const result=el('section','',heading(r.Tool,back(),button('Обновить',()=>render())),warning(d),
+  const result=el('section','',heading(r.Tool,back(),button('Обновить',()=>render())),
     el('div','summary',badge(r.Outcome),summary(r)),facts({
       'Проект':projectCell(r.Info),'Канал':link(r.Channel,'channels',{channel:r.Channel}),'Назначение базы':base(r.Info),'Подключение':label(r.Info.connection),
       'Вызов':r.ID,'Транспорт MCP':r.Transport,'Задание 1С':r.Job||'Не наблюдалось',...(!d.channel_status?{'Сеанс выдачи':r.Session||'Не наблюдался'}:{}),
@@ -286,6 +457,7 @@ function settings(d,p) {
   const info={'Авторегистрация':d.policy.auto_register?'Включена':'Выключена','Видимость':scope[d.policy.visibility],
     'Каналов в обзоре':d.visible_count,'Вход в монитор':d.monitor.use_password?'По паролю':'Без пароля'};
   if(d.policy.allowlist_count!=null)info['Имён в monitor.channels']=d.policy.allowlist_count;
+  info['Разрешение управления']=!d.monitor.allow_management?'Выключено':'Включено';
   return el('section','',heading('Настройки'),facts(info),el('p','policy',visibility(d.policy)),
       el('p','','Подписи проектов и назначение каналов задаются в monitor.labels. Подпись не открывает доступ к каналу.'),
     el('h2','','Файл конфигурации GoProxy'),box);
@@ -329,10 +501,15 @@ function refresh() {
   render();
 }
 async function render(poll=false) {
+  if(poll && document.querySelector('dialog[open]'))return;
   const seq=++serial;
   const [key,query]=location.hash.slice(1).split('?');
   const route=['log','stats','call','settings'].includes(key)?key:'channels';
   const q=new URLSearchParams(query), p=Object.fromEntries(q);
+  if(route==='channels'){
+    q.delete('type');
+    if(poll && document.activeElement?.matches('.channel-filter select'))return;
+  }
   if(!poll && view.dataset.route!==route) view.replaceChildren();
   try {
     const headers=sessionStorage.monitorToken?{Authorization:'Bearer '+sessionStorage.monitorToken}:{};

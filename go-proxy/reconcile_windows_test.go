@@ -485,3 +485,61 @@ func TestOldWaiterCannotCrossGeneration(t *testing.T) {
 	}
 	dispatchCount(t, j, "SELECT count(*) FROM file_dispatch", 1)
 }
+
+func TestFileLeaveClaimBoundary(t *testing.T) {
+	for _, claimed := range []bool{false, true} {
+		root, l, j := localFixture(t)
+		l.localRecovery = false
+		cmd := testRead("ВЫБРАТЬ 42")
+		cmd.deadline = time.Now().Add(time.Hour)
+		wait := sendLocal(t, l, cmd, false)
+		if claimed {
+			markClaim(t, l, cmd.id)
+		}
+		l.mutex.Lock()
+		l.endRegistrationLocked()
+		l.mutex.Unlock()
+		if err := l.reconcile(root, j); err != nil {
+			t.Fatal(err)
+		}
+		if claimed {
+			select {
+			case out := <-wait:
+				t.Fatal("claimed job cancelled", out)
+			default:
+			}
+			respond(t, l.directory, cmd.id, true)
+			if err := l.reconcile(root, j); err != nil {
+				t.Fatal(err)
+			}
+			expect(t, wait, "success", true)
+		} else {
+			expect(t, wait, "started", false)
+			if _, err := os.Stat(filepath.Join(l.directory, cmd.id+".request.json")); !os.IsNotExist(err) {
+				t.Fatal("request left available", err)
+			}
+		}
+	}
+}
+
+func TestDiskLossWhileLeaving(t *testing.T) {
+	root, l, j := localFixture(t)
+	l.fileChannel = true
+	cmd := testRead("ВЫБРАТЬ 42")
+	wait := sendLocal(t, l, cmd, false)
+	l.mutex.Lock()
+	l.endRegistrationLocked()
+	l.mutex.Unlock()
+	if err := l.reconcile(filepath.Join(root, "missing"), j); err == nil || !l.isBlocked() {
+		t.Fatal("missing volume treated as release")
+	}
+	select {
+	case result := <-wait:
+		t.Fatal("cancelled without proof", result)
+	default:
+	}
+	if err := l.reconcile(root, j); err != nil {
+		t.Fatal(err)
+	}
+	expect(t, wait, "started", false)
+}

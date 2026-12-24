@@ -43,7 +43,11 @@ func (r *channelRegistry) startFiles() error {
 	}
 	epoch, probe := uuid.NewString(), uuid.NewString()
 	path := filepath.Join(r.folder, "probe.json")
-	announce := func(id string) error { return publish(path, object{"version": 1, "id": id, "epoch": epoch}) }
+	announce := func(id string) error {
+		// Same UTC epoch as the 1C client clock in clockRange (0001-01-01).
+		stamp := time.Now().UnixMilli() - time.Time{}.UnixMilli()
+		return publish(path, object{"version": 1, "id": id, "epoch": epoch, "published_ms": stamp})
+	}
 	if err := announce(probe); err != nil {
 		return err
 	}
@@ -97,6 +101,8 @@ func (r *channelRegistry) startFiles() error {
 					}
 					if id, ok := strings.CutSuffix(name, ".join.json"); ok && canonical(id) {
 						r.acceptFile(id, epoch, probe, previous)
+					} else if id, ok := strings.CutSuffix(name, ".leave.json"); ok && canonical(id) {
+						r.acceptLeave(id, epoch)
 					} else if id, ok := strings.CutSuffix(name, ".reply.json"); ok && canonical(id) {
 						path := filepath.Join(r.folder, name)
 						if f, err := os.Lstat(path); err == nil && f.Mode().IsRegular() && now.Sub(f.ModTime()) > 2*time.Minute {
@@ -125,13 +131,51 @@ func (r *channelRegistry) acceptFile(id, epoch, probe, previous string) {
 	db, _ := body["database_id"].(string)
 	instance, _ := body["instance"].(string)
 	challenge, _ := body["probe"].(string)
+	// The file name correlates one exchange. Renewals of a live form must
+	// retain the lease even if disconnect crosses the renewal reply.
+	attempt := id
+	if v, ok := body["connection_attempt"]; ok {
+		attempt, _ = v.(string)
+		if !canonical(attempt) {
+			return
+		}
+	}
 	var b channelBinding
 	reason := "stale_probe"
 	if challenge != "" && (challenge == probe || challenge == previous) {
-		b, reason = r.bind(name, db, instance, id, true, time.Now())
+		b, reason = r.bind(name, db, instance, attempt, true, time.Now())
 	}
-	reply := object{"version": 1, "attempt": id, "epoch": epoch, "success": reason == "", "dynamic": b.dynamic && reason == "", "error": reason}
+	reply := object{"version": 1, "attempt": id, "epoch": epoch, "success": reason == "", "dynamic": b.dynamic && reason == "", "error": b.registrationReason(name, db, reason)}
+	if reason == "" {
+		reply["lease"] = r.receipt(name, instance, attempt)
+		if attempt != id {
+			reply["connection_attempt"] = attempt
+		}
+	}
 	if publish(filepath.Join(r.folder, id+".reply.json"), reply) == nil {
+		os.Remove(path)
+	}
+}
+
+func (r *channelRegistry) acceptLeave(id, epoch string) {
+	path := filepath.Join(r.folder, id+".leave.json")
+	if plain(path, false) != nil {
+		return
+	}
+	body, err := readObject(path, 4096)
+	name, _ := body["channel"].(string)
+	instance, _ := body["instance"].(string)
+	attempt, _ := body["attempt"].(string)
+	lease, _ := body["lease"].(string)
+	if err != nil || body["version"] != json.Number("1") || body["request"] != id || !validChannel.MatchString(name) || !canonical(instance) || !canonical(attempt) || !canonical(lease) {
+		os.Remove(path)
+		return
+	}
+	state := "stale_epoch"
+	if body["epoch"] == epoch {
+		state = r.leave(name, instance, attempt, lease, true)
+	}
+	if publish(filepath.Join(r.folder, id+".reply.json"), object{"version": 1, "request": id, "epoch": epoch, "attempt": attempt, "lease": lease, "state": state}) == nil {
 		os.Remove(path)
 	}
 }

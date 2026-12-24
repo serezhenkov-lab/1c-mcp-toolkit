@@ -12,6 +12,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
@@ -28,11 +29,15 @@ type channelBinding struct {
 	file, dynamic  bool
 }
 type formConnection struct {
+	receipt string
+	lease   *formLease
+	monitor formDetails
 	attempt string
 	seen    time.Time
 	report  formReport
 }
 type channelRegistration struct {
+	route routeStamp
 	channelBinding
 	forms map[string]formConnection
 }
@@ -54,7 +59,7 @@ func (c *channelRegistration) touch(instance, attempt string, now time.Time) boo
 		c.forms = make(map[string]formConnection)
 	}
 	for id, f := range c.forms {
-		if now.Sub(f.seen) >= registrationTTL {
+		if now.Sub(f.seen) >= registrationTTL && (id != instance || f.attempt != attempt) {
 			delete(c.forms, id)
 		}
 	}
@@ -63,7 +68,7 @@ func (c *channelRegistration) touch(instance, attempt string, now time.Time) boo
 	}
 	f := c.forms[instance]
 	if f.attempt != attempt {
-		f = formConnection{attempt: attempt}
+		f = formConnection{attempt: attempt, monitor: formDetails{started: now}}
 	}
 	f.seen = now
 	c.forms[instance] = f
@@ -74,26 +79,59 @@ func (c *channelRegistration) touch(instance, attempt string, now time.Time) boo
 // Persist the binding independently of the volatile form lease. In particular a
 // restart with a pending file must never let a different database claim its name.
 type channelRegistry struct {
-	dvc      *dvcHub
-	ctx      context.Context
-	cancel   context.CancelFunc
-	wg       sync.WaitGroup
-	cfg      settings
-	j        *journal
-	monitor  *proxyMonitor
-	router   *sync.Mutex
-	lanes    map[string]*lane
-	servers  map[string]*mcp.Server
-	mu       sync.Mutex
-	bindings map[string]channelBinding
-	locks    []*os.File
-	folder   string
+	homes           databaseHomes
+	storeID         string
+	obsolete        sync.Map
+	endpoints       map[string]storedEndpoint
+	owners          channelOwners
+	dvc             *dvcHub
+	ctx             context.Context
+	cancel          context.CancelFunc
+	wg              sync.WaitGroup
+	cfg             settings
+	j               *journal
+	monitor         *proxyMonitor
+	router          *sync.Mutex
+	lanes           map[string]*lane
+	servers         map[string]*mcp.Server
+	mu              sync.Mutex
+	bindings        map[string]channelBinding
+	locks           []*os.File
+	fileLocks       map[string]*os.File
+	configuredFiles map[string]*lane
+	folder          string
 }
 
 func openRegistry(parent context.Context, cfg settings, j *journal, monitor *proxyMonitor, mu *sync.Mutex, lanes map[string]*lane, servers map[string]*mcp.Server) (*channelRegistry, error) {
 	ctx, cancel := context.WithCancel(parent)
 	r := &channelRegistry{ctx: ctx, cancel: cancel, cfg: cfg, j: j, monitor: monitor, router: mu, lanes: lanes, servers: servers, bindings: map[string]channelBinding{}, folder: filepath.Join(cfg.exchange, ".registration")}
 	if err := r.load(); err != nil {
+		r.close()
+		return nil, err
+	}
+	if cfg.DatabaseMove != nil {
+		if err := r.moveDatabase(*cfg.DatabaseMove, time.Now()); err != nil {
+			r.close()
+			return nil, err
+		}
+	}
+	if err := r.loadHomes(); err != nil {
+		r.close()
+		return nil, err
+	}
+	if cfg.RequireIdentity {
+		for _, b := range r.bindings {
+			if _, ok := r.homes.current.Load(b.database); !ok && b.database != "" {
+				r.deactivate(b.name)
+			}
+		}
+		for _, e := range r.endpoints {
+			if _, ok := r.homes.current.Load(e.db); !ok {
+				r.deactivate(e.name)
+			}
+		}
+	}
+	if err := r.recoverHTTP(); err != nil {
 		r.close()
 		return nil, err
 	}
@@ -116,8 +154,27 @@ func (r *channelRegistry) close() {
 	}
 }
 func (r *channelRegistry) load() error {
+	if _, err := r.j.db.Exec(databaseSchema); err != nil {
+		return err
+	}
+	if _, err := r.j.db.Exec(channelIdentitySchema); err != nil {
+		return err
+	}
+	if _, err := r.j.db.Exec("INSERT OR IGNORE INTO channel_store VALUES(1,1,?)", uuid.NewString()); err != nil {
+		return err
+	}
+	if err := r.j.db.QueryRow("SELECT id FROM channel_store WHERE singleton=1 AND version=1").Scan(&r.storeID); err != nil || !canonical(r.storeID) {
+		return errors.New("unsupported channel store")
+	}
+	if err := r.loadEndpoints(); err != nil {
+		return err
+	}
 	for _, name := range r.cfg.Channels {
 		r.bindings[strings.ToLower(name)] = channelBinding{name: name, file: true}
+		if r.configuredFiles == nil {
+			r.configuredFiles = map[string]*lane{}
+		}
+		r.configuredFiles[name] = r.lanes[name]
 	}
 	if name := r.cfg.httpChannel; name != "" {
 		r.bindings[strings.ToLower(name)] = channelBinding{name: name}
@@ -138,7 +195,11 @@ func (r *channelRegistry) load() error {
 		key := strings.ToLower(b.name)
 		prev, configured := r.bindings[key]
 		if r.cfg.dormantDVC[key] || !validChannel.MatchString(b.name) || !databaseID.MatchString(b.database) || (configured && (prev.name != b.name || prev.file != b.file || b.dynamic && b.file)) {
-			return errors.New("channel binding conflicts with configuration")
+			if !validChannel.MatchString(b.name) {
+				return errors.New("invalid stored channel name")
+			}
+			r.deactivate(b.name)
+			continue
 		}
 		if configured {
 			b.dynamic = false
@@ -157,26 +218,149 @@ func (r *channelRegistry) claimLegacy(l *lane, claim func() bool) bool {
 	if r == nil {
 		return claim()
 	}
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	b, exists := r.bindings[strings.ToLower(l.name)]
-	return (!exists || b.name == l.name && !b.file && b.database == "") && claim()
-}
-
-func (r *channelRegistry) bind(name, db, instance, attempt string, file bool, now time.Time) (channelBinding, string) {
-	if !validChannel.MatchString(name) || !filepath.IsLocal(name) || !databaseID.MatchString(db) || !canonical(instance) || !canonical(attempt) {
-		return channelBinding{}, "invalid_registration"
+	if r.cfg.RequireIdentity {
+		return false
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	return r.attach(name, db, instance, attempt, file, now)
+	b, exists := r.bindings[strings.ToLower(l.name)]
+	return !r.disabled(l.name) && (!exists || b.name == l.name && !b.file && b.database == "") && claim()
+}
+
+func (r *channelRegistry) bind(name, db, instance, attempt string, file bool, now time.Time) (channelBinding, string) {
+	id, valid := parseIdentity(db)
+	if !validChannel.MatchString(name) || !filepath.IsLocal(name) || !valid || !canonical(instance) || !canonical(attempt) {
+		return channelBinding{}, "invalid_registration"
+	}
+	db = id.id
+	// Wait for a running directory scan without holding the registry lock.
+	// Recheck the pointer under the registry lock before using the fence.
+	var fenced *lane
+	if !file {
+		r.router.Lock()
+		current := r.lanes[name]
+		r.router.Unlock()
+		if current != nil && current.fileChannel {
+			current.owner.Lock()
+			defer current.owner.Unlock()
+			fenced = current
+		}
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	key := strings.ToLower(name)
+	if r.disabled(name) {
+		return channelBinding{}, "channel_obsolete"
+	}
+	if _, reserved := r.endpoints[key]; reserved && r.dvc == nil {
+		return channelBinding{}, "channel_conflict"
+	}
+	b, known := r.bindings[key]
+	if known && (b.name != name || b.database == "" && b.file != file || b.database != "" && b.database != db) {
+		return b, "channel_conflict"
+	}
+	if !known && len(r.bindings) >= maxBindings+len(r.cfg.Channels) {
+		return b, "registration_limit"
+	}
+	endpoint := r.endpoints[key]
+	if endpoint.db != "" && endpoint.db != db {
+		return b, "channel_conflict"
+	}
+	if why := r.admitDatabase(id, b.database != "" || endpoint.db != ""); why != "" {
+		return b, why
+	}
+	r.router.Lock()
+	l := r.lanes[name]
+	r.router.Unlock()
+	if !file && l != nil && l.fileChannel && l != fenced {
+		return b, "channel_busy"
+	}
+	if l != nil {
+		l.mutex.Lock()
+		if l.fileChannel == file {
+			l.expireFormsLocked(now, instance, attempt)
+		} else {
+			l.expireFormsLocked(now, "", "")
+		}
+		l.mutex.Unlock()
+	}
+	via := routeHTTP
+	if file {
+		via = routeFile
+	}
+	lease, reason := r.owners.reserve(channelBinding{name: name, database: db, dynamic: !known || b.dynamic, file: file}, via, instance, attempt)
+	if reason != "" {
+		if reason == "channel_busy" {
+			reason = "channel_conflict"
+		}
+		return b, reason
+	}
+	b, reason = r.attach(name, db, instance, attempt, file, now)
+	if reason != "" {
+		lease.rollback()
+		return b, reason
+	}
+	r.router.Lock()
+	l = r.lanes[name]
+	defer r.router.Unlock()
+	l.mutex.Lock()
+	defer l.mutex.Unlock()
+	if !lease.commit() {
+		return b, "channel_conflict"
+	}
+	l.parked = false
+	if l.registration.route != lease.stamp() {
+		l.registration.route = lease.stamp()
+		delete(r.servers, name)
+	}
+	f := l.registration.forms[instance]
+	if f.lease != lease {
+		f.receipt = uuid.NewString()
+	}
+	f.lease = lease
+	l.registration.forms[instance] = f
+	return b, ""
+}
+
+func (f formConnection) release() {
+	if f.lease != nil {
+		f.lease.leave()
+		f.lease.owner.reconciled(f.lease.generation)
+	}
+}
+
+// pollForm marks delivery while holding the same mutex. A file publication,
+// in contrast, can already be in progress outside this lock.
+func (l *lane) endRegistrationLocked() {
+	l.epoch++
+	close(l.changed)
+	l.changed = make(chan struct{})
+	l.available.Store(false)
+	l.observed = time.Time{}
+	l.connection = nil
+	if l.fileChannel {
+		return
+	}
+	for _, j := range []*job{l.control, l.active} {
+		if j == nil || j.dispatched {
+			continue
+		}
+		out := failure("consumer_changed")
+		out["started"] = false
+		out["command_id"] = j.id
+		j.done <- out
+		l.removeLocked(j)
+	}
 }
 
 // Called before the file scanner starts. A previous client may still be
 // waiting for its receipt, so reconciliation cannot depend on a new join.
 func (r *channelRegistry) resumeDeliveries() error {
 	for _, b := range r.bindings {
-		if !b.dynamic || !b.file {
+		if r.disabled(b.name) {
+			continue
+		}
+		if !(b.dynamic && b.file || !b.dynamic && b.name == r.cfg.httpChannel && b.database != "") {
 			continue
 		}
 		var pending bool
@@ -193,8 +377,13 @@ func (r *channelRegistry) resumeDeliveries() error {
 }
 
 func (r *channelRegistry) attach(name, db, instance, attempt string, file bool, now time.Time) (channelBinding, string) {
-	if r.cfg.dormantDVC[strings.ToLower(name)] || r.dvc != nil && r.dvc.routes[strings.ToLower(name)] != nil {
+	if r.cfg.dormantDVC[strings.ToLower(name)] {
 		return channelBinding{}, "channel_conflict"
+	}
+	if r.dvc != nil {
+		if remote := r.dvc.routes[strings.ToLower(name)]; remote != nil && !r.owners.localActive(name) && !remote.canYield(name, db) {
+			return channelBinding{}, "channel_conflict"
+		}
 	}
 	if r.ctx.Err() != nil {
 		return channelBinding{}, "registration_unavailable"
@@ -212,7 +401,7 @@ func (r *channelRegistry) attach(name, db, instance, attempt string, file bool, 
 			return b, "registration_limit"
 		}
 		b = channelBinding{name: name, file: file, dynamic: true}
-	} else if b.name != name || b.file != file || (b.database != "" && b.database != db) {
+	} else if b.name != name || b.database == "" && b.file != file || (b.database != "" && b.database != db) {
 		return b, "channel_conflict"
 	}
 	r.router.Lock()
@@ -238,10 +427,19 @@ func (r *channelRegistry) attach(name, db, instance, attempt string, file bool, 
 		r.lanes[name] = l
 	}
 	r.router.Unlock()
+	switching := known && b.file != file
 	if l != nil {
 		l.mutex.Lock()
+		if l.retired {
+			l.mutex.Unlock()
+			return b, "channel_conflict"
+		}
 		same := l.registration.database == db && l.fileChannel == file
 		if same {
+			if file && len(l.registration.forms) == 0 && (l.active != nil || l.control != nil) {
+				l.mutex.Unlock()
+				return b, "reconciliation_required"
+			}
 			ok := l.registration.touch(instance, attempt, now)
 			if ok && !file {
 				l.lastSeen = now
@@ -251,11 +449,20 @@ func (r *channelRegistry) attach(name, db, instance, attempt string, file bool, 
 			if !ok {
 				return b, "registration_limit"
 			}
+			if r.monitor != nil {
+				r.monitor.includeChannel(name, file)
+			}
 			return b, ""
 		}
 		// An MCP lookup may have allocated an unused HTTP lane. Fence it before
 		// replacing it so even cached SDK handlers cannot dispatch on the old route.
-		if l.retired || l.registration.database != "" || !l.fileChannel && l.busyLocked(now) {
+		if switching {
+			if l.resetting || l.host != nil || l.active != nil || l.control != nil || len(l.slot) > 0 || len(l.diag.waiters) > 0 || len(l.registration.forms) > 0 || l.restricted != "" {
+				l.mutex.Unlock()
+				return b, "channel_conflict"
+			}
+			l.retired = true
+		} else if l.retired || l.registration.database != "" || !l.fileChannel && l.busyLocked(now) {
 			l.mutex.Unlock()
 			return b, "channel_conflict"
 		}
@@ -266,7 +473,7 @@ func (r *channelRegistry) attach(name, db, instance, attempt string, file bool, 
 	}
 	committed := false
 	defer func() {
-		if !committed && l != nil && !l.fileChannel {
+		if !committed && l != nil && (!l.fileChannel || switching) {
 			l.mutex.Lock()
 			l.retired = false
 			l.mutex.Unlock()
@@ -274,24 +481,48 @@ func (r *channelRegistry) attach(name, db, instance, attempt string, file bool, 
 	}()
 	var lock *os.File
 	root := r.cfg.exchange
-	if file && b.dynamic {
-		root = filepath.Join(r.folder, "files")
+	startFiles := file && (b.dynamic || name == r.cfg.httpChannel)
+	if startFiles {
+		if b.dynamic {
+			root = filepath.Join(r.folder, "files")
+		}
 		dir := filepath.Join(root, name)
 		if plain(root, true) != nil || ensureDirectory(dir) != nil {
 			return b, "registration_unavailable"
 		}
-		var err error
-		lock, err = lockDir(dir)
-		if err != nil {
-			return b, "channel_busy"
+		if r.fileLocks[name] == nil {
+			var err error
+			lock, err = lockDir(dir)
+			if err != nil {
+				return b, "channel_busy"
+			}
 		}
 		defer func() {
-			if !committed {
+			if !committed && lock != nil {
 				lock.Close()
 			}
 		}()
-	} else if file && (l == nil || !l.fileChannel) {
+	} else if file && (l == nil || !l.fileChannel) && r.configuredFiles[name] == nil {
 		return b, "channel_not_configured"
+	}
+	if switching {
+		// A cleaned delivery has a durable result. A final ack left by a
+		// closing form stays on disk and under retention protection until
+		// the next file session. It cannot cause another dispatch.
+		if instance != "" && r.hasUnresolvedDelivery(name) {
+			return b, "reconciliation_required"
+		}
+		// Configured channels keep the configured startup route. Their file
+		// worker, lock and debugger remain attached to the original lane.
+		if b.dynamic {
+			if err := requireTransition(r.j.db.Exec("UPDATE channel_binding SET file=? WHERE name=? AND database_id=? AND dynamic=1 AND file=?", file, name, db, b.file)); err != nil {
+				return b, "registration_unavailable"
+			}
+		}
+		b.file = file
+		if l != nil && l.stopFiles != nil && r.configuredFiles[name] != l {
+			l.stopFiles()
+		}
 	}
 	if b.database == "" {
 		// A pre-upgrade journal may already contain outstanding deliveries for a
@@ -309,8 +540,11 @@ func (r *channelRegistry) attach(name, db, instance, attempt string, file bool, 
 	}
 	r.bindings[key] = b
 	next := l
-	if next == nil || file && !next.fileChannel {
+	if file && r.configuredFiles[name] != nil {
+		next = r.configuredFiles[name]
+	} else if next == nil || switching || file && !next.fileChannel {
 		next = newLane(name)
+		next.configuredHTTP = !file && !b.dynamic
 		next.ctx = r.ctx
 		next.monitor = r.monitor
 		next.fileChannel = file
@@ -320,6 +554,9 @@ func (r *channelRegistry) attach(name, db, instance, attempt string, file bool, 
 		}
 	}
 	next.mutex.Lock()
+	if next.registration.database != b.database {
+		next.lastConnection = lastConnection{}
+	}
 	next.registration.channelBinding = b
 	if instance != "" {
 		next.registration.touch(instance, attempt, now)
@@ -338,9 +575,17 @@ func (r *channelRegistry) attach(name, db, instance, attempt string, file bool, 
 	}
 	if lock != nil {
 		r.locks = append(r.locks, lock)
+		if r.fileLocks == nil {
+			r.fileLocks = map[string]*os.File{}
+		}
+		r.fileLocks[name] = lock
+	}
+	if startFiles {
+		fileCtx, stop := context.WithCancel(r.ctx)
+		next.stopFiles = stop
 		r.wg.Add(2)
-		go func() { defer r.wg.Done(); next.serveFiles(r.ctx, root, r.j) }()
-		go func() { defer r.wg.Done(); next.observeForms(r.ctx) }()
+		go func() { defer r.wg.Done(); next.serveFiles(fileCtx, root, r.j) }()
+		go func() { defer r.wg.Done(); next.observeForms(fileCtx) }()
 	}
 	committed = true
 	if r.monitor != nil && r.cfg.Monitor.Channels == nil {
@@ -360,38 +605,91 @@ func (r *channelRegistry) poll(w http.ResponseWriter, req *http.Request, l *lane
 		w.WriteHeader(http.StatusNoContent)
 		return false
 	}
-	_, reason := r.bind(l.name, h.Get("X-Toolkit-Database"), h.Get("X-Toolkit-Instance"), h.Get("X-Toolkit-Attempt"), false, time.Now())
+	b, reason := r.bind(l.name, h.Get("X-Toolkit-Database"), h.Get("X-Toolkit-Instance"), h.Get("X-Toolkit-Attempt"), false, time.Now())
 	if reason != "" {
-		writeJSON(w, 409, failure(reason))
+		writeJSON(w, 409, failure(b.registrationReason(l.name, h.Get("X-Toolkit-Database"), reason)))
 		return false
 	}
+	receipt := r.receipt(l.name, h.Get("X-Toolkit-Instance"), h.Get("X-Toolkit-Attempt"))
+	if receipt == "" {
+		writeJSON(w, 409, failure("stale_attempt"))
+		return false
+	}
+	w.Header().Set("X-Toolkit-Lease", receipt)
 	return true
 }
+
+func (r *channelRegistry) receipt(name, id, attempt string) string {
+	r.router.Lock()
+	l := r.lanes[name]
+	r.router.Unlock()
+	if l == nil {
+		return ""
+	}
+	l.mutex.Lock()
+	defer l.mutex.Unlock()
+	if f, ok := l.registration.forms[id]; ok && f.attempt == attempt {
+		return f.receipt
+	}
+	return ""
+}
+
+func (r *channelRegistry) leave(name, id, attempt, receipt string, file bool) string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.router.Lock()
+	l := r.lanes[name]
+	r.router.Unlock()
+	if l != nil && l.fileChannel == file {
+		l.mutex.Lock()
+		defer l.mutex.Unlock()
+		if f, ok := l.registration.forms[id]; ok && f.attempt == attempt {
+			if (file || receipt != "") && (receipt == "" || f.receipt != receipt) {
+				return "stale_attempt"
+			}
+			f.release()
+			delete(l.registration.forms, id)
+			if l.httpReport.instance == id {
+				l.httpReport = formReport{}
+				l.httpDetails = formDetails{}
+				l.connection = nil
+				l.observed = time.Time{}
+			}
+			if len(l.registration.forms) == 0 {
+				l.endRegistrationLocked()
+				if l.active != nil || l.control != nil || len(l.diag.waiters) > 0 {
+					return "reconciling"
+				}
+				return "released"
+			}
+			return "other_forms"
+		}
+		if len(l.registration.forms) > 0 {
+			return "stale_attempt"
+		}
+		if l.active != nil || l.control != nil || len(l.diag.waiters) > 0 {
+			return "reconciling"
+		}
+	}
+	return "already_absent"
+}
+
 func (r *channelRegistry) disconnect(w http.ResponseWriter, req *http.Request) {
 	name := req.URL.Query().Get("channel")
 	if name == "" {
 		name = "default"
 	}
-	r.router.Lock()
-	l := r.lanes[name]
-	r.router.Unlock()
-	if l != nil && !l.fileChannel {
-		id := req.Header.Get("X-Toolkit-Instance")
-		l.mutex.Lock()
-		if f, ok := l.registration.forms[id]; ok && f.attempt == req.Header.Get("X-Toolkit-Attempt") {
-			delete(l.registration.forms, id)
-			if l.httpReport.instance == id {
-				l.httpReport = formReport{}
-				l.connection = nil
-				l.observed = time.Time{}
-			}
-			if len(l.registration.forms) == 0 {
-				l.available.Store(false)
-				l.observed = time.Time{}
-				l.connection = nil
-			}
-		}
-		l.mutex.Unlock()
-	}
+	state := r.leave(name, req.Header.Get("X-Toolkit-Instance"), req.Header.Get("X-Toolkit-Attempt"), req.Header.Get("X-Toolkit-Lease"), false)
+	w.Header().Set("X-Toolkit-Release", state)
 	w.WriteHeader(204)
+}
+
+func (b channelBinding) registrationReason(name, db, reason string) string {
+	if id, ok := parseIdentity(db); ok {
+		db = id.id
+	}
+	if reason == "channel_conflict" && b.name == name && b.database != "" && b.database == db {
+		return "channel_busy"
+	}
+	return reason
 }

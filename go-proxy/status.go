@@ -36,11 +36,12 @@ func (l *lane) statusLocked() object {
 	if l.fileChannel {
 		return l.fileStatusLocked(r)
 	}
+	r["queued_count"] = len(l.diag.waiters)
 	if l.active != nil {
 		if l.active.dispatched {
 			r["awaiting_result_count"] = 1
 		} else {
-			r["queued_count"] = 1
+			r["queued_count"] = len(l.diag.waiters) + 1
 		}
 	}
 	return r

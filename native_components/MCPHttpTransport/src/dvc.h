@@ -9,17 +9,18 @@ namespace mcp {
 class DvcTransport {
 public:
     ~DvcTransport() { Stop(); }
-    bool Start(std::string channel, std::string database, std::string user);
-    void Stop();
+    bool Start(std::string channel, std::string database, std::string user, std::string details = {});
+    bool Stop();
     std::string Next();
     bool Reply(const std::string& id, std::string body);
     bool Mark(const std::string& id, const std::string& state);
 private:
     void ExpireCode(bool disconnected);
-    void Run(std::string channel, std::string database, std::string user);
+    void Run(std::string channel, std::string database, std::string user, std::string details);
     void Status(const std::string& value);
     std::thread worker_;
     std::atomic<bool> stop_{false};
+    bool closed_=false; // read only after joining the worker
     std::mutex lifecycle_, mutex_;
     std::string status_, job_, id_, response_;
     enum class Phase { None, Offered, Awaiting, Running, Finished };

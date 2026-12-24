@@ -100,7 +100,7 @@ type fileDebugger struct {
 func (d *fileDebugger) prepare(ctx context.Context) error {
 	l := d.lane
 	l.mutex.Lock()
-	dir, epoch, blocked := l.directory, l.epoch, l.blocked || l.restricted != ""
+	dir, epoch, blocked := l.directory, l.epoch, l.blocked || l.retired || l.restricted != ""
 	l.mutex.Unlock()
 	if dir == "" || blocked {
 		return errors.New("file channel is unavailable")

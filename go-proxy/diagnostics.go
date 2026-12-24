@@ -28,9 +28,9 @@ func validatedConnection(parts object) (object, bool) {
 	return object{"mode": "proxy", "base": base, "platform_version": version, "approval_mode": mode}, true
 }
 
-func (l *lane) connectionHeader(raw, instance, attempt string) {
+func (l *lane) connectionHeader(raw, instance, attempt string) bool {
 	var parts object
-	if len(raw) > 0 && len(raw) <= 1024 {
+	if len(raw) > 0 && len(raw) <= 4096 {
 		if data, err := base64.StdEncoding.DecodeString(raw); err == nil && json.Unmarshal(data, &parts) != nil {
 			parts = nil
 		}
@@ -39,13 +39,52 @@ func (l *lane) connectionHeader(raw, instance, attempt string) {
 	report := httpFormReport(parts, instance)
 	l.mutex.Lock()
 	defer l.mutex.Unlock()
+	ref, _ := parts["details_ref"].(string)
+	reuse := canonical(ref) && ref == attempt
+	enabled, _ := parts["enabled"].(bool)
+	mode, _ := parts["approval_mode"].(string)
+	cache := parts["details_version"] == float64(1) && parts["form_attempt"] == attempt && canonical(attempt)
 	if l.registration.database != "" {
 		f, ok := l.registration.forms[instance]
 		if !ok || f.attempt != attempt {
-			return
+			return false
+		}
+		if reuse {
+			if f.monitor.attempt != ref {
+				return false
+			}
+			conn, observed = f.monitor.diagnostics(enabled, mode)
+			report = f.report
+			f.monitor.seen = time.Now()
+		} else {
+			f.monitor.update(conn, parts)
+			if cache {
+				f.monitor.attempt = attempt
+			} else {
+				f.monitor.attempt = ""
+			}
 		}
 		f.report = report
+		l.lastConnection.remember(f.monitor.seen, f.monitor.fields, report.build)
 		l.registration.forms[instance] = f
+	} else {
+		if reuse {
+			if l.httpReport.instance != instance || l.httpDetails.attempt != ref || l.httpDetails.fields == nil {
+				return false
+			}
+			conn, observed = l.httpDetails.diagnostics(enabled, mode)
+			report = l.httpReport
+			l.httpDetails.seen = time.Now()
+		} else {
+			if l.httpReport.instance != report.instance || l.httpDetails.attempt != attempt || time.Since(l.httpDetails.seen) >= registrationTTL {
+				l.httpDetails = formDetails{attempt: attempt}
+				if canonical(instance) && canonical(attempt) {
+					l.httpDetails.started = time.Now()
+				}
+			}
+			l.httpDetails.update(conn, parts)
+		}
+		l.lastConnection.remember(l.httpDetails.seen, l.httpDetails.fields, report.build)
 	}
 	l.httpReport = report
 	l.connection = conn
@@ -53,6 +92,7 @@ func (l *lane) connectionHeader(raw, instance, attempt string) {
 	if observed {
 		l.observed = time.Now()
 	}
+	return cache || reuse
 }
 func (l *lane) operationContext(execution string) object {
 	l.mutex.Lock()

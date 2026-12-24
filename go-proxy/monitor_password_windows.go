@@ -132,12 +132,19 @@ func saveMonitorPassword(path, hash string) error {
 	if bytes.HasPrefix(raw, bom) {
 		data = append(bom, data...)
 	}
+	return replaceSettings(path, raw, append(data, '\n'))
+}
+
+func replaceSettings(path string, raw, data []byte) error {
 	tmp, err := os.CreateTemp(filepath.Dir(path), ".monitor-*.tmp")
 	if err != nil {
 		return err
 	}
 	defer os.Remove(tmp.Name())
-	_, err = tmp.Write(append(data, '\n'))
+	_, err = tmp.Write(data)
+	if err == nil {
+		err = tmp.Sync()
+	}
 	closeErr := tmp.Close()
 	if err != nil {
 		return err

@@ -13,6 +13,8 @@ import (
 // Only allow-listed metadata crosses the asynchronous boundary. Never enqueue
 // SDK requests, result maps, caller-supplied keys, error strings or closures.
 type callEvent struct {
+	sourceConnection                        string
+	sourceKey                               string
 	ID, Channel, Tool, Transport            string
 	Job, Session, Operation, OperationState string
 	Stage, Outcome, Reason, Receipt         string
@@ -20,6 +22,7 @@ type callEvent struct {
 	Duration, Limit, Rows, Execution        *int64
 }
 type callTrace struct {
+	sourceKey   string
 	id, channel string
 	h           *callHistory
 	details     bool
@@ -33,6 +36,7 @@ func (t *callTrace) event(e callEvent) {
 		return
 	}
 	e.ID, e.Channel = t.id, t.channel
+	e.sourceKey = t.sourceKey
 	t.h.enqueue(e)
 }
 func (l *lane) fileEvent(d evidence, e callEvent) {
@@ -43,6 +47,7 @@ func (l *lane) fileEvent(d evidence, e callEvent) {
 		return
 	}
 	e.Channel, e.Job, e.Session = l.name, d.id, d.sid
+	e.sourceKey = l.name
 	l.monitor.history.enqueue(e)
 }
 func lifecycleEvent(body object) callEvent {
@@ -74,11 +79,16 @@ func classify(out object) (string, string) {
 		return "unknown", code
 	case "mode_deny", "user_declined", "approval_stale":
 		return "denied", code
-	case "cancelled", "canceled":
+	case "cancelled", "canceled", "cancelled_before_dispatch":
 		return "cancelled", "cancelled"
+	case "expired_before_claim":
+		if out["started"] == false {
+			return "cancelled", "expired_before_claim"
+		}
+		return "error", code
 	case "channel_busy", "message_too_large", "operation_pending", "storage_unavailable", "timeout":
 		return "error", code
-	case "file_channel_blocked", "file_channel_read_only", "file_repeat_blocked", "consumer_changed", "consumer_unavailable", "request_conflict", "operation_not_found", "operation_store_unavailable", "expired_before_claim", "tool_unavailable", "client_context_unavailable", "invalid_request_id", "invalid_wait_timeout":
+	case "file_channel_blocked", "file_channel_read_only", "file_repeat_blocked", "consumer_changed", "consumer_unavailable", "request_conflict", "operation_not_found", "operation_store_unavailable", "tool_unavailable", "client_context_unavailable", "invalid_request_id", "invalid_wait_timeout":
 		return "error", code
 	case "Для разрешения на весь сеанс выберите режим в форме обработки 1С.":
 		return "denied", "mode_deny"
@@ -108,8 +118,8 @@ func (m *proxyMonitor) observe(ctx context.Context, channel string, route *dvcRo
 	if req.Session.ID() == "" {
 		transport = "SSE"
 	}
-	t := &callTrace{id: uuid.NewString(), channel: channel, h: m.history, details: c.Details}
-	t.event(callEvent{Stage: "started", Tool: name, Transport: transport, At: start})
+	t := &callTrace{id: uuid.NewString(), channel: channel, h: m.history, details: c.Details, sourceKey: c.storageKey(channel)}
+	t.event(callEvent{Stage: "started", Tool: name, Transport: transport, At: start, sourceConnection: c.Connection})
 	defer func() {
 		ms := time.Since(start).Milliseconds()
 		e := callEvent{Stage: "returned", Duration: &ms, Outcome: "error", Reason: "tool_error", Limit: t.limit}

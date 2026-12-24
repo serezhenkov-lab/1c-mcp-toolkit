@@ -79,8 +79,11 @@ func (l *lane) bound(lease string) bool {
 func (l *lane) permission(tool string, args object) (uint64, string) {
 	l.mutex.Lock()
 	defer l.mutex.Unlock()
-	if l.retired || !l.registration.available(time.Now()) {
+	if l.retired || l.parked || !l.registration.available(time.Now()) {
 		return l.epoch, "consumer_unavailable"
+	}
+	if l.pendingHTTP != "" && l.findLocked(l.pendingHTTP) == nil {
+		return l.epoch, "reconciliation_required"
 	}
 	if l.fileChannel && (l.blocked || l.slowLocked()) {
 		return l.epoch, "file_channel_blocked"

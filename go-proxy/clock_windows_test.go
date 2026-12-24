@@ -133,3 +133,16 @@ func TestClockFileProbe(t *testing.T) {
 		t.Fatal("clock leaked across generations")
 	}
 }
+
+func TestRegistrationProbeUsesClientClock(t *testing.T) {
+	before := time.Now()
+	reg := testRegistry(t, t.TempDir(), nil)
+	probe, err := readObject(filepath.Join(reg.folder, "probe.json"), 4096)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stamp, err := probe["published_ms"].(json.Number).Int64()
+	if err != nil || stamp < clockStamp(before) || stamp > clockStamp(time.Now()) {
+		t.Fatalf("invalid 1C time %d: %v", stamp, err)
+	}
+}

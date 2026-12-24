@@ -122,7 +122,14 @@ func (d *definition) execute(ctx context.Context, l *lane, j *journal, args obje
 	}
 	switch d.Name {
 	case "get_operation":
-		return j.snapshot(l.name, args["operation_id"].(string))
+		id := args["operation_id"].(string)
+		out, err := j.snapshot(l.name, id)
+		if err == nil && out["error"] == "operation_not_found" {
+			if r, _ := ctx.Value(protectedReader{}).(*dvcRoute); r != nil && r.name == l.name {
+				return r.snapshot(id), nil
+			}
+		}
+		return out, err
 	case "execute_code", "execute_code_operation":
 		code := strings.TrimSpace(args["code"].(string))
 		if code == "" {
@@ -224,9 +231,22 @@ func asMCP(name string, out object) (*mcp.CallToolResult, error) {
 }
 
 func toolServer(l *lane, j *journal, index map[string]*definition, overview *channelDirectory) *mcp.Server {
+	l.mutex.Lock()
+	stamp := l.registration.route
+	l.mutex.Unlock()
 	server := mcp.NewServer(&mcp.Implementation{Name: "toolkit-proxy", Version: proxyVersion}, nil)
 	server.AddReceivingMiddleware(func(next mcp.MethodHandler) mcp.MethodHandler {
 		return func(ctx context.Context, method string, req mcp.Request) (mcp.Result, error) {
+			if method == "tools/call" {
+				if call, ok := req.(*mcp.CallToolRequest); ok && call.Params != nil && call.Params.Name != "get_channel_status" && call.Params.Name != "list_channels" {
+					l.mutex.Lock()
+					valid := !l.retired && !l.parked && stamp == l.registration.route && stamp.current()
+					l.mutex.Unlock()
+					if !valid {
+						return asMCP(call.Params.Name, failure("consumer_changed"))
+					}
+				}
+			}
 			if method == "tools/call" && l.monitor != nil {
 				if call, ok := req.(*mcp.CallToolRequest); ok && call.Params != nil {
 					return l.monitor.observe(ctx, l.name, nil, call, index, next)
@@ -275,7 +295,7 @@ func toolServer(l *lane, j *journal, index map[string]*definition, overview *cha
 				return asMCP(name, failure("invalid_params"))
 			}
 			l.mutex.Lock()
-			unavailable := l.host != nil || l.hostReleased || l.retired
+			unavailable := l.host != nil || l.hostReleased || l.retired || l.parked
 			l.mutex.Unlock()
 			if unavailable {
 				return asMCP(name, failure("tool_unavailable"))
@@ -286,7 +306,11 @@ func toolServer(l *lane, j *journal, index map[string]*definition, overview *cha
 			if name == "request_clock_probe" {
 				return asMCP(name, l.requestClock(ctx))
 			}
-			return asMCP(name, l.channelStatus())
+			l.mutex.Lock()
+			row := l.channelStatusLocked()
+			l.enrichFormsLocked(row["instances"].([]object), time.Now(), false)
+			l.mutex.Unlock()
+			return asMCP(name, row)
 		})
 	}
 	for _, d := range index {

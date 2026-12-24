@@ -42,6 +42,7 @@ class Channel {
     bool pending=false;
     char buffer[CHANNEL_PDU_LENGTH]{};
     const std::atomic<bool>& stop;
+    ULONGLONG closingUntil=0;
     void cancel(OVERLAPPED& op) {
         CancelIoEx(file,&op);
         DWORD bytes;
@@ -90,9 +91,12 @@ public:
         return true;
     }
 
+    // Only the worker enters this final phase. Normal writes remain cancellable.
+    void beginClose(ULONGLONG until) { closingUntil=until; }
     void write(const char* data,size_t size,ULONGLONG until) {
+        if(closingUntil) until=std::min(until,closingUntil);
         while(size) {
-            if(stop || GetTickCount64()>=until) throw Disconnected{ERROR_TIMEOUT};
+            if((stop && !closingUntil) || GetTickCount64()>=until) throw Disconnected{ERROR_TIMEOUT};
             DWORD n=0, len=static_cast<DWORD>(std::min<size_t>(size,1500));
             OVERLAPPED op{};
             op.hEvent=writable.value;
@@ -101,7 +105,7 @@ public:
                 io(GetLastError()==ERROR_IO_PENDING);
                 auto end=std::min<ULONGLONG>(until,GetTickCount64()+5000);
                 while(WaitForSingleObject(op.hEvent,50)==WAIT_TIMEOUT) {
-                    if(stop || GetTickCount64()>=end) {
+                    if((stop && !closingUntil) || GetTickCount64()>=end) {
                         cancel(op);
                         throw Disconnected{ERROR_TIMEOUT};
                     }

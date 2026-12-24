@@ -9,6 +9,12 @@ struct Buffer {
     void write(const char* p,size_t n,ULONGLONG) { data.append(p,n); }
 };
 
+struct CloseLink : Buffer {
+    bool closing=false;
+    void beginClose(ULONGLONG) { closing=true; }
+    bool receive(std::string&,DWORD) { throw Disconnected{ERROR_BROKEN_PIPE}; }
+};
+
 template<class F> void reject(F attempt) {
     try { attempt(); }
     catch (const Rejected&) { return; }
@@ -17,7 +23,21 @@ template<class F> void reject(F attempt) {
 }
 
 int main() {
+    const Json gen={{"generation",uuid()}};
+    for(int mode=0;mode<4;mode++) {
+        Wire worker,peer;
+        CloseLink link;
+        Buffer input;
+        if(mode!=3) peer.send(input,Closed,mode==1?"{}":gen.dump());
+        worker.stream=input.data;
+        try {
+            bool ok=closeSession(link,worker,gen,mode!=2);
+            check(ok==(mode==0) && mode!=3);
+        } catch(const Disconnected&) { check(mode==3); }
+        check(link.closing && link.data.size()>24 && link.data[5]==Close && parse(link.data.substr(24))==gen);
+    }
     check(validUuid(uuid()));
+    check(sha("")=="e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855");
     check(sha("abc")=="ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
     reject([]{ parse(R"({"p":{"x":1,"x":2}})"); });
     reject([]{ parse(R"({"a":1} {})"); });

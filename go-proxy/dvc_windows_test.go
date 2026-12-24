@@ -765,6 +765,7 @@ func TestDVCPlugin(t *testing.T) {
 		t.Fatal("production policy accepted mock")
 	}
 	l.client = func(path string) bool { return strings.EqualFold(path, mock) }
+	l.name += "-stand"
 	first, err := l.create(true)
 	if err != nil {
 		t.Fatal(err)
@@ -800,4 +801,45 @@ func TestDVCPlugin(t *testing.T) {
 		}
 	}()
 	runSeriesDVC(t, h, &dvcWire{pipe: dvcMock{stdout, stdin}, lim: dvcMax}, 50)
+}
+
+func TestProtectedChannelRevocation(t *testing.T) {
+	for _, mode := range []string{"stream", "sse"} {
+		t.Run(mode, func(t *testing.T) {
+			h := testDVCHub(t)
+			m := testHello()
+			w := localDVC(t, h)
+			boundDVC(t, h, w, m, nil)
+			r := h.routes[m.Channel]
+			backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+				if !h.route(req.URL.Query().Get("channel"), w, req) {
+					http.NotFound(w, req)
+				}
+			}))
+			defer backend.Close()
+			endpoint := backend.URL + "/mcp?channel=" + m.Channel
+			hc := &http.Client{Transport: dvcAuth{r.token}}
+			var tr mcp.Transport = &mcp.StreamableClientTransport{Endpoint: endpoint, HTTPClient: hc}
+			if mode == "sse" {
+				tr = &mcp.SSEClientTransport{Endpoint: endpoint, HTTPClient: hc}
+			}
+			ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+			defer cancel()
+			client := mcp.NewClient(&mcp.Implementation{Name: "test", Version: "1"}, nil)
+			session, err := client.Connect(ctx, tr, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer session.Close()
+			if _, err = session.ListTools(ctx, nil); err != nil {
+				t.Fatal(err)
+			}
+			if err = os.Remove(filepath.Join(h.root, "mcp-"+h.proxy+"-"+m.Binding+".token")); err != nil {
+				t.Fatal(err)
+			}
+			if _, err = session.ListTools(ctx, nil); err == nil {
+				t.Fatal("session survived revocation")
+			}
+		})
+	}
 }

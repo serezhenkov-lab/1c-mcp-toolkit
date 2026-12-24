@@ -118,7 +118,7 @@ func (l *lane) summary(now time.Time) (object, string) {
 	l.mutex.Lock()
 	defer l.mutex.Unlock()
 	kind := l.registrationLocked()
-	if l.retired || l.host != nil || l.hostReleased || kind == "unregistered" || !l.registration.available(now) {
+	if l.retired || l.parked || l.host != nil || l.hostReleased || kind == "unregistered" || !l.registration.available(now) {
 		return nil, ""
 	}
 	row := object{"name": l.name, "registration": kind, "dynamic": l.registration.dynamic, "transport": "http"}
@@ -152,6 +152,28 @@ func (l *lane) channelStatusLocked() object {
 		row["database_id"] = db
 	}
 	l.addPresenceLocked(row, time.Now(), true)
+	if l.registration.database != "" {
+		row["last_transport"] = row["transport"]
+		row["current_transport"] = nil
+		fresh := row["presence"].(object)["state"] == "fresh"
+		if fresh && !l.retired && !l.parked {
+			row["current_transport"] = row["transport"]
+		}
+		reason := ""
+		switch {
+		case l.pendingHTTP != "" && (l.findLocked(l.pendingHTTP) == nil || !fresh):
+			reason = "reconciliation_required"
+			row["operation_id"] = l.pendingHTTP
+		case l.resetting || l.blocked || l.restricted != "":
+			reason = "reconciliation_required"
+		case !fresh || l.retired || l.parked:
+			reason = "consumer_unavailable"
+		case l.active != nil || l.control != nil:
+			reason = "channel_busy"
+		}
+		row["can_dispatch"] = reason == ""
+		row["reason"] = reason
+	}
 	return row
 }
 
@@ -276,8 +298,8 @@ func (l *lane) addPresenceLocked(row object, now time.Time, detail bool) {
 		}
 	}
 	if l.fileChannel {
-		forms := l.formsLocked()
-		known = len(forms) > 0
+		forms := l.visibleFormsLocked()
+		known = l.registration.route.owner != nil || len(forms) > 0
 		for _, id := range slices.Sorted(maps.Keys(forms)) {
 			f := forms[id]
 			observe(formReport{id, f.Build, f.Version, f.Capabilities}, f.seen, f.State, f.Connection)

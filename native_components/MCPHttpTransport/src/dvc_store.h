@@ -26,10 +26,40 @@ inline Json parse(const std::string& raw) {
     return result;
 }
 
+template<class Link>
+bool closeSession(Link& link,Wire& wire,const Json& gen,bool confirm) {
+    const auto until=GetTickCount64()+600;
+    link.beginClose(until);
+    wire.send(link,Close,gen.dump());
+    if(!confirm) return false;
+    while(GetTickCount64()<until) {
+        unsigned char kind;
+        std::string raw;
+        if(!wire.next(kind,raw)) {
+            link.receive(wire.stream,20);
+            continue;
+        }
+        auto msg=parse(raw);
+        if(kind==Ping && msg.at("generation")==gen.at("generation")) continue;
+        return kind==Closed && msg==gen;
+    }
+    return false;
+}
+
 inline std::string sha(const std::string& s) {
     unsigned char hash[32];
-    check(BCryptHash(BCRYPT_SHA256_ALG_HANDLE,nullptr,0,
-        reinterpret_cast<PUCHAR>(const_cast<char*>(s.data())),ULONG(s.size()),hash,sizeof hash)==0,"hash_failed");
+    // Older terminal servers lack the one-shot BCryptHash entry point.
+    check(s.size()<=MAXDWORD,"hash_failed");
+    BCRYPT_ALG_HANDLE alg=nullptr;
+    check(BCryptOpenAlgorithmProvider(&alg,BCRYPT_SHA256_ALGORITHM,nullptr,0)>=0,"hash_failed");
+    BCRYPT_HASH_HANDLE ctx=nullptr;
+    bool ok=BCryptCreateHash(alg,&ctx,nullptr,0,nullptr,0,0)>=0;
+    if(ok && !s.empty())
+        ok=BCryptHashData(ctx,reinterpret_cast<PUCHAR>(const_cast<char*>(s.data())),ULONG(s.size()),0)>=0;
+    if(ok) ok=BCryptFinishHash(ctx,hash,sizeof hash,0)>=0;
+    if(ctx) BCryptDestroyHash(ctx);
+    BCryptCloseAlgorithmProvider(alg,0);
+    check(ok,"hash_failed");
     const char* digits="0123456789abcdef";
     std::string result;
     for(auto b:hash) { result+=digits[b>>4]; result+=digits[b&15]; }

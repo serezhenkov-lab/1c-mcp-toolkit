@@ -65,7 +65,13 @@ func (h *callHistory) read(ctx context.Context, path string, q url.Values) (obje
 	scope := h.allowed()
 	names := make(map[string]string, len(scope))
 	for name, info := range scope {
+		if info.obsolete {
+			continue
+		}
 		names[info.storageKey(name)] = name
+		if info.linkedKey != "" {
+			names[info.linkedKey] = name
+		}
 	}
 	if path == "/ui/call" {
 		var raw []byte
@@ -86,7 +92,7 @@ func (h *callHistory) read(ctx context.Context, path string, q url.Values) (obje
 		}
 		related := []string{}
 		if r.Operation != "" {
-			rows, e := tx.Query("SELECT id FROM calls WHERE channel=? AND operation=? AND id<>? ORDER BY started DESC,id DESC LIMIT 20", channel, r.Operation, r.ID)
+			rows, e := tx.Query("SELECT id FROM calls WHERE channel IN (?,?) AND operation=? AND id<>? ORDER BY started DESC,id DESC LIMIT 20", info.storageKey(name), info.linkedKey, r.Operation, r.ID)
 			if e != nil {
 				return nil, 503
 			}
@@ -124,10 +130,12 @@ func (h *callHistory) read(ctx context.Context, path string, q url.Values) (obje
 		if value := q.Get(key); value != "" {
 			if key == "channel" {
 				info, ok := scope[value]
-				if !ok {
+				if !ok || info.obsolete {
 					return nil, 404
 				}
-				value = info.storageKey(value)
+				where += " AND channel IN (?,?)"
+				args = append(args, info.storageKey(value), info.linkedKey)
+				continue
 			}
 			if key == "project" && value == "~" {
 				value = ""

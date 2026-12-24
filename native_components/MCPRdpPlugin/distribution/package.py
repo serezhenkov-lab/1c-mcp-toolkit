@@ -31,6 +31,10 @@ def package(pair, epf, dump, output):
     native = (dump/"MCPToolkit/Templates/MCPHttpTransport/Ext/Template.bin").read_bytes()
     for data in (proxy, dll, native):
         x64(data)
+    # Check the Designer export, including builds that reused a stale DLL.
+    # The NUL distinguishes the one-shot API from BCryptHashData.
+    if b"BCryptHash\x00" in native:
+        raise ValueError("Terminal DLL requires BCryptHash (Windows Server 2016+)")
     if digest(proxy).upper().encode() not in dll:
         raise ValueError("Plugin was not built for this proxy")
     body = epf.read_bytes()
@@ -46,6 +50,7 @@ def package(pair, epf, dump, output):
         files[side+"/Setup.ps1"] = script.replace("\n", "\r\n").encode("utf-8-sig")
         files.update({side+"/"+k: v for k, v in payload.items()})
     files["PC/config.example.json"] = (HERE/"config.example.json").read_bytes()
+    files["PC/config.channels.example.json"] = (HERE/"config.channels.example.json").read_bytes()
     files["SHA256SUMS"] = "".join(f"{digest(data)}  {name}\n" for name,data in files.items()).encode()
     output.mkdir(parents=True, exist_ok=True)
     target = output / f"Toolkit-RDP-{release}-win-x64.zip"

@@ -15,6 +15,7 @@ import (
 // Only transport metadata belongs here. In particular, no command parameters,
 // client keys or response bodies. An unclean receipt is never evicted by age.
 const dispatchSchema = `
+CREATE TABLE IF NOT EXISTS retired_session(channel TEXT,session TEXT,PRIMARY KEY(channel,session));
 CREATE TABLE IF NOT EXISTS file_channel (
  channel TEXT PRIMARY KEY, session TEXT NOT NULL, generation INTEGER NOT NULL
 );

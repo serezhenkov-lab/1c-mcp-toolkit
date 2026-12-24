@@ -24,6 +24,11 @@ const (
 )
 
 type formSignal struct {
+	DetailsRef   string `json:"details_ref"`
+	Enabled      bool
+	ApprovalMode string `json:"approval_mode"`
+	firstReport  bool
+	monitor      formDetails
 	Version      int
 	Channel      string
 	Session      string
@@ -58,6 +63,22 @@ func (l *lane) formsLocked() map[string]formObservation {
 		return nil
 	}
 	return l.presence.forms
+}
+
+// Presence files can outlive a registration. Report only observations from
+// this lease, but keep raw observations for conservative deletion checks.
+func (l *lane) visibleFormsLocked() map[string]formObservation {
+	forms := l.formsLocked()
+	if l.registration.route.owner == nil {
+		return forms
+	}
+	active := make(map[string]formObservation, len(l.registration.forms))
+	for id, f := range l.registration.forms {
+		if obs, ok := forms[id]; ok && f.lease != nil && f.lease.current() && !obs.seen.Before(f.monitor.started) {
+			active[id] = obs
+		}
+	}
+	return active
 }
 
 // One reader per configured file channel. Only immutable snapshots leave this worker.
@@ -97,6 +118,9 @@ func (l *lane) observeForms(ctx context.Context) {
 		l.mutex.Lock()
 		if l.directory == dir {
 			l.presence = snapshot
+			for _, form := range snapshot.forms {
+				l.lastConnection.remember(form.seen, form.monitor.fields, form.Build)
+			}
 			if req != nil && l.pendingClockLocked(time.Now()) == req {
 				if req.challenge == "" && reader.clock.scheduled && reader.clock.sent.Equal(now) && reader.probe != "" {
 					req.challenge = reader.clock.id
@@ -152,8 +176,15 @@ func (r *presenceReader) scanWithClock(sessionDir, channel string, now time.Time
 		scheduled := force || r.probe == "" || now.Sub(r.lastMeasurement) >= clockInterval
 		nextClock := clockChallenge{uuid.NewString(), now, scheduled}
 		nextProbe := uuid.NewString()
+		var missing []string
+		for id, f := range r.forms {
+			if f.DetailsRef != "" && f.Build == "" && canonical(id) {
+				missing = append(missing, id[:16])
+			}
+		}
 		if err = publish(filepath.Join(folder, "probe.json"), object{"version": 1, "id": nextProbe, "session": session, "channel": channel,
-			"clock_id": nextClock.id, "measure_clock": scheduled, "presence_ready": true}); err != nil {
+			"clock_id": nextClock.id, "measure_clock": scheduled, "presence_ready": true, "monitor_details": 1,
+			"details_cache": true, "details_request": strings.Join(missing, ",")}); err != nil {
 			return
 		}
 		// A failed replace leaves the published challenge on disk. Rotate only
@@ -243,6 +274,19 @@ func (r *presenceReader) scanWithClock(sessionDir, channel string, now time.Time
 		}
 		sample := q.accept(s, prior, time.Now())
 		s.Clock = nil
+		if s.DetailsRef != "" {
+			s.monitor.attempt = s.DetailsRef
+			if previous.monitor.attempt == s.DetailsRef && previous.Build != "" {
+				s.Build, s.Capabilities = previous.Build, previous.Capabilities
+				s.monitor = previous.monitor
+				s.Connection, _ = s.monitor.diagnostics(s.Enabled, s.ApprovalMode)
+			}
+		}
+		if previous.fresh(now) && previous.monitor.attempt == s.monitor.attempt {
+			s.monitor.started = previous.monitor.started
+		} else if s.Seq == 1 || s.firstReport || (known && s.monitor.attempt != "" && previous.monitor.attempt != s.monitor.attempt) {
+			s.monitor.started = now
+		}
 		r.forms[id] = formObservation{formSignal: s, seen: now, measurement: sample}
 	}
 }
@@ -256,10 +300,23 @@ func readFormSignal(path string) (formSignal, bool) {
 	if err != nil || json.Unmarshal(bytes.TrimPrefix(data, []byte{0xef, 0xbb, 0xbf}), &s) != nil {
 		return s, false
 	}
-	if s.Version != 1 || !epfVersion.MatchString(s.Build) || len(s.Capabilities) > 32 {
+	if s.Version != 1 || len(s.Capabilities) > 32 {
 		return s, false
 	}
-	s.Connection, _ = validatedConnection(s.Connection)
+	if s.DetailsRef != "" {
+		if !canonical(s.DetailsRef) || s.Build != "" || s.Connection != nil || len(s.Capabilities) != 0 {
+			return s, false
+		}
+	} else if !epfVersion.MatchString(s.Build) {
+		return s, false
+	}
+	raw := s.Connection
+	s.Connection, _ = validatedConnection(raw)
+	s.monitor.update(s.Connection, raw)
+	if attempt, ok := raw["form_attempt"].(string); ok && canonical(attempt) {
+		s.monitor.attempt = attempt
+		s.firstReport = raw["continued"] == false
+	}
 	switch s.State {
 	case "idle", "waiting_executor", "paused", "busy", "awaiting_approval":
 		return s, true

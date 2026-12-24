@@ -278,3 +278,311 @@ func TestRegistrationSimultaneous(t *testing.T) {
 		t.Fatal(a, b)
 	}
 }
+
+func TestDynamicChannelRoundTrip(t *testing.T) {
+	r := testRegistry(t, t.TempDir(), nil)
+	db, id := strings.Repeat("a", 64), uuid.NewString()
+	probe, err := readObject(filepath.Join(r.folder, "probe.json"), 4096)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var old *lane
+	for _, file := range []bool{false, true, false, true, false} {
+		attempt := uuid.NewString()
+		_, why := r.bind("Alpha", db, id, attempt, file, time.Now())
+		if why != "" {
+			t.Fatal(file, why)
+		}
+		l := r.lanes["Alpha"]
+		if l.fileChannel != file || old != nil && (!old.retired || old == l) {
+			t.Fatal("old route not retired")
+		}
+		old = l
+		receipt := r.receipt("Alpha", id, attempt)
+		if receipt == "" || r.leave("Alpha", id, attempt, uuid.NewString(), file) != "stale_attempt" {
+			t.Fatal("lease")
+		}
+		if _, why = r.bind("Alpha", db, id, uuid.NewString(), !file, time.Now()); why == "" {
+			t.Fatal("taken while busy")
+		}
+		if file {
+			request := uuid.NewString()
+			body := object{"request": request, "version": 1, "channel": "Alpha", "instance": id, "attempt": attempt, "epoch": probe["epoch"], "lease": receipt}
+			if err := publish(filepath.Join(r.folder, request+".leave.json"), body); err != nil {
+				t.Fatal(err)
+			}
+			end := time.Now().Add(6 * time.Second)
+			for {
+				reply, err := readObject(filepath.Join(r.folder, request+".reply.json"), 4096)
+				if err == nil {
+					if reply["state"] != "released" || reply["lease"] != receipt {
+						t.Fatal(reply)
+					}
+					break
+				}
+				if time.Now().After(end) {
+					t.Fatal(err)
+				}
+				time.Sleep(30 * time.Millisecond)
+			}
+		} else {
+			req := httptest.NewRequest("POST", "/1c/disconnect?channel=Alpha", nil)
+			req.Header.Set("X-Toolkit-Instance", id)
+			req.Header.Set("X-Toolkit-Attempt", attempt)
+			req.Header.Set("X-Toolkit-Lease", receipt)
+			rec := httptest.NewRecorder()
+			r.disconnect(rec, req)
+			if rec.Header().Get("X-Toolkit-Release") != "released" {
+				t.Fatal(rec.Header())
+			}
+		}
+		if got := r.leave("Alpha", id, attempt, receipt, file); got != "already_absent" {
+			t.Fatal(got)
+		}
+		if _, why = r.bind("Alpha", db, id, attempt, file, time.Now()); why != "stale_attempt" {
+			t.Fatal("stale", why)
+		}
+	}
+}
+
+func TestHTTPLeaseLateAnswer(t *testing.T) {
+	r := testRegistry(t, t.TempDir(), nil)
+	now := time.Now()
+	id, db, a := uuid.NewString(), strings.Repeat("b", 64), uuid.NewString()
+	bind := func(attempt string, at time.Time) string {
+		t.Helper()
+		if _, why := r.bind("Alpha", db, id, attempt, false, at); why != "" {
+			t.Fatal(why)
+		}
+		return r.receipt("Alpha", id, attempt)
+	}
+	first := bind(a, now)
+	if bind(a, now.Add(registrationTTL)) != first {
+		t.Fatal("lost registration after network gap")
+	}
+	b := uuid.NewString()
+	second := bind(b, now.Add(registrationTTL))
+	l := r.lanes["Alpha"]
+	j := &job{id: uuid.NewString(), done: make(chan object, 1), completed: make(chan struct{})}
+	l.slot <- struct{}{}
+	l.active = j
+	if _, ok := l.pollForm(t.Context(), "", 0, id, first, true); ok {
+		t.Fatal("stale long poll received command")
+	}
+	if _, ok := l.pollForm(t.Context(), "", 0, id, second, true); !ok {
+		t.Fatal("expected dispatch")
+	}
+	if state := r.leave("Alpha", id, b, second, false); state != "reconciling" {
+		t.Fatal(state)
+	}
+	if _, why := r.bind("Alpha", db, id, uuid.NewString(), true, now); why == "" {
+		t.Fatal("handoff during delivery")
+	}
+	result := func(receipt string) bool { return l.finishFrom(object{"id": j.id, "success": true}, "", receipt) }
+	if result("") || result(first) || !result(second) || result(second) {
+		t.Fatal("wrong or duplicate result")
+	}
+	if _, why := r.bind("Alpha", db, id, uuid.NewString(), true, now); why != "" {
+		t.Fatal(why)
+	}
+}
+
+func TestLeaveRetryAndExpiry(t *testing.T) {
+	r := testRegistry(t, t.TempDir(), nil)
+	now := time.Now()
+	db, id, a := strings.Repeat("c", 64), uuid.NewString(), uuid.NewString()
+	join := func(id, attempt string, at time.Time) string {
+		t.Helper()
+		if _, why := r.bind("Alpha", db, id, attempt, true, at); why != "" {
+			t.Fatal(why)
+		}
+		return r.receipt("Alpha", id, attempt)
+	}
+	receipt := join(id, a, now)
+	probe, err := readObject(filepath.Join(r.folder, "probe.json"), 4096)
+	if err != nil {
+		t.Fatal(err)
+	}
+	request := uuid.NewString()
+	leave := func(epoch string) string {
+		t.Helper()
+		path := filepath.Join(r.folder, request+".leave.json")
+		body := object{"request": request, "version": 1, "channel": "Alpha", "instance": id, "attempt": a, "epoch": epoch, "lease": receipt}
+		if err := publish(path, body); err != nil {
+			t.Fatal(err)
+		}
+		r.acceptLeave(request, probe["epoch"].(string))
+		replyPath := filepath.Join(r.folder, request+".reply.json")
+		reply, err := readObject(replyPath, 4096)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err = os.Remove(replyPath); err != nil {
+			t.Fatal(err)
+		}
+		return reply["state"].(string)
+	}
+	epoch := probe["epoch"].(string)
+	if leave(uuid.NewString()) != "stale_epoch" || leave(epoch) != "released" || leave(epoch) != "already_absent" {
+		t.Fatal("unexpected reply")
+	}
+	b := uuid.NewString()
+	next := join(id, b, now)
+	if leave(epoch) != "stale_attempt" || r.receipt("Alpha", id, b) != next {
+		t.Fatal("late exit removed fresh lease")
+	}
+	other, otherAttempt := uuid.NewString(), uuid.NewString()
+	join(other, otherAttempt, now.Add(10*time.Second))
+	if r.leave("Alpha", id, b, next, true) != "other_forms" {
+		t.Fatal("other form lost")
+	}
+	if _, why := r.bind("Alpha", db, id, uuid.NewString(), false, now.Add(registrationTTL)); why != "channel_conflict" {
+		t.Fatal(why)
+	}
+	if _, why := r.bind("Alpha", db, id, uuid.NewString(), false, now.Add(registrationTTL+10*time.Second)); why != "" {
+		t.Fatal(why)
+	}
+}
+
+func TestPermanentChannelHandoff(t *testing.T) {
+	for _, initialFile := range []bool{false, true} {
+		t.Run(map[bool]string{true: "files", false: "http"}[initialFile], func(t *testing.T) {
+			r := testRegistry(t, t.TempDir(), nil)
+			name := "100"
+			var parked *lane
+			if initialFile {
+				name = "Configured"
+				parked = newLane(name)
+				parked.fileChannel = true
+				r.lanes[name] = parked
+				r.configuredFiles = map[string]*lane{name: parked}
+				r.bindings["configured"] = channelBinding{name: name, file: true}
+			}
+			id, db := uuid.NewString(), strings.Repeat("a", 64)
+			for _, file := range []bool{initialFile, !initialFile, initialFile} {
+				a := uuid.NewString()
+				b, why := r.bind(name, db, id, a, file, time.Now())
+				if why != "" || b.dynamic || b.file != file {
+					t.Fatal(b, why)
+				}
+				l := r.lanes[name]
+				if l.fileChannel != file || initialFile && file && l != parked {
+					t.Fatal("lost configured worker")
+				}
+				if state := r.leave(name, id, a, r.receipt(name, id, a), file); state != "released" {
+					t.Fatal(state)
+				}
+				var stored, temporary bool
+				if err := r.j.db.QueryRow("SELECT file,dynamic FROM channel_binding WHERE name=?", name).Scan(&stored, &temporary); err != nil || stored != initialFile || temporary {
+					t.Fatal(err, stored, temporary)
+				}
+			}
+		})
+	}
+}
+
+func TestLeaveCancelsUndeliveredHTTP(t *testing.T) {
+	r := testRegistry(t, t.TempDir(), nil)
+	id, attempt := uuid.NewString(), uuid.NewString()
+	if _, why := r.bind("100", strings.Repeat("a", 64), id, attempt, false, time.Now()); why != "" {
+		t.Fatal(why)
+	}
+	l := r.lanes["100"]
+	cmd := &job{id: uuid.NewString(), tool: "execute_query", done: make(chan object, 1)}
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	defer cancel()
+	done := make(chan object, 1)
+	go func() { reply, _ := l.send(ctx, cmd); done <- reply }()
+	select {
+	case <-l.ready:
+	case <-ctx.Done():
+		t.Fatal("not queued")
+	}
+	r.leave("100", id, attempt, r.receipt("100", id, attempt), false)
+	select {
+	case result := <-done:
+		if result["started"] != false || result["error"] != "consumer_changed" || l.active != nil {
+			t.Fatal(result)
+		}
+	case <-ctx.Done():
+		t.Fatal("queue retained")
+	}
+}
+
+func TestHandoffDoesNotHoldRegistryDuringScan(t *testing.T) {
+	r := testRegistry(t, t.TempDir(), nil)
+	db, id, a := strings.Repeat("a", 64), uuid.NewString(), uuid.NewString()
+	if _, why := r.bind("Alpha", db, id, a, true, time.Now()); why != "" {
+		t.Fatal(why)
+	}
+	r.leave("Alpha", id, a, r.receipt("Alpha", id, a), true)
+	l := r.lanes["Alpha"]
+	l.owner.Lock()
+	done := make(chan string, 2)
+	bind := func(name string) {
+		_, why := r.bind(name, db, id, uuid.NewString(), false, time.Now())
+		done <- name + why
+	}
+	go bind("Alpha")
+	go bind("Beta")
+	select {
+	case name := <-done:
+		l.owner.Unlock()
+		if name != "Beta" {
+			t.Fatal(name)
+		}
+	case <-time.After(3 * time.Second):
+		l.owner.Unlock()
+		t.Fatal("neighbor blocked by scan")
+	}
+	if name := <-done; name != "Alpha" {
+		t.Fatal(name)
+	}
+}
+
+func TestRenewalCrossesFileLeave(t *testing.T) {
+	reg, h := openUnifiedStand(t, t.TempDir())
+	m := testHello()
+	probe, err := readObject(filepath.Join(reg.folder, "probe.json"), 4096)
+	if err != nil {
+		t.Fatal(err)
+	}
+	renew := func() object {
+		id := uuid.NewString()
+		body := object{"version": 1, "channel": m.Channel, "instance": m.Instance, "database_id": m.DB, "attempt": id, "connection_attempt": m.Attempt, "probe": probe["id"]}
+		if err := publish(filepath.Join(reg.folder, id+".join.json"), body); err != nil {
+			t.Fatal(err)
+		}
+		for until := time.Now().Add(6 * time.Second); time.Now().Before(until); time.Sleep(30 * time.Millisecond) {
+			if reply, err := readObject(filepath.Join(reg.folder, id+".reply.json"), 4096); err == nil {
+				if reply["attempt"] != id {
+					t.Fatal("wrong reply")
+				}
+				return reply
+			}
+		}
+		t.Fatal("registration timeout")
+		return nil
+	}
+	first := renew()
+	lease, ok := first["lease"].(string)
+	if !ok || first["connection_attempt"] != m.Attempt {
+		t.Fatal("no connection lease")
+	}
+	second := renew()
+	if second["lease"] != lease || second["connection_attempt"] != m.Attempt {
+		t.Fatal("renewal displaced original connection")
+	}
+	if got := reg.leave(m.Channel, m.Instance, m.Attempt, lease, true); got != "released" {
+		t.Fatal(got)
+	}
+	if late := renew(); late["error"] != "stale_attempt" {
+		t.Fatal("late renewal reactivated a closed form")
+	}
+	m.Attempt = uuid.NewString()
+	w := localDVC(t, h)
+	gen := boundDVC(t, h, w, m, nil)
+	readyDVC(t, h, w, gen)
+	sendDVC(t, w, dClose, object{"generation": gen})
+	receiveDVC(t, w, dClosed)
+}

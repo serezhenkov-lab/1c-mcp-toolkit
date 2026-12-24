@@ -20,18 +20,19 @@ import (
 type object = map[string]any
 
 type job struct {
-	trace      *callTrace
-	started    time.Time
-	stage      string
-	completed  chan struct{}
-	id         string
-	tool       string
-	journal    *journal
-	epoch      uint64
-	deadline   time.Time
-	args       object
-	done       chan object
-	dispatched bool
+	resultLease string
+	trace       *callTrace
+	started     time.Time
+	stage       string
+	completed   chan struct{}
+	id          string
+	tool        string
+	journal     *journal
+	epoch       uint64
+	deadline    time.Time
+	args        object
+	done        chan object
+	dispatched  bool
 }
 
 func (j *job) wire() object {
@@ -44,11 +45,20 @@ func (j *job) wire() object {
 }
 
 type lane struct {
+	debugger       *fileDebugger
 	registration   channelRegistration // protected by mutex
 	configuredHTTP bool
+	pendingHTTP    string
+	httpJournal    *journal
 	httpReport     formReport
+	httpDetails    formDetails
+	lastConnection lastConnection
 
 	retired       bool
+	parked        bool // protected endpoint owns this name
+	resetting     bool
+	lastReset     string
+	stopFiles     context.CancelFunc
 	monitor       *proxyMonitor
 	fileChannel   bool // immutable once published to the router
 	diag          fileDiagnostics
@@ -119,7 +129,7 @@ func (l *lane) send(ctx context.Context, j *job) (object, error) {
 	if deadline, ok := ctx.Deadline(); ok {
 		j.deadline = deadline
 	}
-	if l.fileChannel {
+	{
 		l.mutex.Lock()
 		if reason := l.denied(j); reason != "" {
 			l.mutex.Unlock()
@@ -264,8 +274,27 @@ func (l *lane) send(ctx context.Context, j *job) (object, error) {
 }
 
 func (l *lane) poll(ctx context.Context, lease string) (object, bool) {
+	l.mutex.Lock()
+	epoch := l.epoch
+	l.mutex.Unlock()
+	return l.pollEpoch(ctx, lease, epoch)
+}
+func (l *lane) pollEpoch(ctx context.Context, lease string, epoch uint64) (object, bool) {
+	return l.pollForm(ctx, lease, epoch, "", "", false)
+}
+
+func (l *lane) pollForm(ctx context.Context, lease string, epoch uint64, instance, receipt string, requireReceipt bool) (object, bool) {
 	for {
 		l.mutex.Lock()
+		if receipt != "" && l.registration.forms[instance].receipt != receipt {
+			l.mutex.Unlock()
+			return nil, false
+		}
+		if l.epoch != epoch || l.resetting || l.retired || l.parked {
+			l.mutex.Unlock()
+			return nil, false
+		}
+		changed := l.changed
 		if (l.host != nil && l.host.lease != lease) || (l.host == nil && lease != "") {
 			l.mutex.Unlock()
 			return nil, false
@@ -276,12 +305,22 @@ func (l *lane) poll(ctx context.Context, lease string) (object, bool) {
 		}
 		if j != nil && !j.dispatched {
 			if j.journal != nil {
-				if err := j.journal.running(j.id); err != nil {
+				if requireReceipt {
+					j.resultLease = receipt
+				}
+				if err := j.journal.dispatchHTTP(l.name, j.id, j.resultLease); err != nil {
 					j.done <- failure("operation_store_unavailable")
 					l.removeLocked(j)
 					l.mutex.Unlock()
 					return nil, false
 				}
+			}
+			if requireReceipt {
+				if j.journal != nil && receipt != "" {
+					l.pendingHTTP = j.id
+					l.httpJournal = j.journal
+				}
+				j.resultLease = receipt
 			}
 			j.dispatched = true
 			j.trace.event(callEvent{Stage: "dispatched"})
@@ -291,6 +330,7 @@ func (l *lane) poll(ctx context.Context, lease string) (object, bool) {
 		l.mutex.Unlock()
 		select {
 		case <-l.ready:
+		case <-changed:
 		case <-ctx.Done():
 			return nil, false
 		}
@@ -298,17 +338,35 @@ func (l *lane) poll(ctx context.Context, lease string) (object, bool) {
 }
 
 func (l *lane) finish(body object, lease string) bool {
+	return l.finishFrom(body, lease, "")
+}
+
+func (l *lane) finishFrom(body object, lease, receipt string) bool {
 	id, _ := body["id"].(string)
 	if _, ok := body["success"].(bool); !ok {
 		return false
 	}
 	l.mutex.Lock()
 	defer l.mutex.Unlock()
+	if l.resetting && !l.fileChannel {
+		return false
+	}
 	if (l.host != nil && l.host.lease != lease) || (l.host == nil && lease != "") {
 		return false
 	}
 	j := l.findLocked(id)
-	if j == nil || !j.dispatched {
+	if j == nil && id != "" && id == l.pendingHTTP && l.httpJournal != nil && lease == "" && !l.parked && !l.retired {
+		if _, event := body["lifecycle_event"]; event {
+			return false
+		}
+		delete(body, "id")
+		if l.httpJournal.finishHTTP(l.name, id, receipt, body, true) != nil {
+			return false
+		}
+		l.pendingHTTP = ""
+		return true
+	}
+	if j == nil || !j.dispatched || j.resultLease != receipt {
 		return false
 	}
 	if _, event := body["lifecycle_event"]; event {
@@ -323,7 +381,12 @@ func (l *lane) finish(body object, lease string) bool {
 		return false
 	}
 	if j.journal != nil {
-		if err := j.journal.finish(id, body); err != nil {
+		if receipt != "" {
+			if j.journal.finishHTTP(l.name, id, receipt, body, false) != nil {
+				return false
+			}
+			l.pendingHTTP = ""
+		} else if err := j.journal.finish(id, body); err != nil {
 			return false
 		}
 	}

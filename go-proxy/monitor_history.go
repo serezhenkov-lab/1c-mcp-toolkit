@@ -46,6 +46,15 @@ CREATE INDEX IF NOT EXISTS by_tool ON calls(tool);
 CREATE INDEX IF NOT EXISTS by_outcome ON calls(outcome);
 CREATE INDEX IF NOT EXISTS by_operation ON calls(channel,operation);
 CREATE INDEX IF NOT EXISTS by_job ON calls(channel,job,session);
+CREATE TABLE IF NOT EXISTS channel_actions (
+ id INTEGER PRIMARY KEY, started INTEGER NOT NULL, channel TEXT NOT NULL,
+ action TEXT NOT NULL, forms INTEGER NOT NULL, queued INTEGER NOT NULL,
+ awaiting INTEGER NOT NULL, outcome TEXT NOT NULL);
+UPDATE channel_actions SET outcome='unknown' WHERE outcome='pending';
+CREATE TRIGGER IF NOT EXISTS limit_channel_actions AFTER INSERT ON channel_actions
+BEGIN
+ DELETE FROM channel_actions WHERE outcome!='pending' AND id<=NEW.id-10000;
+END;
 `
 
 func openHistory(path string, scope map[string]channelInfo, limits historyLimits) *callHistory {
@@ -104,6 +113,9 @@ func (h *callHistory) enqueue(e callEvent) {
 		e.At = time.Now()
 	}
 	e.At = e.At.UTC()
+	if e.sourceKey == "" {
+		e.sourceKey = h.allowed()[e.Channel].storageKey(e.Channel)
+	}
 	select {
 	case h.events <- e:
 	default:
@@ -177,12 +189,21 @@ func (h *callHistory) write(batch []callEvent) error {
 	changed := false
 	for _, e := range batch {
 		info, ok := h.allowed()[e.Channel]
-		if !ok {
+		if !ok || info.obsolete {
 			continue
 		}
 		key := info.storageKey(e.Channel)
+		if e.sourceKey != "" && e.sourceKey != key {
+			if e.sourceKey != info.linkedKey {
+				continue
+			}
+			key = e.sourceKey
+		}
 		var r callRecord
 		if e.Stage == "started" {
+			if e.sourceConnection != "" {
+				info.Connection = e.sourceConnection
+			}
 			r = callRecord{ID: e.ID, Channel: e.Channel, Transport: e.Transport, Info: info, Start: e.At, Times: map[string]time.Time{}, Outcome: "active"}
 		} else {
 			var raw []byte
@@ -211,7 +232,8 @@ func (h *callHistory) write(batch []callEvent) error {
 		}
 		_, err = tx.Exec(`INSERT INTO calls(id,started,channel,project,tool,outcome,duration,job,session,operation,record)
     VALUES(?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET tool=excluded.tool,outcome=excluded.outcome,
-    duration=excluded.duration,job=excluded.job,session=excluded.session,operation=excluded.operation,record=excluded.record`,
+    duration=excluded.duration,job=excluded.job,session=excluded.session,operation=excluded.operation,record=excluded.record
+    WHERE calls.channel=excluded.channel`,
 			r.ID, r.Start.UnixNano(), key, r.Info.Project, r.Tool, r.Outcome, r.Duration, r.Job, r.Session, r.Operation, raw)
 		if err != nil {
 			return err
@@ -286,7 +308,7 @@ func (h *callHistory) last(name string) any {
 	}
 	var id, tool, outcome string
 	var start int64
-	err := h.db.QueryRow("SELECT id,tool,outcome,started FROM calls WHERE channel=? ORDER BY started DESC,id DESC LIMIT 1", info.storageKey(name)).Scan(&id, &tool, &outcome, &start)
+	err := h.db.QueryRow("SELECT id,tool,outcome,started FROM calls WHERE channel IN (?,?) ORDER BY started DESC,id DESC LIMIT 1", info.storageKey(name), info.linkedKey).Scan(&id, &tool, &outcome, &start)
 	if err != nil {
 		if !errors.Is(err, sql.ErrNoRows) {
 			h.markGap()

@@ -55,6 +55,9 @@ func randKey() []byte { var b [32]byte; rand.Read(b[:]); return b[:] }
 func (r *dvcRoute) status() object {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	return r.statusLocked()
+}
+func (r *dvcRoute) statusLocked() object {
 	out := object{"success": true, "version": 1, "transport": "rdp_dvc", "channel": r.name, "link": r.linkLocked(), "can_dispatch": r.ready, "reason": r.reason}
 	describeProxy(out)
 	return out
@@ -85,6 +88,9 @@ func (r *dvcRoute) mcpHandler() http.Handler {
 		def := r.h.index[name]
 		schema := object{"type": "object", "properties": object{}, "additionalProperties": false}
 		description := "Read the DVC channel status"
+		if name == "get_channel_status" {
+			description = "Сведения о подключении Toolkit из памяти канала DVC, включая базу, версии, имя компьютера и IP."
+		}
 		if def != nil {
 			if err := json.Unmarshal(def.InputSchema, &schema); err != nil {
 				panic(err)
@@ -106,7 +112,7 @@ func (r *dvcRoute) mcpHandler() http.Handler {
 			return asMCP(name, r.invoke(ctx, name, args))
 		})
 	}
-	return mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return server }, &mcp.StreamableHTTPOptions{JSONResponse: true})
+	return channelMCPHandler(func(*http.Request) *mcp.Server { return server })
 }
 
 func (r *dvcRoute) snapshot(id string) object {
@@ -126,14 +132,49 @@ func (r *dvcRoute) snapshot(id string) object {
 }
 func (r *dvcRoute) invoke(ctx context.Context, name string, args object) object {
 	if name == "get_channel_status" {
-		return r.status()
+		if len(args) != 0 {
+			return failure("invalid_params")
+		}
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		row := r.statusLocked()
+		forms := []object{}
+		if r.active != nil {
+			f := object{"fresh": true}
+			for k, v := range r.active.monitorFields {
+				f[k] = v
+			}
+			registrationTime(f, r.active.registered, time.Now())
+			forms = append(forms, f)
+		}
+		row["instances"] = forms
+		row["session_count"] = len(forms)
+		row["last_transport"] = row["transport"]
+		row["current_transport"] = nil
+		if r.active != nil {
+			row["current_transport"] = row["transport"]
+		}
+		row["database_id"] = r.db
+		return row
 	}
 	if name == "get_operation" {
 		id, _ := args["operation_id"].(string)
 		if !dvcUUID(id) || len(args) != 1 {
 			return failure("operation_not_found")
 		}
-		return r.snapshot(id)
+		out := r.snapshot(id)
+		if out["error"] == "operation_not_found" {
+			j := r.linkedLocalJournal()
+			if j == nil {
+				return out
+			}
+			local, err := j.snapshot(r.name, id)
+			if err != nil {
+				return failure("operation_store_unavailable")
+			}
+			return local
+		}
+		return out
 	}
 	// Only the journalled API may issue code. Waiting is a property of the
 	// caller, not part of the command fingerprint or its start deadline.
@@ -173,6 +214,11 @@ func (r *dvcRoute) invoke(ctx context.Context, name string, args object) object 
 	if name == "get_operation_by_request_id" {
 		if len(args) != 0 {
 			return failure("invalid_params")
+		}
+		if prior == "" {
+			if out := r.localRetry(key, nil, true); out != nil {
+				return out
+			}
 		}
 		return r.snapshot(prior)
 	}
@@ -217,6 +263,11 @@ func (r *dvcRoute) invoke(ctx context.Context, name string, args object) object 
 		}
 		return v
 	}
+	if operation {
+		if out := r.localRetry(key, args, false); out != nil {
+			return out
+		}
+	}
 	if !r.occupied.CompareAndSwap(false, true) {
 		return failure("channel_busy")
 	}
@@ -226,7 +277,7 @@ func (r *dvcRoute) invoke(ctx context.Context, name string, args object) object 
 	ready := r.ready
 	reason := r.reason
 	r.mu.Unlock()
-	if s == nil {
+	if s == nil || s.lease != nil && !s.lease.current() {
 		return failure("consumer_unavailable")
 	}
 	if !ready && reason != "channel_busy" {

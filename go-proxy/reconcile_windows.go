@@ -85,11 +85,14 @@ func readIdentity(tool string, args object) string {
 }
 
 func (l *lane) denied(j *job) string {
-	if l.retired || !l.registration.available(time.Now()) {
+	if l.retired || l.parked || !l.registration.available(time.Now()) {
 		return "consumer_unavailable"
 	}
 	if l.epoch != j.epoch {
 		return "consumer_changed"
+	}
+	if l.pendingHTTP != "" && l.findLocked(l.pendingHTTP) == nil {
+		return "reconciliation_required"
 	}
 	if l.blocked || l.slowLocked() {
 		return "file_channel_blocked"
@@ -480,18 +483,26 @@ func (l *lane) inspect(dir string, records []evidence, fenced bool) (bool, error
 		}
 		l.mutex.Lock()
 		cmd := l.findLocked(d.id)
+		released := cmd != nil && cmd.epoch != l.epoch
 		if cmd != nil {
 			until = cmd.deadline
 		}
 		l.mutex.Unlock()
-		if time.Now().Before(until) {
+		// A released registration invalidates a pending publication. The
+		// no-replace rename below still has to beat the actual executor.
+		withdraw := (l.resetting || released) && (req || withdrawn)
+		if !withdraw && !l.resetting && time.Now().Before(until) {
 			if cmd == nil || (!req && !run) {
 				return false, uncertain
 			}
 			continue
 		}
-		expired = true
-		if !fenced {
+		// A successful no-replace rename proves the executor did not win
+		// the claim. Never infer that from a missing request.
+		if !withdraw {
+			expired = true
+		}
+		if !fenced && !withdraw {
 			continue
 		}
 		if req || withdrawn {
@@ -688,6 +699,10 @@ func (l *lane) reconcile(root string, j *journal) error {
 	l.owner.Lock()
 	defer l.owner.Unlock()
 	l.mutex.Lock()
+	if l.retired {
+		l.mutex.Unlock()
+		return nil
+	}
 	l.diag.ioSince = time.Now()
 	l.mutex.Unlock()
 	err := l.cycle(root, j)
@@ -753,7 +768,7 @@ func (l *lane) cycle(root string, j *journal) error {
 	// Inspect a bounded slice of retired history even after successful cleanup.
 	if time.Now().After(l.nextAudit) {
 		var h string
-		err = j.db.QueryRow("SELECT session FROM file_dispatch WHERE channel=? AND session<>? AND session>? AND cleaned=1 ORDER BY session LIMIT 1", l.name, sid, l.history).Scan(&h)
+		err = j.db.QueryRow("SELECT session FROM file_dispatch WHERE channel=? AND session<>? AND session>? AND cleaned=1 AND NOT EXISTS (SELECT 1 FROM retired_session r WHERE r.channel=file_dispatch.channel AND r.session=file_dispatch.session) ORDER BY session LIMIT 1", l.name, sid, l.history).Scan(&h)
 		if err != nil && !errors.Is(err, sql.ErrNoRows) {
 			return err
 		}

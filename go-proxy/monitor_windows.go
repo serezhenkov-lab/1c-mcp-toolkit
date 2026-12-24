@@ -13,6 +13,7 @@ import (
 	"regexp"
 	"slices"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 	"unsafe"
@@ -24,15 +25,19 @@ import (
 var monitorUI embed.FS
 
 type monitorSettings struct {
-	Enabled      bool                   `json:"enabled"`
-	UsePassword  bool                   `json:"use_password"`
-	PasswordHash string                 `json:"password_hash,omitempty"`
-	Channels     map[string]channelInfo `json:"channels"`
-	Labels       map[string]channelInfo `json:"labels,omitempty"`
+	AllowManagement bool                   `json:"allow_management,omitempty"`
+	Enabled         bool                   `json:"enabled"`
+	UsePassword     bool                   `json:"use_password"`
+	PasswordHash    string                 `json:"password_hash,omitempty"`
+	Channels        map[string]channelInfo `json:"channels"`
+	Labels          map[string]channelInfo `json:"labels,omitempty"`
+	DatabaseLabels  map[string]string      `json:"database_labels,omitempty"`
 }
 type channelInfo struct {
+	obsolete   bool
 	dvc        *dvcRoute
 	historyKey string
+	linkedKey  string
 	Project    string `json:"project"`
 	Title      string `json:"title"`
 	Ticket     int    `json:"ticket"`
@@ -42,24 +47,30 @@ type channelInfo struct {
 }
 
 type proxyMonitor struct {
-	rdpEnabled    bool
-	autoRegister  bool
-	explicitScope bool
-	configured    map[string]channelInfo
-	labels        map[string]channelInfo
-	channels      map[string]channelInfo
-	lookup        func(string) *lane
-	history       *callHistory
-	host          string
-	configPath    string
-	usePassword   bool
-	password      *monitorPassword
-	checking      sync.Mutex
-	failures      int
-	retryAfter    time.Time
-	auth          sync.Mutex
-	token         string
-	expires       time.Time
+	homes          *databaseHomes
+	removal        *channelRemoval
+	management     bool
+	actions        map[string]channelAction
+	previews       map[string]actionPreview // protected by auth
+	rdpEnabled     bool
+	autoRegister   bool
+	explicitScope  bool
+	configured     map[string]channelInfo
+	labels         map[string]channelInfo
+	databaseLabels map[string]string
+	channels       map[string]channelInfo
+	lookup         func(string) *lane
+	history        *callHistory
+	host           string
+	configPath     string
+	usePassword    bool
+	password       *monitorPassword
+	checking       sync.Mutex
+	failures       int
+	retryAfter     time.Time
+	auth           sync.Mutex
+	token          string
+	expires        time.Time
 }
 
 func validMonitorInfo(name string, c channelInfo) bool {
@@ -84,6 +95,14 @@ func (c channelInfo) withLabel(label channelInfo) channelInfo {
 }
 
 func monitorChannels(cfg settings) (map[string]channelInfo, error) {
+	if len(cfg.Monitor.DatabaseLabels) > 512 {
+		return nil, errors.New("too many database labels")
+	}
+	for id, title := range cfg.Monitor.DatabaseLabels {
+		if !databaseID.MatchString(id) || !configTitle.MatchString(title) || strings.TrimSpace(title) == "" {
+			return nil, errors.New("invalid monitor database label")
+		}
+	}
 	if len(cfg.Monitor.Labels) > 512 {
 		return nil, errors.New("too many monitor labels")
 	}
@@ -195,9 +214,11 @@ func startMonitor(cfg settings, lookup func(string) *lane) (*proxyMonitor, error
 	}
 	m := &proxyMonitor{host: "127.0.0.1:" + strconv.Itoa(cfg.Port), channels: scope, lookup: lookup, usePassword: cfg.Monitor.UsePassword, configPath: configPath}
 	m.configured = cfg.Monitor.Channels
+	m.management = cfg.Monitor.AllowManagement
 	m.rdpEnabled = cfg.RDP
 	m.autoRegister, m.explicitScope = cfg.AutoRegister, cfg.Monitor.Channels != nil
 	m.labels = cfg.Monitor.Labels
+	m.databaseLabels = cfg.Monitor.DatabaseLabels
 	if m.usePassword {
 		m.password = parseMonitorPassword(cfg.Monitor.PasswordHash)
 	}
@@ -240,6 +261,7 @@ func (m *proxyMonitor) login(w http.ResponseWriter, r *http.Request) {
 	m.auth.Lock()
 	token := rand.Text()
 	m.token = token
+	clear(m.previews)
 	m.expires = time.Now().Add(8 * time.Hour)
 	m.auth.Unlock()
 	writeJSON(w, 200, object{"token": token})
@@ -247,6 +269,12 @@ func (m *proxyMonitor) login(w http.ResponseWriter, r *http.Request) {
 func (m *proxyMonitor) authorized(r *http.Request) bool {
 	m.auth.Lock()
 	defer m.auth.Unlock()
+	return m.authorizedLocked(r)
+}
+func (m *proxyMonitor) authorizedLocked(r *http.Request) bool {
+	if !m.usePassword {
+		return true
+	}
 	return m.token != "" && time.Now().Before(m.expires) && subtle.ConstantTimeCompare([]byte(r.Header.Get("Authorization")), []byte("Bearer "+m.token)) == 1
 }
 func (m *proxyMonitor) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -258,6 +286,10 @@ func (m *proxyMonitor) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	site := r.Header.Get("Sec-Fetch-Site")
 	if o := r.Header.Get("Origin"); r.Host != m.host || len(r.Header.Values("Origin")) > 1 || o != "" && o != "http://"+m.host || (site != "" && site != "none" && site != "same-origin") {
 		w.WriteHeader(403)
+		return
+	}
+	if r.URL.Path == "/ui/reset" || r.URL.Path == "/ui/delete" {
+		m.manage(w, r, strings.TrimPrefix(r.URL.Path, "/ui/"))
 		return
 	}
 	if r.Method != "GET" && r.URL.Path != "/ui/login" {
@@ -304,14 +336,28 @@ func (m *proxyMonitor) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		now := time.Now()
 		visible := make(map[string]channelInfo)
 		rows := []object{}
+		groups := make(map[string]int)
 		for name, c := range m.visible() {
 			if !settings && q.Get("channel") != "" && q.Get("channel") != name {
+				continue
+			}
+			if c.obsolete {
+				visible[name] = c
+				if !settings {
+					rows = append(rows, object{"name": name, "info": c, "signal": "obsolete", "admission": "blocked", "reason": "channel_obsolete", "can_dispatch": false, "session_count": 0})
+				}
 				continue
 			}
 			if c.dvc != nil {
 				visible[name] = c
 				if !settings {
-					row := c.dvc.monitorView()
+					row := c.dvc.monitorSnapshot(q.Get("channel") == name)
+					if a := m.actions["reset"]; m.canManage() && a.dvcResetLocked != nil && a.dvcVersionLocked != nil {
+						c.dvc.mu.Lock()
+						_, row["can_reset"] = a.dvcVersionLocked(c.dvc)
+						c.dvc.mu.Unlock()
+					}
+					m.groupDatabase(row, c.dvc.db, groups)
 					row["name"], row["info"], row["last"] = name, c, m.history.last(name)
 					rows = append(rows, row)
 				}
@@ -331,19 +377,40 @@ func (m *proxyMonitor) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				continue
 			}
 			if l != nil && q.Get("channel") != "" {
-				row["forms"] = l.monitorForms(now)
+				l.connectionInfo(row, now, "forms")
+			}
+			id, _ := row["database_id"].(string)
+			m.groupDatabase(row, id, groups)
+			if l != nil && m.canManage() {
+				if row["dynamic"] == true {
+					row["delete_reason"] = "dynamic"
+				}
+				for _, action := range []string{"reset", "delete"} {
+					if m.actions[action].available(action, l) {
+						if action == "delete" && m.removal != nil {
+							l.mutex.Lock()
+							reason := m.removal.reasonLocked(l)
+							l.mutex.Unlock()
+							if reason != "" {
+								row["delete_reason"] = reason
+								continue
+							}
+						}
+						row["can_"+action] = true
+					}
+				}
 			}
 			row["last"] = m.history.last(name)
 			rows = append(rows, row)
 		}
 		policy := object{"auto_register": m.autoRegister, "visibility": "automatic"}
 		if m.rdpEnabled {
-			policy["rdp_monitor"] = m.usePassword
+			policy["rdp_monitor"] = true
 		}
 		if m.explicitScope {
 			policy["visibility"] = "allowlist"
 			count := len(m.channels)
-			if m.usePassword && m.configured != nil {
+			if m.configured != nil {
 				count = len(m.configured)
 			}
 			policy["allowlist_count"] = count
@@ -354,7 +421,7 @@ func (m *proxyMonitor) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if settings {
 			writeJSON(w, 200, object{"path": m.configPath, "name": filepath.Base(m.configPath),
 				"policy": policy, "visible_count": len(visible),
-				"monitor": object{"enabled": true, "use_password": m.usePassword, "channels": visible}})
+				"monitor": object{"enabled": true, "use_password": m.usePassword, "allow_management": m.management, "channels": visible}})
 			return
 		}
 		out := object{"channels": rows, "version": proxyVersion, "now": now.UTC(), "gap": m.history.gapTime(), "policy": policy}
@@ -381,6 +448,11 @@ var epfVersion = regexp.MustCompile(`^[0-9]{2,4}\.[A-Z0-9]{1,6}\.[A-Z0-9]{1,6}(\
 // Only project scalar diagnostics. A file receipt is not a heartbeat.
 func channelView(name string, c channelInfo, s object) object {
 	row := object{"name": name, "info": c, "signal": "unknown", "lastSeen": s["last_seen_at"], "queue": s["queued_count"], "waiting": s["awaiting_result_count"], "admission": s["admission"], "generation": s["generation"]}
+	for _, k := range []string{"oldest_queued_seconds", "oldest_awaiting_result_seconds"} {
+		if seconds, ok := s[k].(float64); ok && seconds >= 0 {
+			row[k] = int64(seconds)
+		}
+	}
 	if rec, ok := s["recovery"].(object); ok {
 		row["reason"] = rec["reason"]
 		row["action"] = rec["next_action"]

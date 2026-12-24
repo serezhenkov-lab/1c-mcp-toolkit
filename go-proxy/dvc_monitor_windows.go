@@ -7,11 +7,11 @@ import (
 	"time"
 )
 
-// Only the authenticated monitor of this local profile may observe its routes.
+// Only the monitor of this local profile may observe its routes.
 // The SDK token does not authorize the monitor. Publish under the router lock,
 // just like the registry, before exposing a new route to MCP.
 func (h *dvcHub) connectMonitor(m *proxyMonitor) {
-	if m == nil || !m.usePassword || m.password == nil {
+	if m == nil || (m.usePassword && m.password == nil) {
 		return
 	}
 	// File discovery can already be publishing a new visibility snapshot.
@@ -33,12 +33,19 @@ func (m *proxyMonitor) includeDVC(r *dvcRoute) {
 	c.Connection, c.dvc = "rdp_dvc", r
 	// ':' cannot occur in a legacy channel name. No raw owner IDs in history.
 	c.historyKey = fmt.Sprintf("dvc:%x", sha256.Sum256([]byte(r.h.proxy+":"+r.binding+":"+r.principal+":"+r.db+":"+r.name)))
+	if !m.explicitScope && r.linkedLocalJournal() != nil {
+		c.linkedKey = r.name
+	}
 	scope := maps.Clone(m.visible())
 	scope[r.name] = c.withLabel(m.labels[r.name])
 	m.history.extra.Store(&scope)
 }
 
 func (r *dvcRoute) monitorView() object {
+	return r.monitorSnapshot(false)
+}
+
+func (r *dvcRoute) monitorSnapshot(detail bool) object {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	action := "none"
@@ -57,6 +64,20 @@ func (r *dvcRoute) monitorView() object {
 	}
 	row := object{"transport": "rdp_dvc", "registration": "bound", "version": 1, "link": r.linkLocked(),
 		"can_dispatch": r.ready, "stage": r.stage, "reason": r.reason, "action": action}
+	if r.active != nil {
+		registrationTime(row, r.active.registered, time.Now())
+		build, _ := r.active.monitorFields["epf_version"].(string)
+		addOverview(row, build, r.active.monitorFields)
+		row["session_count"] = 1
+		if detail {
+			maps.Copy(row, r.active.monitorFields)
+		}
+	} else {
+		row["session_count"] = 0
+		if detail && r.lastConnection.fields != nil {
+			row["last_connection"] = r.lastConnection.fields
+		}
+	}
 	if !r.seen.IsZero() {
 		row["lastSeen"] = r.seen.UTC()
 	}

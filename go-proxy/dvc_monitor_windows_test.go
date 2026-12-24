@@ -48,7 +48,8 @@ func TestDVCMonitorScope(t *testing.T) {
 		allow    map[string]channelInfo
 		visible  bool
 	}{
-		{false, nil, false}, {false, map[string]channelInfo{m.Channel: {Connection: "rdp_dvc"}}, false},
+		{false, nil, true}, {false, map[string]channelInfo{m.Channel: {Connection: "rdp_dvc"}}, true},
+		{false, map[string]channelInfo{}, false}, {false, map[string]channelInfo{m.Channel: {Connection: "http"}}, false},
 		{true, nil, true}, {true, map[string]channelInfo{}, false},
 		{true, map[string]channelInfo{m.Channel: {Connection: "http"}}, false},
 		{true, map[string]channelInfo{m.Channel: {Connection: "rdp_dvc"}}, true},
@@ -63,7 +64,10 @@ func TestDVCMonitorScope(t *testing.T) {
 			req.Header.Set("Authorization", "Bearer "+r.token)
 			rec := httptest.NewRecorder()
 			monitor.ServeHTTP(rec, req)
-			if tc.password && rec.Code != 401 || strings.Contains(rec.Body.String(), "rdp_dvc") {
+			if tc.password && rec.Code != 401 || (!tc.visible || tc.password) && strings.Contains(rec.Body.String(), "rdp_dvc") {
+				t.Fatal(path, rec.Code)
+			}
+			if !tc.password && tc.visible && path == "channels" && (rec.Code != 200 || !strings.Contains(rec.Body.String(), "rdp_dvc")) {
 				t.Fatal(path, rec.Code)
 			}
 		}

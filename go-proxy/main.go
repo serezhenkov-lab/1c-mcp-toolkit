@@ -97,6 +97,14 @@ func run() error {
 		return err
 	}
 	defer j.close()
+	removal, err := openRemoval(cfg, j, monitor, &mu, lanes, servers)
+	if err != nil {
+		return err
+	}
+	cfg.removedChannels = removal.removed
+	if monitor != nil {
+		monitor.actions = map[string]channelAction{"reset": resetAction()}
+	}
 	j.interval = time.Duration(cfg.JournalCleanupInterval)
 	var workers sync.WaitGroup
 	var profiles *profileStore
@@ -120,12 +128,15 @@ func run() error {
 		}
 	}
 	for _, l := range lanes {
+		fileCtx, stopFiles := context.WithCancel(ctx)
+		l.stopFiles = stopFiles
 		workers.Add(2)
-		go func() { defer workers.Done(); l.serveFiles(ctx, cfg.exchange, j) }()
-		go func() { defer workers.Done(); l.observeForms(ctx) }()
+		go func() { defer workers.Done(); l.serveFiles(fileCtx, cfg.exchange, j) }()
+		go func() { defer workers.Done(); l.observeForms(fileCtx) }()
 		if cfg.debugFile {
 			d := &fileDebugger{lane: l, profiles: profiles, alias: cfg.DebugFileAliases[l.name], endpoint: cfg.fileDebugEndpoints[l.name]}
 			fileDebuggers[l.name] = d
+			l.debugger = d
 			defer d.close()
 		}
 	}
@@ -137,13 +148,6 @@ func run() error {
 		files := maps.Clone(lanes)
 		workers.Add(1)
 		go func() { defer workers.Done(); serveReviews(ctx, h, owner, files) }()
-	}
-	channel := func(r *http.Request) string {
-		name := r.URL.Query().Get("channel")
-		if name == "" {
-			return "default"
-		}
-		return name
 	}
 	if name := cfg.httpChannel; name != "" {
 		l := newLane(name)
@@ -159,8 +163,20 @@ func run() error {
 		}
 		defer registry.close()
 		mux.HandleFunc("POST /1c/disconnect", registry.disconnect)
+		mux.HandleFunc("GET /1c/transport", func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("X-Toolkit-Transport", "http")
+			w.WriteHeader(http.StatusNoContent)
+		})
 	}
 	var dvc *dvcHub
+	removal.registry = registry
+	if monitor != nil {
+		if registry != nil {
+			monitor.homes = &registry.homes
+		}
+		monitor.removal = removal
+		monitor.actions["delete"] = channelAction{startLocked: removal.startLocked}
+	}
 	if cfg.RDP {
 		dvc, err = openDVC(cfg, &mu, lanes, registry, index)
 		if err != nil {
@@ -208,19 +224,22 @@ func run() error {
 		l := laneFor(r)
 		mu.Lock()
 		defer mu.Unlock()
-		l = lanes[l.name]
+		if current := lanes[l.name]; current != nil {
+			l = current
+		} else {
+			return toolServer(l, j, index, overview)
+		}
 		s := servers[l.name]
 		if s == nil {
 			s = toolServer(l, j, index, overview)
-			if d := fileDebuggers[l.name]; d != nil {
+			if d := fileDebuggers[l.name]; d != nil && d.lane == l {
 				d.mount(s)
 			}
 			servers[l.name] = s
 		}
 		return s
 	}
-	stream := mcp.NewStreamableHTTPHandler(serverFor, &mcp.StreamableHTTPOptions{JSONResponse: true})
-	sse := mcp.NewSSEHandler(serverFor, nil)
+	mcpHandler := channelMCPHandler(serverFor)
 	if cfg.debugPort != 0 {
 		debugger := newLocalDebugger(cfg.debugPort)
 		defer debugger.close()
@@ -289,18 +308,15 @@ func run() error {
 		}
 		writeJSON(w, 200, state)
 	})
-	mux.HandleFunc("/mcp", func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Query().Has("sessionid") || (r.Method == "GET" && strings.Contains(r.Header.Get("Accept"), "text/event-stream") && r.Header.Get("Mcp-Session-Id") == "" && r.Header.Get("Mcp-Protocol-Version") == "") {
-			sse.ServeHTTP(w, r)
-			return
-		}
-		stream.ServeHTTP(w, r)
-	})
-	mux.Handle("/mcp/message", sse)
+	mux.Handle("/mcp", mcpHandler)
+	mux.Handle("/mcp/message", mcpHandler)
 	mountHost(mux, laneFor, registry)
 	mux.HandleFunc("GET /1c/poll", func(w http.ResponseWriter, r *http.Request) {
 		l := laneFor(r)
-		if l.fileChannel {
+		l.mutex.Lock()
+		epoch := l.epoch
+		l.mutex.Unlock()
+		if l.fileChannel && (registry == nil || r.Header.Get("X-Toolkit-Instance") == "") {
 			writeJSON(w, 409, failure("channel_conflict"))
 			return
 		}
@@ -313,18 +329,31 @@ func run() error {
 			}
 			timeout = min(s, 30)
 		}
+		w.Header().Set("X-Toolkit-Details", "1")
 		if registry != nil && r.Header.Get("X-Toolkit-Instance") != "" {
 			if !registry.poll(w, r, l) {
 				return
+			}
+			if l.fileChannel {
+				l = laneFor(r)
+				if l.fileChannel {
+					writeJSON(w, 409, failure("channel_conflict"))
+					return
+				}
+				l.mutex.Lock()
+				epoch = l.epoch
+				l.mutex.Unlock()
 			}
 		} else if !registry.claimLegacy(l, l.legacy) {
 			writeJSON(w, 409, failure("channel busy"))
 			return
 		}
-		l.connectionHeader(r.Header.Get("X-Toolkit-Connection"), r.Header.Get("X-Toolkit-Instance"), r.Header.Get("X-Toolkit-Attempt"))
+		if l.connectionHeader(r.Header.Get("X-Toolkit-Connection"), r.Header.Get("X-Toolkit-Instance"), r.Header.Get("X-Toolkit-Attempt")) {
+			w.Header().Set("X-Toolkit-Cached", "1")
+		}
 		ctx, done := context.WithTimeout(r.Context(), time.Duration(timeout*float64(time.Second)))
 		defer done()
-		if body, ok := l.poll(ctx, ""); ok {
+		if body, ok := l.pollForm(ctx, "", epoch, r.Header.Get("X-Toolkit-Instance"), w.Header().Get("X-Toolkit-Lease"), r.Header.Get("X-Toolkit-Result-Lease") == "1"); ok {
 			if r.URL.Query().Get("request_state_version") == "1" {
 				body["request_state_version"] = 1
 				body["remaining_ms"] = l.remaining(body["id"].(string))
@@ -347,7 +376,7 @@ func run() error {
 			http.Error(w, "invalid JSON", 400)
 			return
 		}
-		if !l.finish(body, r.Header.Get("X-MCP-Host-Lease")) {
+		if !l.finishFrom(body, r.Header.Get("X-MCP-Host-Lease"), r.Header.Get("X-Toolkit-Lease")) {
 			http.Error(w, "unknown or invalid result", 409)
 			return
 		}
@@ -432,6 +461,7 @@ func run() error {
 		}
 		writeJSON(w, 200, out)
 	})
+	connector := channelConnector{registry: registry, dormant: cfg.dormantDVC, protected: dvc, removal: removal, local: mux}
 	server := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		host, _, e := net.SplitHostPort(r.Host)
 		if e != nil || host != "127.0.0.1" && !strings.EqualFold(host, "localhost") {
@@ -442,18 +472,7 @@ func run() error {
 			http.Error(w, "invalid origin", 403)
 			return
 		}
-		if !validChannel.MatchString(channel(r)) || len(r.URL.Query()["channel"]) > 1 {
-			http.Error(w, "invalid channel", 400)
-			return
-		}
-		if cfg.dormantDVC[strings.ToLower(channel(r))] && r.URL.Path != "/ui" && !strings.HasPrefix(r.URL.Path, "/ui/") {
-			http.NotFound(w, r)
-			return
-		}
-		if dvc != nil && dvc.route(channel(r), w, r) {
-			return
-		}
-		mux.ServeHTTP(w, r)
+		connector.ServeHTTP(w, r)
 	}), ReadHeaderTimeout: 5 * time.Second}
 	defer server.Close()
 	go func() { fail <- server.Serve(listen) }()
@@ -465,6 +484,10 @@ func run() error {
 		return err
 	}
 }
+func isSSERequest(r *http.Request) bool {
+	return r.URL.Query().Has("sessionid") || (r.Method == "GET" && strings.Contains(r.Header.Get("Accept"), "text/event-stream") && r.Header.Get("Mcp-Session-Id") == "" && r.Header.Get("Mcp-Protocol-Version") == "")
+}
+
 func main() {
 	if err := run(); err != nil {
 		fmt.Fprintln(os.Stderr, err)

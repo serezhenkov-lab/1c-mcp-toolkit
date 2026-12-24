@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"crypto/sha256"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -19,6 +18,7 @@ import (
 )
 
 type journal struct {
+	cross            *channelOperations
 	db               *sql.DB
 	lock             *os.File
 	stats            atomic.Pointer[object]
@@ -69,6 +69,9 @@ func openJournal(path string) (*journal, error) {
 		if err == nil {
 			err = j.recoverySchema()
 		}
+	}
+	if err == nil {
+		_, err = db.Exec(httpDeliverySchema)
 	}
 	if err == nil {
 		_, err = db.Exec(retentionSchema)
@@ -180,13 +183,19 @@ type lookupArgs struct {
 }
 
 func (j *journal) reserve(l *lane, a lookupArgs, denial string, opContext object) (id string, created bool, err error) {
+	if j.cross != nil {
+		unlock, why := j.cross.guard(l.name, a.RequestID, j.cross.hub.j)
+		defer unlock()
+		if why != "" {
+			return "", false, errors.New(why)
+		}
+	}
 	tx, err := j.db.Begin()
 	if err != nil {
 		return "", false, err
 	}
 	defer tx.Rollback()
-	canonical := "{\"params\":{\"code\":" + pyString(a.Code) + ",\"execution_context\":" + pyString(a.ExecutionContext) + "},\"tool\":\"execute_code\"}"
-	digest := fmt.Sprintf("%x", sha256.Sum256([]byte(canonical)))
+	digest := localCodeFingerprint(a.Code, a.ExecutionContext)
 	var previous string
 	err = tx.QueryRow("SELECT id,fingerprint FROM operations WHERE channel=? AND request_key=?", l.name, a.RequestID).Scan(&id, &previous)
 	if err == nil {
@@ -228,6 +237,9 @@ func (j *journal) submit(ctx context.Context, l *lane, a lookupArgs) (object, er
 	if n := utf8.RuneCountInString(a.RequestID); n < 1 || n > 128 {
 		return failure("invalid_request_id"), nil
 	}
+	if prior := protectedRetry(ctx, l.name, a); prior != nil {
+		return prior, nil
+	}
 	epoch, denial := l.permission("execute_code", object{"execution_context": a.ExecutionContext})
 	id, created, err := j.reserve(l, a, denial, l.operationContext(a.ExecutionContext))
 	if err != nil {
@@ -242,7 +254,7 @@ func (j *journal) submit(ctx context.Context, l *lane, a lookupArgs) (object, er
 			return object{"success": false, "error": quota.Error(), "reason": quota.reason}, nil
 		}
 		switch err.Error() {
-		case "file_channel_blocked", "file_channel_read_only", "request_conflict", "consumer_unavailable", "tool_unavailable", "client_context_unavailable":
+		case "reconciliation_required", "operation_store_unavailable", "file_channel_blocked", "file_channel_read_only", "request_conflict", "consumer_unavailable", "tool_unavailable", "client_context_unavailable":
 			l.refused("", err.Error())
 			return failure(err.Error()), nil
 		}
@@ -255,7 +267,7 @@ func (j *journal) submit(ctx context.Context, l *lane, a lookupArgs) (object, er
 			defer close(done)
 			// Client cancellation only ends the status wait. The accepted command is owned by the proxy.
 			reply, sendErr := l.send(l.ctx, cmd)
-			if sendErr != nil || reply["error"] == "file_channel_read_only" || reply["error"] == "consumer_changed" || reply["error"] == "file_channel_blocked" || reply["error"] == "operation_store_unavailable" {
+			if sendErr != nil || reply["error"] == "reconciliation_required" || reply["error"] == "consumer_unavailable" || reply["error"] == "file_channel_read_only" || reply["error"] == "consumer_changed" || reply["error"] == "file_channel_blocked" || reply["error"] == "operation_store_unavailable" {
 				j.db.Exec("UPDATE operations SET state='failed',error_code='not_dispatched',updated=unixepoch('subsec') WHERE id=? AND state='queued'", id)
 				j.abandon(id, "delivery_unknown")
 			}

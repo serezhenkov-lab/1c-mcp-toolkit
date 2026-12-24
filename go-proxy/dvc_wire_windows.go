@@ -312,7 +312,7 @@ func dvcShape(kind byte, raw []byte) bool {
 		var b struct {
 			Pending json.RawMessage `json:"pending"`
 		}
-		return dvcFields(raw, "generation binding_id proxy_id", "pending") && json.Unmarshal(raw, &b) == nil && (b.Pending == nil || dvcFields(b.Pending, dvcKeyNames))
+		return dvcFields(raw, "generation binding_id proxy_id", "pending", "details") && json.Unmarshal(raw, &b) == nil && (b.Pending == nil || dvcFields(b.Pending, dvcKeyNames))
 	case dReady, dClose, dClosed:
 		return dvcFields(raw, "generation")
 	case dPing, dPong:
