@@ -1,6 +1,6 @@
 # Прокси Toolkit для Windows x64
 
-Для виртуального канала RDP используйте [пилотный комплект Windows x64](../build/Toolkit-RDP-26.D24.L50-0dac315c3b5b7c3f-win-x64.zip?raw=true) и [инструкцию](../native_components/MCPRdpPlugin/distribution/README.md). Плагин mstsc проверяет хеш EXE. Для режима «Канал RDP» запускайте GoProxy из того же архива, что и DLL.
+Для виртуального канала RDP используйте [рабочий комплект Windows x64](../build/Toolkit-RDP-26.D24.L50-0dac315c3b5b7c3f-win-x64.zip?raw=true) и [инструкцию](../native_components/MCPRdpPlugin/distribution/README.md). Плагин mstsc проверяет хеш EXE. Для режима «Канал RDP» запускайте GoProxy из того же архива, что и DLL.
 
 [toolkit-proxy.exe](../build/toolkit-proxy.exe?raw=true) принимает MCP по Streamable HTTP и SSE. Один процесс обслуживает HTTP-подключения 1С и файловые каналы через перенаправленный диск RDP. Для исполнения нужны EXE, конфигурация каналов и открытая в базе [обработка 26.D19.S05](../build/MCPToolkit__26_D19_S05.epf?raw=true). Go, Python и отдельная SQLite DLL на машине пользователя не требуются.
 
