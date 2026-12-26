@@ -8,12 +8,14 @@ import (
 )
 
 const (
-	activeLimit  = 10000
-	keyLimit     = 100000
-	payloadLimit = 64 << 20
-	pageReserve  = 8 << 20
-	batchRows    = 64
-	batchBytes   = 4 << 20
+	activeLimit         = 10000
+	keyLimit            = 100000
+	payloadLimit        = 64 << 20
+	pageReserve         = 8 << 20
+	readLimitPerChannel = 2500
+	readBytesPerChannel = payloadLimit / 4
+	batchRows           = 64
+	batchBytes          = 4 << 20
 
 	activeStates   = "state IN ('queued','running','awaiting_approval')"
 	terminalStates = "state IN ('succeeded','failed','rejected')"
@@ -29,12 +31,15 @@ const retentionSchema = `
  id INTEGER PRIMARY KEY CHECK(id=1), completed INTEGER NOT NULL);
  CREATE INDEX IF NOT EXISTS file_retention ON file_dispatch(updated) WHERE cleaned=1;
  CREATE INDEX IF NOT EXISTS operation_active ON operations(state) WHERE ` + activeStates + `;
+ CREATE INDEX IF NOT EXISTS operation_reserve ON operations(reserve_bytes) WHERE reserve_bytes>0;
+ CREATE INDEX IF NOT EXISTS operation_reads ON operations(channel,state,expires) WHERE internal_read=1;
  CREATE INDEX IF NOT EXISTS operation_expiry ON operations(expires) WHERE ` + terminalStates + `;
  CREATE INDEX IF NOT EXISTS operation_payload ON operations(state,expires,result_bytes,progress_bytes)
  WHERE ` + hasPayload + `;
 `
 
 type usage struct {
+	reserved                                            int64
 	keys, active, payload, pageSize, pages, free, limit int64
 }
 
@@ -42,9 +47,10 @@ func measure(tx *sql.Tx) (usage, error) {
 	var u usage
 	err := tx.QueryRow(`SELECT (SELECT count(*) FROM operations),
  (SELECT count(*) FROM operations WHERE `+activeStates+`),
+ (SELECT coalesce(sum(reserve_bytes),0) FROM operations WHERE reserve_bytes>0),
  (SELECT coalesce(sum(result_bytes+progress_bytes),0) FROM operations WHERE `+livePayload+`),
  (SELECT page_size FROM pragma_page_size),(SELECT page_count FROM pragma_page_count),
- (SELECT freelist_count FROM pragma_freelist_count)`).Scan(&u.keys, &u.active, &u.payload, &u.pageSize, &u.pages, &u.free)
+ (SELECT freelist_count FROM pragma_freelist_count)`).Scan(&u.keys, &u.active, &u.reserved, &u.payload, &u.pageSize, &u.pages, &u.free)
 	if err == nil {
 		err = tx.QueryRow("PRAGMA max_page_count").Scan(&u.limit)
 	}
@@ -52,6 +58,10 @@ func measure(tx *sql.Tx) (usage, error) {
 }
 
 func (u usage) reason() string {
+	return u.admissionReason(resultLimit)
+}
+
+func (u usage) admissionReason(required int64) string {
 	switch {
 	case u.keys >= keyLimit:
 		return "key_limit"
@@ -59,8 +69,10 @@ func (u usage) reason() string {
 		return "active_limit"
 	case u.payload >= payloadLimit:
 		return "payload_limit"
-	case (u.limit-u.pages+u.free)*u.pageSize <= pageReserve:
+	case (u.limit-u.pages+u.free)*u.pageSize <= pageReserve+u.reserved+required:
 		return "page_reserve"
+	case u.payload+u.reserved+required > payloadLimit:
+		return "completion_reserve"
 	}
 	return ""
 }
@@ -102,15 +114,20 @@ func (j *journal) refresh() error {
 	state := "ok"
 	if u.reason() != "" {
 		state = "full"
-	} else if u.keys*5 >= keyLimit*4 || u.active*5 >= activeLimit*4 || u.payload*5 >= payloadLimit*4 || (u.pages-u.free)*5 >= u.limit*4 {
+	} else if u.keys*5 >= keyLimit*4 || u.active*5 >= activeLimit*4 || (u.payload+u.reserved)*5 >= payloadLimit*4 || (u.pages-u.free)*5 >= u.limit*4 {
 		state = "warning"
 	}
 	data := object{"state": state, "reason": u.reason(), "sampled_at": time.Now().Unix(),
+		"reserved_bytes": u.reserved, "reserved_limit_bytes": payloadLimit,
 		"cleanup_interval_seconds": j.interval.Seconds(), "last_cleanup": last, "keys": u.keys, "key_limit": keyLimit, "active": u.active, "active_limit": activeLimit,
 		"expired": expired, "unknown": unknown, "pending_delivery": pending,
 		"payload_bytes": u.payload, "payload_limit_bytes": payloadLimit, "stored_payload_bytes": stored,
 		"file_bytes": u.pages * u.pageSize, "page_size": u.pageSize, "free_pages": u.free, "max_pages": u.limit,
 		"used_bytes": (u.pages - u.free) * u.pageSize, "reserve_bytes": pageReserve}
+	if j.dvc {
+		data["read_limit_per_channel"] = readLimitPerChannel
+		data["read_bytes_per_channel"] = readBytesPerChannel
+	}
 	j.stats.Store(&data)
 	return nil
 }
@@ -192,7 +209,7 @@ const expireBatch = `WITH candidates AS MATERIALIZED (
 ), bounded AS (
  SELECT rid,coalesce(sum(bytes) OVER (ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING),0) AS prior FROM candidates
 )
-UPDATE operations SET state='result_expired',error_code='result_expired',
+UPDATE operations SET execution_outcome=coalesce(execution_outcome,state),state='result_expired',error_code='result_expired',
  result=NULL,result_bytes=0,progress=NULL,progress_bytes=0
  WHERE rowid IN (SELECT rid FROM bounded WHERE prior<?) AND ` + expiredResult
 
@@ -219,5 +236,14 @@ func (j *journal) sweep() (bool, error) {
 		return false, err
 	}
 	m, err := result.RowsAffected()
+	if err == nil && j.dvc {
+		count, e := j.sweepDVCReads()
+		if e != nil {
+			return false, e
+		}
+		if count == batchRows {
+			return true, nil
+		}
+	}
 	return n > 0 || m == batchRows, err
 }

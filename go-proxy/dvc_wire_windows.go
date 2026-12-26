@@ -30,6 +30,7 @@ const (
 	dClosed
 	dProgress
 	dBound
+	dReconciled
 )
 
 type dvcLimits struct {
@@ -130,7 +131,7 @@ func (w *dvcWire) read(until time.Time) (byte, []byte, error) {
 		if err := get(b); err != nil {
 			return 0, nil, err
 		}
-		if string(header[:4]) != "MCPD" || header[4] != 1 || header[5] < 1 || header[5] > dBound || header[6] != 0 || header[7] != 0 {
+		if string(header[:4]) != "MCPD" || header[4] != 1 || header[5] < 1 || header[5] > dReconciled || header[6] != 0 || header[7] != 0 {
 			return 0, nil, errDVCProtocol
 		}
 		u := binary.BigEndian.Uint32

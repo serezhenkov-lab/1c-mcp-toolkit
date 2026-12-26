@@ -27,9 +27,11 @@ FIXTURE_HASH = "45b004dfb50c7f4c9ffcaa6d8ffab48d6230ca5fe26decf8564fc64625adb01a
 
 
 @contextmanager
-def form(work, epf, key, channel, address, user="MVPTester"):
+def form(work, epf, key, channel, address, user="MVPTester", *, embedded_port=None):
     params = f"startup;channel={channel}"
-    if address:
+    if embedded_port is not None:
+        params += f";mode=embedded;port={embedded_port}"
+    elif address:
         params += f";mode=proxy;url={address}"
     startup = subprocess.STARTUPINFO()
     startup.dwFlags |= subprocess.STARTF_USESHOWWINDOW

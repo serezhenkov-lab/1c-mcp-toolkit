@@ -123,10 +123,10 @@ func (d *definition) execute(ctx context.Context, l *lane, j *journal, args obje
 	switch d.Name {
 	case "get_operation":
 		id := args["operation_id"].(string)
-		out, err := j.snapshot(l.name, id)
+		out, err := j.snapshotContext(ctx, l.name, id)
 		if err == nil && out["error"] == "operation_not_found" {
 			if r, _ := ctx.Value(protectedReader{}).(*dvcRoute); r != nil && r.name == l.name {
-				return r.snapshot(id), nil
+				return r.snapshotContext(ctx, id), nil
 			}
 		}
 		return out, err
@@ -164,16 +164,14 @@ func (d *definition) execute(ctx context.Context, l *lane, j *journal, args obje
 			return failure("Для разрешения на весь сеанс выберите режим в форме обработки 1С."), nil
 		}
 	}
-	duration := 180 * time.Second
-
-	ctx, cancel := context.WithTimeout(ctx, duration)
+	ctx, cancel := context.WithTimeout(ctx, startBudget)
 	defer cancel()
-	epoch, reason := l.permission(d.Name, args)
-	if reason != "" {
+	cmd := &job{trace: traceFrom(ctx), id: uuid.NewString(), tool: d.Name, args: args, done: make(chan object, 1)}
+	if reason := l.admit(cmd); reason != "" {
 		l.refused("", reason)
 		return failure(reason), nil
 	}
-	return l.send(ctx, &job{trace: traceFrom(ctx), epoch: epoch, id: uuid.NewString(), tool: d.Name, args: args, done: make(chan object, 1)})
+	return l.send(ctx, cmd)
 }
 
 func textPart(v any) (*mcp.TextContent, error) {

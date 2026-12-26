@@ -192,7 +192,8 @@ func (r *channelRegistry) moveDatabase(m databaseMove, now time.Time) error {
 		var pending bool
 		err = d.QueryRow(`SELECT EXISTS(SELECT 1 FROM dvc_binding b WHERE b.db=? AND
   (EXISTS(SELECT 1 FROM dvc_delivery d WHERE d.binding=b.binding AND d.digest IS NULL)
-  OR EXISTS(SELECT 1 FROM operations o WHERE o.channel=b.name AND o.state IN ('queued','running','awaiting_approval','unknown'))))`, m.ID).Scan(&pending)
+  OR EXISTS(SELECT 1 FROM operations o WHERE o.channel=b.name AND (o.state IN ('queued','running','awaiting_approval')
+   OR (o.state='unknown' AND o.error_code IS NOT 'reconciled_unknown')))))`, m.ID).Scan(&pending)
 		if err != nil || pending {
 			return errors.New("database_move: verify DVC recovery")
 		}

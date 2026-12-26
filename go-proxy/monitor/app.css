@@ -5,6 +5,8 @@ dialog.management{width:min(34rem,95vw);border:1px solid var(--line);border-radi
 dialog.management::backdrop{background:rgba(15,32,48,.48)}
 dialog.management h2{margin-top:0}
 dialog.management .channel-actions{justify-content:flex-end}
+dialog.management .review-check{display:flex;align-items:baseline;gap:10px;margin:14px 0;color:var(--ink);font-size:15px}
+dialog.management .review-check input{accent-color:var(--accent)}
 dialog.management button.danger{background:#a42830;color:white;border-color:#a42830}
 dialog.management button:disabled{opacity:.55;cursor:wait}
 body,h1,h2,dl,dd{margin:0}
@@ -53,6 +55,12 @@ input,select{width:100%;font-size:14px;color:var(--ink)}
 .db-title code{color:#526879;font-size:13px}
 .db-title button{font-size:13px;padding:4px 9px}
 .db-group+.table{margin-top:10px}
+.journal-panels{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(440px,100%),1fr));gap:12px;margin:16px 0}
+.journal-panel{border:1px solid var(--line);border-radius:10px;background:#fff;padding:14px}
+.journal-head{display:flex;flex-wrap:wrap;align-items:center;gap:10px}
+.journal-panel .facts{grid-template-columns:repeat(auto-fit,minmax(min(168px,100%),1fr));font-size:14px;margin:10px 0 0;gap:8px;border:none;padding:0}
+.badge.full,.badge.unavailable{color:#a52536;background:#ffeaeb}
+.badge.warning{color:#875114;background:#fff0d6}
 .kind{display:inline-block;border-radius:5px;background:#edf2f6;padding:2px 6px;font-weight:600}
 .kind.configured{background:#e0f2ef;color:#11605d}
 .kind.dynamic{background:#ede9fc;color:#5e4194}

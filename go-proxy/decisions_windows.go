@@ -36,11 +36,19 @@ END;
 // Called with the disk owner held. Publish a complete, immutable snapshot
 // only after the filesystem work has finished. Keep old evidence on DB error.
 func (l *lane) updateDiagnostics(j *journal, err error) error {
+	return l.publishFileDiagnostics(j, err, nil)
+}
+
+func (l *lane) publishFileDiagnostics(j *journal, err error, snapshot *fileCycleSnapshot) error {
 	var gen, rev int64
 	var records []evidence
 	e := j.db.QueryRow("SELECT generation,revision FROM file_channel WHERE channel=?", l.name).Scan(&gen, &rev)
 	if e == nil && l.files != nil {
-		records, e = l.outstanding()
+		if err == nil && snapshot != nil {
+			records = snapshot.records
+		} else {
+			records, e = l.outstanding()
+		}
 	}
 	if e != nil && err == nil {
 		err = e

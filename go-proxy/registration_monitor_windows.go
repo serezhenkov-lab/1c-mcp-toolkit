@@ -102,6 +102,7 @@ func (l *lane) describeRegistration(row object, now time.Time) bool {
 	if l.retired || l.parked || !c.available(now) {
 		return false
 	}
+	l.readinessLocked(row, now)
 	if l.lastReset != "" {
 		row["reset_result"] = l.lastReset
 	}

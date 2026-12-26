@@ -66,15 +66,59 @@ class JournalTests(unittest.TestCase):
             self.store.reserve('a', 'new', 'execute_code', {})
         self.assertEqual(self.store.reserve('a', 'key', 'execute_code', {}), (op, False))
 
-    def test_result_quota_is_unknown_not_false_success(self):
+    def test_result_quota_preserves_outcome_without_false_success(self):
         self.store.max_result_bytes = 10
         op, _ = self.store.reserve('a', 'key', 'execute_code', {})
         self.store.transition(op, 'running')
         self.store.finish(op, {'success': True, 'data': 'a' * 100})
         result = self.store.snapshot('a', op)
-        self.assertEqual(result['status'], 'unknown')
+        self.assertEqual(result['status'], 'succeeded')
+        self.assertEqual(result['execution_outcome'], 'succeeded')
         self.assertEqual(result['error'], 'result_storage_quota')
-        self.assertIsNone(result['result'])
+        self.assertFalse(result['result_available'])
+        self.assertFalse(result['result']['success'])
+        self.assertNotIn('data', result['result'])
+
+    def test_receipt_bytes_restart_and_expiry(self):
+        for delta in (-1, 0, 1):
+            key = str(delta)
+            op, _ = self.store.reserve('a', key, 'execute_code', {})
+            self.store.transition(op, 'running')
+            header = '{"data":"","success":true}'
+            self.store.finish(op, {'success': True, 'data': '<a/>' * 1000000 + 'a' * (
+                4194304 - 4000000 + delta - len(header))})
+            self.store.close()
+            self.store = OperationJournal(self.temp.name, result_ttl=10, clock=lambda: self.now)
+            self.assertEqual(self.store.reserve('a', key, 'execute_code', {}), (op, False))
+            snap = self.store.snapshot('a', op)
+            self.assertEqual(snap['execution_outcome'], 'succeeded')
+            self.assertEqual(snap['result_available'], delta <= 0)
+            self.assertEqual(snap['delivery_status'], 'stored' if delta <= 0 else 'summary_only')
+            self.now += 11
+            expired = self.store.snapshot('a', op)
+            self.assertFalse(expired['result_available'])
+            self.assertEqual(expired['execution_outcome'], 'succeeded')
+            self.assertEqual(expired['delivery_status'], 'expired' if delta <= 0 else 'summary_only')
+
+    def test_quota_and_failed_commit_do_not_hide_rejection_or_ambiguity(self):
+        self.store.max_bytes = 15
+        for state, fields in [('rejected', dict(lifecycle_outcome='rejected', rejection_reason='user_declined')),
+                              ('unknown', dict(lifecycle_outcome='unknown')), ('failed', {})]:
+            op, _ = self.store.reserve('a', state, 'execute_code', {})
+            self.store.transition(op, 'running')
+            body = dict(success=False, error='long error message', **fields)
+            self.store.db.execute("CREATE TEMP TRIGGER disk_failure BEFORE UPDATE ON operations "
+                                  "BEGIN SELECT RAISE(ABORT,'offline'); END")
+            with self.assertRaisesRegex(OperationError, 'operation_store_unavailable'):
+                self.store.finish(op, body)
+            self.assertEqual(self.store.snapshot('a', op)['status'], 'running')
+            self.store.db.execute("DROP TRIGGER disk_failure")
+            self.assertTrue(self.store.finish(op, body))
+            snap = self.store.snapshot('a', op)
+            self.assertEqual(snap['execution_outcome'], state)
+            self.assertEqual(snap['result_unavailable_reason'], 'result_storage_quota')
+            self.assertEqual(snap['result'].get('rejection_reason'), fields.get('rejection_reason'))
+            self.assertFalse(self.store.finish(op, {'success': True}))
 
     def test_second_owner_and_unwritable_location_fail_closed(self):
         with self.assertRaisesRegex(OperationError, 'operation_store_unavailable'):

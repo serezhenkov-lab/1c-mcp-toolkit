@@ -55,6 +55,70 @@ func respond(t *testing.T, dir, id string, success bool) {
 		t.Fatal(err)
 	}
 }
+
+func TestFileClaimBetweenListingAndStat(t *testing.T) {
+	for _, scenario := range []string{"claimed", "response", "missing", "tampered", "conflict", "fenced", "second_change"} {
+		t.Run(scenario, func(t *testing.T) {
+			_, l, j := localFixture(t)
+			cmd := testRead("ВЫБРАТЬ 1")
+			wait := sendLocal(t, l, cmd, false)
+			l.owner.Lock()
+			defer l.owner.Unlock()
+			records, err := l.outstanding()
+			if err != nil || len(records) != 1 {
+				t.Fatal(records, err)
+			}
+			prefix := filepath.Join(l.directory, cmd.id)
+			if scenario == "conflict" {
+				respond(t, l.directory, cmd.id, true)
+			}
+			list, err := entries(l.directory)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if scenario == "missing" {
+				if err = os.Remove(prefix + ".request.json"); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				markClaim(t, l, cmd.id)
+			}
+			if scenario == "tampered" {
+				if err = os.WriteFile(prefix+".running", []byte("{}"), 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if scenario == "response" {
+				respond(t, l.directory, cmd.id, true)
+			}
+			claimed := ""
+			if scenario == "second_change" {
+				claimed = cmd.id
+			}
+			_, err = l.inspectSnapshot(l.directory, records, scenario == "fenced", list, claimed)
+			switch scenario {
+			case "claimed":
+				if err != nil {
+					t.Fatal(err)
+				}
+				dispatchCount(t, j, "SELECT count(*) FROM file_dispatch WHERE state='published' AND receipt=''", 1)
+			case "response":
+				if err != nil {
+					t.Fatal(err)
+				}
+				expect(t, wait, "success", true)
+				dispatchCount(t, j, "SELECT count(*) FROM file_dispatch WHERE state='finished' AND cleaned=1", 1)
+			default:
+				if err == nil {
+					t.Fatal("unproven claim accepted")
+				}
+				dispatchCount(t, j, "SELECT count(*) FROM file_dispatch WHERE receipt=''", 1)
+			}
+			dispatchCount(t, j, "SELECT count(*) FROM file_dispatch", 1)
+		})
+	}
+}
+
 func TestRecoveryMatrix(t *testing.T) {
 	root, l, j := localFixture(t)
 	old := l.directory

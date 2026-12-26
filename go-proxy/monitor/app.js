@@ -2,6 +2,16 @@
 const $ = s => document.querySelector(s);
 const view = $('#view'), login = $('#login'), health = $('#health');
 const labels = {
+  operation_quota_exceeded:'Исчерпан лимит журнала',key_limit:'Исчерпан лимит ключей',active_limit:'Достигнут предел активных операций',
+  payload_limit:'Нет места для данных',page_reserve:'Остался только резерв страниц',sqlite_full:'Хранилище заполнено',
+  completion_reserve:'Недостаточно резерва для завершения',channel_read_limit:'Достигнут лимит чтений канала',
+  operation_store_unavailable:'Журнал операций недоступен',maintenance_failed:'Не удалось получить показания',
+  channel_queue_full:'Очередь канала заполнена',start_deadline_exceeded:'Срок начала истёк до выдачи',
+  result_storage_quota:'Превышен лимит хранения результата',not_dispatched:'Не выдано',stored:'Ответ сохранён',
+  summary_only:'Сохранён только итог',expired:'Срок хранения истёк',pending:'Доставка не подтверждена',
+  reconciled:'Сверка проведена',reconciled_unknown:'Исход неизвестен · сверка проведена',
+  result_serialization_failed:'Не удалось преобразовать ответ в JSON',
+  ok:'В пределах лимитов',warning:'Ресурс заканчивается',full:'Приём ограничен',initializing:'Нет первого замера',unavailable:'Замер недоступен',
   expired_before_claim:'Отозвана до захвата',consumer_changed:'Поколение канала изменилось',
   command_in_progress:'Команда выполняется',file_io_pending:'Ожидание файлового обмена',
   previous_read_unconfirmed:'Предыдущее чтение не подтверждено',file_dispatch_unresolved:'Выдача команды не подтверждена',
@@ -23,7 +33,7 @@ const labels = {
   file:'Файловый',http:'HTTP',started:'Вызов принят',queued:'В очереди',publishing:'Подготовка выдачи',intent:'Выдача зарегистрирована',
   dispatched:'Задание выдано',claimed:'Задание захвачено',approval:'Ожидание подтверждения в 1С',running:'Исполнение в 1С',
   received:'Ответ получен',returned:'Ответ MCP сформирован',stopped:'Ожидание прекращено',conflict:'Противоречивые ответы',
-  delivery_unknown:'Доставка не подтверждена',withdrawn:'Отозвано до захвата',interrupted:'Прокси перезапущен',
+  delivery_unknown:'Доставка не подтверждена',withdrawn:'Отозвано до захвата',interrupted:'Прокси перезапущен',reused:'Повтор по ключу без новой выдачи',
   invalid_params:'Неверные параметры',timeout:'Время ожидания истекло',tool_error:'Ошибка инструмента',unknown_tool:'Неизвестный инструмент',
   user_declined:'Пользователь отклонил запрос',mode_deny:'Действие запрещено',approval_stale:'Подтверждение устарело',
   file_channel_blocked:'Канал заблокирован',file_channel_read_only:'Канал доступен только для чтения',file_repeat_blocked:'Повтор заблокирован',
@@ -129,12 +139,42 @@ function formTable(forms) {
   }));
 }
 function dispatch(c) {
+  if(c.journal_limit && c.transport==='rdp_dvc')return 'Выдача приостановлена';
   return c.can_dispatch?'Выдача доступна':'Выдача приостановлена';
+}
+function contactText(signal) {
+  if(!signal?.observed_at)return 'Нет наблюдений';
+  return (signal.state==='fresh'?'Свежий сигнал':'Сигнал устарел')+' · '+date(signal.observed_at)+' UTC';
+}
+function journalPanels(journals) {
+  const panels=el('div','journal-panels');
+  const amount=n=>Number.isFinite(n)?n.toLocaleString('ru'):'—';
+  const size=n=>Number.isFinite(n)?amount(n)+' Б':'—';
+  for(const [key,j] of Object.entries(journals)) {
+    const state=j.freshness==='stale'?'Показания устарели':label(j.state);
+    const header=el('div','journal-head',el('strong','',key==='main'?'Основной журнал':'Журнал RDP'),
+      el('span','badge '+(j.freshness==='stale'?'stale':j.state),state));
+    const panel=el('section','journal-panel',header,small('Проверено · '+date(j.sampled_at)+' UTC'));
+    if(j.reason)panel.append(small(label(j.reason)));
+    if(j.keys!=null)panel.append(facts({
+      'Ключи':amount(j.keys)+' из '+amount(j.key_limit),
+      'Активные операции':amount(j.active)+' из '+amount(j.active_limit),
+      'Данные':size(j.payload_bytes)+' из '+size(j.payload_limit_bytes),
+      'Зарезервировано':size(j.reserved_bytes)+' из '+size(j.reserved_limit_bytes),
+      'Занято в SQLite':size(j.used_bytes)+' из '+size(j.page_size*j.max_pages),
+      'Резерв страниц':size(j.reserve_bytes),
+      ...(j.read_limit_per_channel==null?{}:{'Лимит чтений канала':amount(j.read_limit_per_channel)}),
+      ...(j.read_bytes_per_channel==null?{}:{'Лимит данных чтения на канал':size(j.read_bytes_per_channel)})
+    }));
+    panels.append(panel);
+  }
+  return panels;
 }
 function dvcFacts(c) {
   return facts({
-    'Протокол':'RDP DVC · v'+c.version,'Связь с 1С':badge(c.link),'Последний контакт · UTC':date(c.lastSeen),
-    'Допуск':dispatch(c),'Этап':label(c.stage),'Ограничение':c.reason?label(c.reason):'Нет','Что делать':label(c.action)
+    'Протокол':'RDP DVC · v'+c.version,'Связь с транспортом':badge(c.link),'Последний контакт · UTC':date(c.lastSeen),
+    'Контакт формы':contactText(c.form_contact),'Допуск':dispatch(c),'Этап':label(c.stage),
+    'Ограничение':label(c.reason||c.journal_limit||'Нет'),'Что делать':c.journal_limit?'Проверьте ёмкость журнала':label(c.action)
   });
 }
 const kinds=['configured','dynamic','legacy','bound','obsolete'];
@@ -165,6 +205,7 @@ const deletionReasons={
   unsettled:'Дождитесь завершения команд и сверки файлового канала.'
 };
 const actionOutcomes={
+  reviewed:'Сверка подтверждена',
   accepted:'Действие принято',reset:'Канал сброшен',deleted:'Канал удалён из настроек',
   reset_unknown:'Канал сброшен. Исход переданной команды неизвестен.',
   verification_required:'Требуется сверка выполнения в 1С',
@@ -176,8 +217,9 @@ const actionOutcomes={
   storage_unavailable:'Недоступен журнал операций. Проверьте диск.'
 };
 function channelActions(c) {
-  if(!c.can_reset && !c.can_delete && !c.delete_reason)return null;
+  if(!c.can_reset && !c.can_delete && !c.delete_reason && !c.can_reconcile)return null;
   return el('div','channel-actions',
+    c.can_reconcile?button('Подтвердить сверку',()=>confirmChannel(c.name,'reconcile')):null,
     c.can_reset?button('Сбросить',()=>confirmChannel(c.name,'reset')):null,
     c.can_delete?button('Удалить',()=>confirmChannel(c.name,'delete')):null,
     c.delete_reason?small('Удаление недоступно. '+(deletionReasons[c.delete_reason]||'Проверьте настройку '+c.delete_reason)):null);
@@ -188,17 +230,17 @@ async function confirmChannel(channel,action) {
   const dialog=el('dialog','management');
   const close=()=>dialog.close();
   const cancel=button('Отмена',close);
-  const remove=action==='delete';
-  const title=el('h2','',remove?'Удалить канал?':'Сбросить канал?');
+  const remove=action==='delete',review=action==='reconcile';
+  const title=el('h2','',review?'Подтвердить сверку в 1С?':remove?'Удалить канал?':'Сбросить канал?');
   dialog.append(title,el('p','','Проверяем состояние канала…'),cancel);
   document.body.append(dialog);
   dialog.onclose=()=>dialog.remove();
   dialog.showModal();
   const show=(msg)=>dialog.replaceChildren(title,el('p','warn',msg),button('Закрыть',close));
-  const send=async confirmation=>{
+  const send=async (confirmation,evidence)=>{
     if(sessionStorage.monitorToken!==token){show('Сеанс изменился. Откройте подтверждение заново.');return}
     const res=await fetch('/ui/'+action,{method:'POST',headers:{...(token?{Authorization:'Bearer '+token}:{}),'Content-Type':'application/json'},
-      body:JSON.stringify({channel,confirmation}),signal:AbortSignal.timeout(10000)});
+      body:JSON.stringify({channel,confirmation,...evidence}),signal:AbortSignal.timeout(10000)});
     if(!dialog.open)return;
     if(res.status===401){close();signIn();return}
     if(res.status===409){show('Подтверждение устарело или действие недоступно. Проверьте канал заново.');return}
@@ -209,25 +251,50 @@ async function confirmChannel(channel,action) {
   try {
     const p=await send();
     if(!p || !dialog.open)return;
-    const accept=button(remove?'Удалить канал':'Сбросить канал',async()=>{
+    const checks=[];
+    const accept=button(review?'Подтвердить сверку':remove?'Удалить канал':'Сбросить канал',async()=>{
       if(accept.disabled)return;
       accept.disabled=cancel.disabled=true;
+      for(const field of checks)field.disabled=true;
       dialog.oncancel=e=>e.preventDefault();
       try{
-        const response=await send(p.confirmation);
+        const response=await send(p.confirmation,review?{operation_id:p.operation_id,...Object.fromEntries(checks.map(c=>[c.name,c.checked]))}:null);
         if(response?.outcome){
           const outcome=response.outcome;
-          const detail=['verification_required','reset_unknown'].includes(outcome)?
+          const detail=outcome==='reviewed'?
+            'Подключите прежнюю форму Toolkit с тем же профилем и именем канала. На ПК и терминале используйте согласованный комплект с поддержкой восстановления. Не удаляйте канал. Исход операции остаётся неизвестным. Команда не будет отправлена повторно.':
+            ['verification_required','reset_unknown'].includes(outcome)?
             'Проверьте последнюю команду и состояние формы в 1С. Не повторяйте команду до сверки.':
             outcome==='deleted'?'Журнал сохранён.':outcome==='reset'?'Проверьте подключение Toolkit.':'Проверьте состояние канала после обновления.';
           dialog.replaceChildren(el('h2','',actionOutcomes[outcome]||'Проверьте результат'),el('p','',detail),button('Закрыть',close));
           if(outcome==='deleted')location.hash='channels';
           render();
         }
-      }catch{show('Исход неизвестен. Проверьте состояние канала перед повтором.')}
+      }catch{show('Исход неизвестен. Проверьте состояние канала и данные в 1С. Не повторяйте команду.')}
       finally{dialog.oncancel=null}
     });
     accept.classList.add('danger');
+    if(review){
+      if(!p.operation_id || p.channel!==channel){show('Данные сверки недоступны.');return}
+      accept.disabled=true;
+      const check=(name,text)=>{
+        const field=el('input');
+        field.type='checkbox';
+        field.name=name;
+        field.onchange=()=>{accept.disabled=!checks.every(c=>c.checked)};
+        checks.push(field);
+        return el('label','review-check',field,text);
+      };
+      dialog.replaceChildren(title,
+        facts({'Канал':channel,'База':p.database_label||'Нет подписи','ID операции':p.operation_id}),
+        el('p','warn','Исход останется неизвестным. Сверка разрешит восстановление канала. Она не отменяет изменения в 1С и не запускает команду повторно.'),
+        check('execution_stopped','Прежнее выполнение остановлено или завершено.'),
+        check('data_verified','Я независимо проверил данные в 1С по этой операции.'),
+        check('outcome_unknown','Я понимаю, что исход останется неизвестным.'),
+        el('div','channel-actions',cancel,accept));
+      cancel.focus();
+      return;
+    }
     dialog.replaceChildren(title,facts({'Канал':channel,'База':p.database_label||p.bases?.join(', ')||'Неизвестна',
       'ID базы':p.database_id||'Нет данных','Активные формы':p.forms,'В очереди':p.queued,'Ожидают ответа':p.awaiting}),
       el('p','',remove?'Прокси удалит канал, его подпись и настройки отладки этого канала. История сохранится.'+(p.auto_register?' При новом подключении возможна временная регистрация.':''):
@@ -260,7 +327,9 @@ function workload(c) {
 }
 function diagnosis(c) {
   const dvc=c.transport==='rdp_dvc';
-  const box=el('div','',dvc?dispatch(c):c.admission?label(c.admission):c.info.connection==='http'?'HTTP':'Допуск неизвестен');
+  const box=el('div','',dvc?dispatch(c):c.admission && c.admission!=='open'?label(c.admission):c.can_dispatch!=null?dispatch(c):'Допуск неизвестен');
+  if(c.dispatch_reason && c.dispatch_reason!==c.reason)box.append(small(label(c.dispatch_reason)));
+  if(c.journal_limit)box.append(small('Новые операции · '+label(c.journal_limit)));
   if(c.reset_result){
     box.append(small('Последний сброс · '+(actionOutcomes[c.reset_result]||'Выполняется')));
     if(c.reset_result!=='resetting')box.append(small(!c.session_count && c.signal!=='ready'?'Ожидает подключения':
@@ -281,6 +350,10 @@ function channels(d,p) {
   const rows=d.channels.filter(c=>p.channel||!type||kindOf(c)===type).sort((a,b)=>a.name.localeCompare(b.name));
   const result=el('section','',heading('Каналы',el('span','count',rows.length),p.channel?null:typeFilter(type),button('Обновить',()=>render())));
   result.append(small('Прокси · '+proxyBuild(d)+' · обновлено '+date(d.now)+' UTC · каждые 5 с'));
+  if(!p.channel && type && type!=='bound' && d.channels.some(c=>c.can_reconcile)){
+    result.append(el('p','policy',link('Показать каналы RDP, ожидающие сверки','channels',{type:'bound'})));
+  }
+  if(!p.channel && d.journals)result.append(journalPanels(d.journals));
   if(!p.channel) result.append(el('p','policy','Авторегистрация '+(d.policy.auto_register?'включена':'выключена')+'. '+visibility(d.policy)));
   const groups=new Map();
   for(const c of rows){
@@ -291,14 +364,16 @@ function channels(d,p) {
   if(!rows.length) result.append(el('p','empty','Нет совпадений'));
   for(const items of groups.values()){
     result.append(groupTitle(items));
-    result.append(table(['Проект','Канал','Связь с 1С','Команды','Допуск и действия','Последний вызов · UTC','Итог',''],items.map(c=>{
+    result.append(table(['Проект','Канал','Связь','Команды','Допуск и действия','Последний вызов · UTC','Итог',''],items.map(c=>{
     const last=c.last;
     if(c.signal==='obsolete')return [projectCell(c.info),link(c.name,'channels',{channel:c.name,type}),
       badge('obsolete'),'—',label('channel_obsolete'),'—','—','—'];
     return [projectCell(c.info),el('div','',link(c.name,'channels',{channel:c.name,type}),
       el('small','',el('span','kind '+kindOf(c),registration(c)),' · '+label(c.info.connection)),
       small(base(c.info)),items.length>1?small(versions([c])):null),
-      el('div','',c.signal==='unknown'?'Нет данных о связи':badge(c.link||c.signal),small('Свежих форм · '+(c.session_count??'—')),small(c.lastSeen?date(c.lastSeen):'Сигнал не получен')),
+      el('div','',c.signal==='unknown'?'Нет данных о связи':badge(c.link||c.signal),
+        small('Транспорт · '+contactText(c.transport_contact)),small('Форма · '+contactText(c.form_contact)),
+        c.transport!=='rdp_dvc'?small('Свежих форм · '+(c.session_count??'—')):null),
       workload(c),diagnosis(c),
       last?el('div','',link(last.Tool,'call',{id:last.ID}),small(date(last.Start))):'Вызовов нет',
       last?badge(last.Outcome):'—',el('div','',link('Журнал →','log',{channel:c.name}),channelActions(c))];
@@ -333,7 +408,8 @@ function channels(d,p) {
     }
     result.append(facts({
       'Регистрация':registration(c),'Версия прокси':proxyBuild(d),'Платформа':c.platform,'Форм со свежим сигналом':c.session_count,
-      'В очереди':c.queue,'Ожидают ответа':c.waiting,'Поколение':c.generation,'Этап':label(c.stage),'Ограничение':c.reason||'Не сообщено','Что делать':label(c.action)
+      'Контакт транспорта':contactText(c.transport_contact),'Контакт формы':contactText(c.form_contact),
+      'В очереди':c.queue,'Ожидают ответа':c.waiting,'Поколение':c.generation,'Этап':label(c.stage),'Ограничение':label(c.reason||c.dispatch_reason||c.journal_limit),'Что делать':label(c.action)
     }),small('Без регистрации формы время последнего контакта не подтверждает готовность 1С.'));
     if(c.registration==='dynamic')result.append(small('После отключения последней формы или истечения срока регистрации временный канал исчезнет из обзора.'));
     if(c.registration==='configured')result.append(small('Постоянный канал остаётся в обзоре после отключения форм.'));
@@ -361,10 +437,32 @@ function filters(route,p) {
   form.onsubmit=e=>{
     e.preventDefault();
     const values=Object.fromEntries(new FormData(form));
+    if(route==='stats' && p.diagnostics==='1')values.diagnostics='1';
     for(const k of ['from','to']) if(values[k]) values[k]=new Date(values[k]+'Z').toISOString();
     location.hash=url(route,values);
   };
   return form;
+}
+function toolDiagnostics(d,p) {
+  const s=d.diagnostics;
+  const box=el('div','',link(s?'Скрыть диагностику':'Показать диагностику инструментов','stats',{...p,diagnostics:s?'':'1'}));
+  if(!s)return box;
+  const pairs=Object.entries(s.Tools).sort(([,a],[,b])=>b.Calls-a.Calls);
+  const tool=name=>link(name,'log',{...p,diagnostics:'',tool:name});
+  const times=v=>v.Count?el('div','',ms(v.P50)+' / '+ms(v.P95),small('Замеров '+v.Count)):'—';
+  box.append(el('h2','','Диагностика инструментов'),
+    el('p',s.Truncated?'warn':'',(s.Truncated?'Последние ':'В выборке ')+s.Count+' из '+d.totals.Count+'. Отборы и пропуски журнала влияют на выборку.'),
+    small('Успешный вызов MCP может вернуть статус. Исходы 1С считаются только для наблюдавшихся выдач. Выдача сама по себе не подтверждает вход в 1С.'),
+    table(['Инструмент','Вызовы','Успех MCP','Чтения статуса','Повторы по ключу','Выдачи','Ответы','Поздние','Только итог'],
+      pairs.map(([k,v])=>[tool(k),v.Calls,v.MCPSuccess,v.Lookups,v.Reused,v.Dispatched,v.Receipts,v.Late,v.SummaryOnly])),
+    el('h2','','Исходы выданных команд'),
+    table(['Инструмент','Успех','Ошибка','Отказ','Исход неизвестен','В работе','Нет подтверждения'],
+      pairs.filter(([,v])=>v.Dispatched).map(([k,v])=>[tool(k),v.Succeeded,v.Failed,v.Rejected,v.Unknown,v.Pending,v.Unconfirmed])),
+    el('h2','','Время · медиана / 95-й процентиль'),
+    small('Поздний ответ приходит после завершения ожидания MCP. Время от выдачи до ответа включает ожидание пользователя.'),
+    table(['Инструмент','Вызов MCP','До выдачи','Выдача до ответа','По данным 1С'],
+      pairs.map(([k,v])=>[tool(k),times(v.MCP),times(v.BeforeDispatch),times(v.RoundTrip),times(v.Execution)])));
+  return box;
 }
 function list(route,p,d) {
   const stats=route==='stats';
@@ -380,6 +478,7 @@ function list(route,p,d) {
       metric('Среднее время',ms(t.Average),{measured:'1'},'Замеров '+t.Measured+' · пропусков '+(t.Success+t.Errors-t.Measured)),
       metric('Выполняются',t.Active,{outcome:'active'},'Сейчас'),
       metric('Неизвестный итог',t.Unknown,{outcome:'unknown'},'Нужна проверка')));
+    section.append(toolDiagnostics(d,baseParams));
     for(const [key,title] of Object.entries({outcome:'Исходы',tool:'Инструменты',project:'Проекты',channel:'Каналы',day:'По дням · UTC'})) {
       const pairs=Object.entries(d.groups[key]).sort(([a,x],[b,y])=>key==='day'?b.localeCompare(a):y.Count-x.Count);
       section.append(el('h2','',title),table(['Группа','Вызовы','Доля вызовов','Ошибки','Доля ошибок','Среднее','Замеры'],pairs.map(([v,g])=>{
@@ -405,7 +504,12 @@ function list(route,p,d) {
   return section;
 }
 function summary(r) {
-  if(r.Outcome==='unknown')return 'Проверьте выполнение в 1С';
+  if(r.DeliveryStatus==='reconciled')return label('reconciled_unknown');
+  if(r.OperationState==='awaiting_approval')return label(r.OperationState);
+  if(r.AckPending)return 'Квитанция не подтверждена';
+  if(['queued','running'].includes(r.OperationState))return label(r.OperationState);
+  if(r.ExecutionOutcome==='unknown' || r.Outcome==='unknown')return 'Проверьте выполнение в 1С';
+  if(r.DeliveryStatus && r.DeliveryStatus!=='stored')return [label(r.OperationState||r.ExecutionOutcome),label(r.DeliveryStatus)].join(' · ');
   if(r.Operation)return 'Операция · '+label(r.OperationState);
   if(r.Times?.stopped && r.Receipt)return 'Получен поздний ответ';
   if(r.Reason)return label(r.Reason);
@@ -422,6 +526,12 @@ function card(d) {
       'Итог MCP':label(r.MCP),'Ответ 1С':r.Receipt?label(r.Receipt):'Не наблюдался','Длительность вызова':ms(r.Duration),'Исполнение по данным 1С':ms(r.Execution),
       'Очередь':span('queued','publishing'),'Ожидание подтверждения':span('approval','running'),'Выдача до ответа':span('dispatched','received'),'Причина':r.Reason?label(r.Reason):'—'
     }));
+  if(r.Operation || r.DeliveryStatus)result.append(el('h2','','Исполнение и доставка'),facts({
+    'Исход исполнения':label(r.ExecutionOutcome),'Доставка':label(r.DeliveryStatus),
+    ...(r.AckPending?{'Квитанция':'Подтверждение ещё не получено'}:{}),
+    'Полный ответ':r.ResultAvailable==null?(r.DeliveryStatus==='stored'?'Получен на момент записи':'Нет сведений'):r.ResultAvailable?'Доступен':'Недоступен',
+    'Причина недоступности':r.ResultReason?label(r.ResultReason):'—'
+  }));
   if(d.channel_status)result.append(el('h2','','Канал сейчас'),dvcFacts(d.channel_status));
   result.append(el('h2','','Ход команды · UTC'));
   const line=el('ol','timeline');

@@ -102,7 +102,7 @@ func (l *lane) fileStatusLocked(r object) object {
 		r["session"] = sid
 	}
 	r["active"], r["control"] = nil, nil
-	r["queued_count"] = len(l.diag.waiters)
+	r["queued_count"] = l.queuedLocked()
 	for _, start := range l.diag.waiters {
 		oldest, _ := r["oldest_queued_seconds"].(float64)
 		r["oldest_queued_seconds"] = max(oldest, age(start))

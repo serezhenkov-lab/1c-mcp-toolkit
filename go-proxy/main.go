@@ -4,6 +4,7 @@ package main
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 
 	"fmt"
@@ -97,13 +98,16 @@ func run() error {
 		return err
 	}
 	defer j.close()
+	if monitor != nil {
+		monitor.mainJournal = j
+	}
 	removal, err := openRemoval(cfg, j, monitor, &mu, lanes, servers)
 	if err != nil {
 		return err
 	}
 	cfg.removedChannels = removal.removed
 	if monitor != nil {
-		monitor.actions = map[string]channelAction{"reset": resetAction()}
+		monitor.actions = map[string]channelAction{"reset": resetAction(), "reconcile": {dvcReviewLocked: (*dvcRoute).reviewLocked}}
 	}
 	j.interval = time.Duration(cfg.JournalCleanupInterval)
 	var workers sync.WaitGroup
@@ -311,77 +315,7 @@ func run() error {
 	mux.Handle("/mcp", mcpHandler)
 	mux.Handle("/mcp/message", mcpHandler)
 	mountHost(mux, laneFor, registry)
-	mux.HandleFunc("GET /1c/poll", func(w http.ResponseWriter, r *http.Request) {
-		l := laneFor(r)
-		l.mutex.Lock()
-		epoch := l.epoch
-		l.mutex.Unlock()
-		if l.fileChannel && (registry == nil || r.Header.Get("X-Toolkit-Instance") == "") {
-			writeJSON(w, 409, failure("channel_conflict"))
-			return
-		}
-		timeout := 0.0
-		if val := r.URL.Query().Get("timeout"); val != "" {
-			s, e := strconv.ParseFloat(val, 64)
-			if e != nil || math.IsNaN(s) || math.IsInf(s, 0) || s < 0 {
-				http.Error(w, "invalid timeout", 400)
-				return
-			}
-			timeout = min(s, 30)
-		}
-		w.Header().Set("X-Toolkit-Details", "1")
-		if registry != nil && r.Header.Get("X-Toolkit-Instance") != "" {
-			if !registry.poll(w, r, l) {
-				return
-			}
-			if l.fileChannel {
-				l = laneFor(r)
-				if l.fileChannel {
-					writeJSON(w, 409, failure("channel_conflict"))
-					return
-				}
-				l.mutex.Lock()
-				epoch = l.epoch
-				l.mutex.Unlock()
-			}
-		} else if !registry.claimLegacy(l, l.legacy) {
-			writeJSON(w, 409, failure("channel busy"))
-			return
-		}
-		if l.connectionHeader(r.Header.Get("X-Toolkit-Connection"), r.Header.Get("X-Toolkit-Instance"), r.Header.Get("X-Toolkit-Attempt")) {
-			w.Header().Set("X-Toolkit-Cached", "1")
-		}
-		ctx, done := context.WithTimeout(r.Context(), time.Duration(timeout*float64(time.Second)))
-		defer done()
-		if body, ok := l.pollForm(ctx, "", epoch, r.Header.Get("X-Toolkit-Instance"), w.Header().Get("X-Toolkit-Lease"), r.Header.Get("X-Toolkit-Result-Lease") == "1"); ok {
-			if r.URL.Query().Get("request_state_version") == "1" {
-				body["request_state_version"] = 1
-				body["remaining_ms"] = l.remaining(body["id"].(string))
-			}
-			writeJSON(w, 200, body)
-		} else {
-			w.WriteHeader(204)
-		}
-	})
-	mux.HandleFunc("POST /1c/result", func(w http.ResponseWriter, r *http.Request) {
-		l := laneFor(r)
-		if l.fileChannel {
-			http.Error(w, "file channel", 409)
-			return
-		}
-		var body object
-		dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 32<<20))
-		dec.UseNumber()
-		if dec.Decode(&body) != nil || dec.Decode(new(any)) != io.EOF {
-			http.Error(w, "invalid JSON", 400)
-			return
-		}
-		if !l.finishFrom(body, r.Header.Get("X-MCP-Host-Lease"), r.Header.Get("X-Toolkit-Lease")) {
-			http.Error(w, "unknown or invalid result", 409)
-			return
-		}
-		writeJSON(w, 200, object{"success": true, "status": "ok"})
-	})
+	mountHTTPForms(mux, laneFor, registry, j)
 	mux.HandleFunc("GET /1c/commands/status", func(w http.ResponseWriter, r *http.Request) {
 		l := laneFor(r)
 		body, e := commandStates(l, r)
@@ -484,6 +418,96 @@ func run() error {
 		return err
 	}
 }
+func mountHTTPForms(mux *http.ServeMux, laneFor func(*http.Request) *lane, registry *channelRegistry, j *journal) {
+	mux.HandleFunc("GET /1c/poll", func(w http.ResponseWriter, r *http.Request) {
+		l := laneFor(r)
+		l.mutex.Lock()
+		epoch := l.epoch
+		l.mutex.Unlock()
+		if l.fileChannel && (registry == nil || r.Header.Get("X-Toolkit-Instance") == "") {
+			writeJSON(w, 409, failure("channel_conflict"))
+			return
+		}
+		timeout := 0.0
+		if val := r.URL.Query().Get("timeout"); val != "" {
+			s, e := strconv.ParseFloat(val, 64)
+			if e != nil || math.IsNaN(s) || math.IsInf(s, 0) || s < 0 {
+				http.Error(w, "invalid timeout", 400)
+				return
+			}
+			timeout = min(s, 30)
+		}
+		w.Header().Set("X-Toolkit-Details", "1")
+		if registry != nil && r.Header.Get("X-Toolkit-Instance") != "" {
+			if !registry.poll(w, r, l) {
+				return
+			}
+			if l.fileChannel {
+				l = laneFor(r)
+				if l.fileChannel {
+					writeJSON(w, 409, failure("channel_conflict"))
+					return
+				}
+				l.mutex.Lock()
+				epoch = l.epoch
+				l.mutex.Unlock()
+			}
+		} else if !registry.claimLegacy(l, func() bool {
+			return l.legacyPoll(r.Header.Get("X-Toolkit-Instance"), r.Header.Get("X-Toolkit-Attempt"))
+		}) {
+			writeJSON(w, 409, failure("channel busy"))
+			return
+		}
+		if l.connectionHeader(r.Header.Get("X-Toolkit-Connection"), r.Header.Get("X-Toolkit-Instance"), r.Header.Get("X-Toolkit-Attempt")) {
+			w.Header().Set("X-Toolkit-Cached", "1")
+		}
+		ctx, done := context.WithTimeout(r.Context(), time.Duration(timeout*float64(time.Second)))
+		defer done()
+		versions := r.Header.Values("X-Toolkit-Result-Receipt")
+		replay := len(versions) == 1 && versions[0] == "1"
+		if body, ok := l.pollHTTP(ctx, "", epoch, r.Header.Get("X-Toolkit-Instance"), w.Header().Get("X-Toolkit-Lease"), r.Header.Get("X-Toolkit-Result-Lease") == "1", replay); ok {
+			if r.URL.Query().Get("request_state_version") == "1" {
+				body["request_state_version"] = 1
+				body["remaining_ms"] = l.remaining(body["id"].(string))
+			}
+			writeJSON(w, 200, body)
+		} else {
+			w.WriteHeader(204)
+		}
+	})
+	mux.HandleFunc("POST /1c/result", func(w http.ResponseWriter, r *http.Request) {
+		l := laneFor(r)
+		if l.fileChannel {
+			http.Error(w, "file channel", 409)
+			return
+		}
+		var body object
+		var input io.Reader = http.MaxBytesReader(w, r.Body, 32<<20)
+		lease := r.Header.Get("X-Toolkit-Lease")
+		if len(r.Header.Values("X-Toolkit-Lease")) > 1 {
+			http.Error(w, "unknown or invalid result", 409)
+			return
+		}
+		// Digest the exact bytes, including whitespace, before the journal can
+		// replace an oversized body with its summary. Do not copy the body.
+		hash := sha256.New()
+		if lease != "" {
+			input = io.TeeReader(input, hash)
+		}
+		dec := json.NewDecoder(input)
+		dec.UseNumber()
+		if dec.Decode(&body) != nil || dec.Decode(new(any)) != io.EOF {
+			http.Error(w, "invalid JSON", 400)
+			return
+		}
+		if !l.finishHTTPResult(body, r.Header.Get("X-MCP-Host-Lease"), lease, hash.Sum(nil), j) {
+			http.Error(w, "unknown or invalid result", 409)
+			return
+		}
+		writeJSON(w, 200, object{"success": true, "status": "ok"})
+	})
+}
+
 func isSSERequest(r *http.Request) bool {
 	return r.URL.Query().Has("sessionid") || (r.Method == "GET" && strings.Contains(r.Header.Get("Accept"), "text/event-stream") && r.Header.Get("Mcp-Session-Id") == "" && r.Header.Get("Mcp-Protocol-Version") == "")
 }

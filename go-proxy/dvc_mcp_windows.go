@@ -60,6 +60,11 @@ func (r *dvcRoute) status() object {
 func (r *dvcRoute) statusLocked() object {
 	out := object{"success": true, "version": 1, "transport": "rdp_dvc", "channel": r.name, "link": r.linkLocked(), "can_dispatch": r.ready, "reason": r.reason}
 	describeProxy(out)
+	r.readinessLocked(out, time.Now())
+	if id := r.reviewableLocked(); id != "" {
+		out["reconciliation_operation_id"] = id
+		out["action"] = "verify_previous_execution"
+	}
 	return out
 }
 
@@ -89,7 +94,7 @@ func (r *dvcRoute) mcpHandler() http.Handler {
 		schema := object{"type": "object", "properties": object{}, "additionalProperties": false}
 		description := "Read the DVC channel status"
 		if name == "get_channel_status" {
-			description = "Сведения о подключении Toolkit из памяти канала DVC, включая базу, версии, имя компьютера и IP."
+			description = "Статус канала DVC из памяти GoProxy. Связь с транспортом, контакт формы, допуск, база и доступные сведения о версиях. Данные о компьютере зависят от разрешений монитора."
 		}
 		if def != nil {
 			if err := json.Unmarshal(def.InputSchema, &schema); err != nil {
@@ -116,15 +121,19 @@ func (r *dvcRoute) mcpHandler() http.Handler {
 }
 
 func (r *dvcRoute) snapshot(id string) object {
+	return r.snapshotContext(context.Background(), id)
+}
+
+func (r *dvcRoute) snapshotContext(ctx context.Context, id string) object {
 	var found int
-	err := r.h.j.db.QueryRow("SELECT 1 FROM dvc_delivery WHERE binding=? AND operation=?", r.binding, id).Scan(&found)
+	err := r.h.j.db.QueryRowContext(ctx, "SELECT 1 FROM dvc_delivery WHERE binding=? AND operation=?", r.binding, id).Scan(&found)
 	if err == sql.ErrNoRows {
 		return failure("operation_not_found")
 	}
 	if err != nil {
 		return failure("operation_store_unavailable")
 	}
-	v, e := r.h.j.snapshot(r.name, id)
+	v, e := r.h.j.snapshotContext(ctx, r.name, id)
 	if e != nil {
 		return failure("operation_store_unavailable")
 	}
@@ -140,7 +149,7 @@ func (r *dvcRoute) invoke(ctx context.Context, name string, args object) object 
 		row := r.statusLocked()
 		forms := []object{}
 		if r.active != nil {
-			f := object{"fresh": true}
+			f := object{"fresh": row["form_contact"].(object)["state"] == "fresh", "version_known": r.active.monitorFields["epf_version"] != nil}
 			for k, v := range r.active.monitorFields {
 				f[k] = v
 			}
@@ -162,13 +171,13 @@ func (r *dvcRoute) invoke(ctx context.Context, name string, args object) object 
 		if !dvcUUID(id) || len(args) != 1 {
 			return failure("operation_not_found")
 		}
-		out := r.snapshot(id)
+		out := r.snapshotContext(ctx, id)
 		if out["error"] == "operation_not_found" {
-			j := r.linkedLocalJournal()
+			j := r.linkedLocalJournalContext(ctx)
 			if j == nil {
 				return out
 			}
-			local, err := j.snapshot(r.name, id)
+			local, err := j.snapshotContext(ctx, r.name, id)
 			if err != nil {
 				return failure("operation_store_unavailable")
 			}
@@ -197,6 +206,7 @@ func (r *dvcRoute) invoke(ctx context.Context, name string, args object) object 
 		name = "execute_code"
 	}
 	key := uuid.NewString()
+	_, explicitKey := args["request_id"]
 	if v, ok := args["request_id"]; ok {
 		key, _ = v.(string)
 		delete(args, "request_id")
@@ -206,9 +216,38 @@ func (r *dvcRoute) invoke(ctx context.Context, name string, args object) object 
 	} else if name == "get_operation_by_request_id" {
 		return failure("invalid_request_id")
 	}
+	// The first journal lookup consumes both the queue budget and the start
+	// budget. Only an explicit key gets a separate lookup while the route is
+	// occupied. That slot never promotes itself to a dispatch.
+	lookupCtx := ctx
+	var original *dvcSession
+	var startDeadline time.Time
+	var mayDispatch bool
+	if name != "get_operation_by_request_id" {
+		start := time.Now()
+		startDeadline = start.Add(startBudget)
+		mayDispatch = r.occupied.CompareAndSwap(false, true)
+		if mayDispatch {
+			defer r.occupied.Store(false)
+			r.mu.Lock()
+			original = r.active
+			r.mu.Unlock()
+		} else {
+			if !explicitKey || !r.retryLookup.CompareAndSwap(false, true) {
+				return failure("channel_busy")
+			}
+			defer r.retryLookup.Store(false)
+		}
+		var stop context.CancelFunc
+		lookupCtx, stop = context.WithDeadline(ctx, start.Add(admissionWait))
+		defer stop()
+	}
 	var prior, fp string
-	err := r.h.j.db.QueryRow("SELECT id,fingerprint FROM operations JOIN dvc_delivery ON operation=id WHERE channel=? AND binding=? AND request_key=?", r.name, r.binding, key).Scan(&prior, &fp)
+	err := r.h.j.db.QueryRowContext(lookupCtx, "SELECT id,fingerprint FROM operations JOIN dvc_delivery ON operation=id WHERE channel=? AND binding=? AND request_key=?", r.name, r.binding, key).Scan(&prior, &fp)
 	if err != nil && err != sql.ErrNoRows {
+		if lookupCtx.Err() != nil {
+			return failure(admissionFailure(ctx, "channel_busy"))
+		}
 		return failure("operation_store_unavailable")
 	}
 	if name == "get_operation_by_request_id" {
@@ -216,11 +255,11 @@ func (r *dvcRoute) invoke(ctx context.Context, name string, args object) object 
 			return failure("invalid_params")
 		}
 		if prior == "" {
-			if out := r.localRetry(key, nil, true); out != nil {
+			if out := r.localRetry(lookupCtx, key, nil, true); out != nil {
 				return out
 			}
 		}
-		return r.snapshot(prior)
+		return r.snapshotContext(lookupCtx, prior)
 	}
 	if !operation && name != "execute_query" && name != "get_metadata" {
 		return failure("tool_unavailable")
@@ -248,7 +287,8 @@ func (r *dvcRoute) invoke(ctx context.Context, name string, args object) object 
 		if fp != fingerprint {
 			return failure("request_conflict")
 		}
-		v := r.snapshot(prior)
+		traceFrom(ctx).event(callEvent{Stage: "reused"})
+		v := r.snapshotContext(lookupCtx, prior)
 		if operation {
 			return v
 		}
@@ -264,20 +304,22 @@ func (r *dvcRoute) invoke(ctx context.Context, name string, args object) object 
 		return v
 	}
 	if operation {
-		if out := r.localRetry(key, args, false); out != nil {
+		if out := r.localRetry(lookupCtx, key, args, false); out != nil {
+			if out["success"] == true {
+				traceFrom(ctx).event(callEvent{Stage: "reused"})
+			}
 			return out
 		}
 	}
-	if !r.occupied.CompareAndSwap(false, true) {
-		return failure("channel_busy")
+	if !mayDispatch || lookupCtx.Err() != nil {
+		return failure(admissionFailure(ctx, "channel_busy"))
 	}
-	defer r.occupied.Store(false)
 	r.mu.Lock()
 	s := r.active
 	ready := r.ready
 	reason := r.reason
 	r.mu.Unlock()
-	if s == nil || s.lease != nil && !s.lease.current() {
+	if s == nil || s != original || s.lease != nil && !s.lease.current() {
 		return failure("consumer_unavailable")
 	}
 	if !ready && reason != "channel_busy" {
@@ -286,40 +328,40 @@ func (r *dvcRoute) invoke(ctx context.Context, name string, args object) object 
 	if !slices.Contains(s.tools, name) {
 		return failure("tool_unavailable")
 	}
-	ctx, cancel := context.WithTimeout(ctx, 180*time.Second)
+	ctx, cancel := context.WithDeadline(ctx, startDeadline)
 	defer cancel()
 	id := uuid.NewString()
 	c := &dvcCall{key: dvcKey{id, uuid.NewString(), s.gen, fingerprint}, ctx: ctx, request: key, tool: name, done: make(chan object, 1)}
+	c.internalRead = !explicitKey && !operation
 	if operation {
 		c.reserved = make(chan string, 1)
 	}
 	j := job{id: id, tool: name, args: args, journal: r.h.j}
-	deadline, _ := ctx.Deadline()
+	c.deadline = startDeadline
+	// Encode the invariant part once. Append the remaining start budget at
+	// dispatch, after the channel wait and durable reservation.
 	c.command, err = json.Marshal(struct {
 		Generation string `json:"generation"`
 		dvcKey
-		Job   object `json:"job"`
-		Start int64  `json:"start_ms"`
-	}{s.gen, c.key, j.wire(), max(1, time.Until(deadline).Milliseconds())})
-	if err != nil || len(c.command) > s.w.lim.Request {
+		Job object `json:"job"`
+	}{s.gen, c.key, j.wire()})
+	if err != nil || len(c.command)+len(`,"start_ms":180000`) > s.w.lim.Request {
 		return failure("message_too_large")
 	}
-	wait := time.NewTimer(5 * time.Second)
-	defer wait.Stop()
 	select {
 	case <-ctx.Done():
 		return failure("timeout")
 	case <-s.stopped:
 		return failure("consumer_unavailable")
-	case <-wait.C:
-		return failure("channel_busy")
+	case <-lookupCtx.Done():
+		return failure(admissionFailure(ctx, "channel_busy"))
 	case s.submit <- c:
 	}
 	if operation {
 		// Once the session accepts the submission it always reports the
 		// reservation before doing I/O. Disconnecting the SDK only ends its wait.
 		if reason := <-c.reserved; reason != "" {
-			return failure(reason)
+			return dvcRefusal(reason)
 		}
 		if waitMS > 0 {
 			timer := time.NewTimer(time.Duration(waitMS) * time.Millisecond)
@@ -351,6 +393,10 @@ func (r *dvcRoute) invoke(ctx context.Context, name string, args object) object 
 	code := "consumer_unavailable"
 	if ctx.Err() != nil {
 		code = "timeout"
+	}
+	if c.internalRead && !r.protectRead(c) {
+		// The generated key is not usable until the promotion has committed.
+		return failure("operation_store_unavailable")
 	}
 	return object{"success": false, "error": code, "operation_id": id, "request_id": key, "status": state["status"]}
 }

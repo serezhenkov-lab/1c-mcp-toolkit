@@ -13,6 +13,7 @@ import (
 // Only allow-listed metadata crosses the asynchronous boundary. Never enqueue
 // SDK requests, result maps, caller-supplied keys, error strings or closures.
 type callEvent struct {
+	operationView
 	sourceConnection                        string
 	sourceKey                               string
 	ID, Channel, Tool, Transport            string
@@ -75,7 +76,15 @@ func classify(out object) (string, string) {
 		return "error", "invalid_params"
 	}
 	switch code {
-	case "delivery_unknown", "connection_lost":
+	case "operation_quota_exceeded":
+		switch reason, _ := out["reason"].(string); reason {
+		case "active_limit", "payload_limit", "key_limit", "page_reserve", "sqlite_full", "completion_reserve", "channel_read_limit":
+			return "error", reason
+		}
+		return "error", code
+	case "channel_queue_full", "start_deadline_exceeded", "result_storage_quota", "result_serialization_failed", "result_expired":
+		return "error", code
+	case "delivery_unknown", "connection_lost", "reconciled_unknown":
 		return "unknown", code
 	case "mode_deny", "user_declined", "approval_stale":
 		return "denied", code
@@ -101,6 +110,27 @@ func receiptEvent(body object) callEvent {
 	if n, ok := integer(body["execution_ms"]); ok && n >= 0 && n <= 86400000 {
 		e.Execution = &n
 	}
+	return e
+}
+
+// Only a validated journal commit may produce a summary. Responses to
+// untracked calls can contain arbitrary user fields with the same names.
+func committedReceipt(body object, tracked bool) callEvent {
+	e := receiptEvent(body)
+	if !tracked {
+		return e
+	}
+	if reason, _ := body["error"].(string); body["success"] == false && body["result_available"] == false && (reason == "result_storage_quota" || reason == "message_too_large" || reason == "result_serialization_failed") {
+		v := projectOperation(body)
+		if v.ExecutionOutcome != "" {
+			e.operationView = operationView{ExecutionOutcome: v.ExecutionOutcome, ResultAvailable: new(bool), DeliveryStatus: "summary_only", ResultReason: reason}
+		}
+		return e
+	}
+	// A confirmed receipt describes the committed body at receipt time.
+	// An exact expiry and current availability come from a journal snapshot.
+	e.DeliveryStatus = "stored"
+	e.ExecutionOutcome = executionOutcome(body)
 	return e
 }
 func (m *proxyMonitor) observe(ctx context.Context, channel string, route *dvcRoute, req *mcp.CallToolRequest, index map[string]*definition, next mcp.MethodHandler) (result mcp.Result, err error) {
@@ -133,6 +163,7 @@ func (m *proxyMonitor) observe(ctx context.Context, channel string, route *dvcRo
 			if name == "execute_code_operation" || name == "get_operation" || name == "get_operation_by_request_id" {
 				if id, _ := out["operation_id"].(string); canonical(id) {
 					e.Operation = id
+					e.operationView = projectOperation(out)
 					switch out["status"] {
 					case "queued", "running", "awaiting_approval", "succeeded", "failed", "unknown", "rejected", "result_expired":
 						e.OperationState = out["status"].(string)
@@ -159,7 +190,50 @@ func (m *proxyMonitor) observe(ctx context.Context, channel string, route *dvcRo
 	return next(context.WithValue(ctx, traceKey{}, t), "tools/call", req)
 }
 
+// Only the finite vocabulary of the operation contract is persisted.
+// Metadata on the MCP lookup must never turn a lookup success into proof
+// of command execution, or a missing result into permission to retry.
+type operationView struct {
+	AckPending       bool    `json:",omitempty"`
+	ExecutionOutcome string  `json:",omitempty"`
+	DeliveryStatus   string  `json:",omitempty"`
+	ResultAvailable  *bool   `json:",omitempty"`
+	ResultReason     string  `json:",omitempty"`
+	ResultExpiresAt  float64 `json:",omitempty"`
+}
+
+func projectOperation(out object) operationView {
+	v := operationView{AckPending: out["ack_pending"] == true}
+	switch state, _ := out["execution_outcome"].(string); state {
+	case "succeeded", "failed", "rejected", "unknown", "not_dispatched":
+		v.ExecutionOutcome = state
+	}
+	switch stage, _ := out["delivery_status"].(string); stage {
+	case "stored", "summary_only", "expired", "pending", "not_dispatched", "reconciled":
+		v.DeliveryStatus = stage
+	}
+	if available, ok := out["result_available"].(bool); ok {
+		v.ResultAvailable = &available
+	}
+	switch reason, _ := out["result_unavailable_reason"].(string); reason {
+	case "message_too_large", "result_storage_quota", "result_serialization_failed", "result_expired", "start_deadline_exceeded", "not_dispatched", "reconciled_unknown":
+		v.ResultReason = reason
+	}
+	if at, ok := out["result_expires_at"].(float64); ok && at > 0 {
+		v.ResultExpiresAt = at
+	}
+	return v
+}
+
+func (v *operationView) expire(now time.Time) {
+	if v.ResultExpiresAt > 0 && v.DeliveryStatus == "stored" && float64(now.UnixMilli())/1000 >= v.ResultExpiresAt {
+		v.DeliveryStatus, v.ResultReason = "expired", "result_expired"
+		v.ResultAvailable = new(bool)
+	}
+}
+
 type callRecord struct {
+	operationView
 	ID, Channel, Tool, Transport            string
 	Info                                    channelInfo
 	Start                                   time.Time
@@ -182,6 +256,9 @@ func (r *callRecord) apply(e callEvent) {
 	}
 	if e.Operation != "" {
 		r.Operation, r.OperationState = e.Operation, e.OperationState
+	}
+	if e.DeliveryStatus != "" && (r.DeliveryStatus == "" || r.DeliveryStatus == "pending" || e.DeliveryStatus != "pending" && e.ResultAvailable != nil) {
+		r.operationView = e.operationView
 	}
 	if e.Stage != "" {
 		r.Times[e.Stage] = e.At
@@ -223,6 +300,7 @@ func (r *callRecord) apply(e callEvent) {
 	}
 	if e.Stage == "delivery_unknown" && r.Operation != "" {
 		r.OperationState = "unknown"
+		r.operationView = operationView{ExecutionOutcome: "unknown", DeliveryStatus: "pending", ResultAvailable: new(bool)}
 	}
 	if e.Stage == "withdrawn" && r.Operation != "" {
 		r.OperationState = "failed"
@@ -232,5 +310,8 @@ func (r *callRecord) apply(e callEvent) {
 	}
 	if r.Operation != "" && r.Receipt != "" {
 		r.OperationState = map[string]string{"success": "succeeded", "error": "failed", "denied": "rejected", "unknown": "unknown", "cancelled": "cancelled"}[r.Receipt]
+		if r.ExecutionOutcome != "" && r.DeliveryStatus == "summary_only" {
+			r.OperationState = r.ExecutionOutcome
+		}
 	}
 }

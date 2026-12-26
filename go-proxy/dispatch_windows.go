@@ -132,11 +132,36 @@ func (l *lane) dispatch(ctx context.Context, cmd *job, move func(context.Context
 	}
 	cmd.trace.event(callEvent{Session: filepath.Base(l.directory), Stage: "intent"})
 	path := filepath.Join(l.directory, cmd.id+".request.json")
-	if err = move(ctx, temp, path); err != nil {
+	l.mutex.Lock()
+	eligible := cmd.epoch == l.epoch && !l.retired && !l.parked && l.targetPresentLocked(cmd, time.Now())
+	l.mutex.Unlock()
+	if !eligible {
+		err = context.Canceled
+	} else {
+		err = move(ctx, temp, path)
+	}
+	if err != nil {
 		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
-			// Only moveRequest's pre-rename context check returns these errors.
-			if e := requireTransition(l.files.db.Exec(`UPDATE file_dispatch SET state='cancelled',cleaned=1,updated=unixepoch()
+			// These errors are possible only before the executable rename.
+			tx, e := l.files.db.Begin()
+			if e != nil {
+				return e
+			}
+			defer tx.Rollback()
+			if e = requireTransition(tx.Exec(`UPDATE file_dispatch SET state='cancelled',cleaned=1,updated=unixepoch()
 				WHERE channel=? AND session=? AND id=? AND state='intent'`, l.name, filepath.Base(l.directory), cmd.id)); e != nil {
+				return e
+			}
+			if cmd.journal != nil {
+				why := "not_dispatched"
+				if errors.Is(err, context.DeadlineExceeded) {
+					why = startExpired
+				}
+				if e = requireTransition(tx.Exec("UPDATE operations SET state='failed',error_code=?,reserve_bytes=0,updated=unixepoch('subsec') WHERE id=? AND state='running'", why, cmd.id)); e != nil {
+					return e
+				}
+			}
+			if e = tx.Commit(); e != nil {
 				return e
 			}
 		}

@@ -23,6 +23,7 @@ type channelAction struct {
 	// revision instead of reading dvcSession.current from an HTTP goroutine.
 	dvcVersionLocked func(*dvcRoute) (string, bool)
 	dvcResetLocked   func(*dvcRoute) bool
+	dvcReviewLocked  func(*dvcRoute, string) bool
 }
 
 type actionTarget struct {
@@ -81,6 +82,7 @@ type commandVersion struct {
 	Epoch           uint64
 }
 type actionState struct {
+	Operation                             string
 	RouteGeneration                       uint64
 	Database, FileVersion, Session, Label string
 	Dynamic, File                         bool
@@ -101,6 +103,12 @@ type actionPreview struct {
 func (m *proxyMonitor) stateLocked(t actionTarget, action string, now time.Time) (actionState, bool) {
 	if r := t.route; r != nil {
 		a := m.actions[action]
+		if action == "reconcile" && a.dvcReviewLocked != nil && r.active == nil {
+			id := r.reviewableLocked()
+			// Keep the protected binding in the one-time server-side preview.
+			// The operator receives only the operation ID and local label.
+			return actionState{Session: r.binding, RouteGeneration: r.revision, Operation: id, Label: m.databaseLabels[r.db]}, dvcUUID(id)
+		}
 		if action != "reset" || a.dvcResetLocked == nil || a.dvcVersionLocked == nil {
 			return actionState{}, false
 		}
@@ -186,10 +194,18 @@ func (m *proxyMonitor) manage(w http.ResponseWriter, r *http.Request, action str
 	var req struct {
 		Channel      string
 		Confirmation string
+		Operation    string `json:"operation_id"`
+		Stopped      bool   `json:"execution_stopped"`
+		Verified     bool   `json:"data_verified"`
+		Unknown      bool   `json:"outcome_unknown"`
 	}
 	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 2048))
 	dec.DisallowUnknownFields()
 	if dec.Decode(&req) != nil || dec.Decode(new(any)) != io.EOF || req.Channel == "" {
+		w.WriteHeader(400)
+		return
+	}
+	if (action != "reconcile" || req.Confirmation == "") && (req.Operation != "" || req.Stopped || req.Verified || req.Unknown) {
 		w.WriteHeader(400)
 		return
 	}
@@ -206,6 +222,11 @@ func (m *proxyMonitor) manage(w http.ResponseWriter, r *http.Request, action str
 			w.WriteHeader(404)
 			return
 		}
+	} else if action == "reconcile" {
+		if a.dvcReviewLocked == nil {
+			w.WriteHeader(404)
+			return
+		}
 	} else if action != "reset" || a.dvcResetLocked == nil || a.dvcVersionLocked == nil {
 		w.WriteHeader(404)
 		return
@@ -218,6 +239,10 @@ func (m *proxyMonitor) manage(w http.ResponseWriter, r *http.Request, action str
 		token, state, code := m.preview(r, target, action)
 		if code != 200 {
 			w.WriteHeader(code)
+			return
+		}
+		if action == "reconcile" {
+			writeJSON(w, 200, object{"confirmation": token, "channel": req.Channel, "database_label": state.Label, "operation_id": state.Operation})
 			return
 		}
 		writeJSON(w, 200, object{"confirmation": token, "channel": req.Channel, "database_label": state.Label, "database_id": state.Database,
@@ -236,6 +261,10 @@ func (m *proxyMonitor) manage(w http.ResponseWriter, r *http.Request, action str
 		return
 	}
 	if !found || p.target != target || p.action != action || p.channel != req.Channel || !time.Now().Before(p.expires) {
+		w.WriteHeader(409)
+		return
+	}
+	if action == "reconcile" && (!req.Stopped || !req.Verified || !req.Unknown || req.Operation != p.state.Operation) {
 		w.WriteHeader(409)
 		return
 	}
@@ -273,7 +302,7 @@ func (m *proxyMonitor) preview(r *http.Request, l actionTarget, action string) (
 	if !m.authorizedLocked(r) {
 		return "", actionState{}, 401
 	}
-	if info, ok := m.visible()[l.channelName()]; !ok || info.dvc != l.route {
+	if info, ok := m.visible()[l.channelName()]; !ok || info.obsolete || info.dvc != l.route {
 		return "", actionState{}, 404
 	}
 	for id, p := range m.previews {
@@ -322,7 +351,7 @@ func (m *proxyMonitor) admit(r *http.Request, p actionPreview) (int, string) {
 			return 401, "expired"
 		}
 		info, visible := m.visible()[p.channel]
-		if !m.canManage() || !visible || info.dvc != l.route {
+		if !m.canManage() || !visible || info.obsolete || info.dvc != l.route {
 			return 403, "denied"
 		}
 		now := time.Now()
@@ -332,6 +361,12 @@ func (m *proxyMonitor) admit(r *http.Request, p actionPreview) (int, string) {
 			return 409, "stale"
 		}
 		if l.route != nil {
+			if p.action == "reconcile" {
+				if !m.actions[p.action].dvcReviewLocked(l.route, s.Operation) {
+					return 409, "rejected"
+				}
+				return 200, "reviewed"
+			}
 			if !m.actions[p.action].dvcResetLocked(l.route) {
 				return 409, "rejected"
 			}

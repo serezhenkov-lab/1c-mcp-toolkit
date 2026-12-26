@@ -18,6 +18,7 @@ import (
 )
 
 type journal struct {
+	dvc              bool
 	cross            *channelOperations
 	db               *sql.DB
 	lock             *os.File
@@ -44,13 +45,19 @@ func openJournal(path string) (*journal, error) {
 	}
 	db.SetMaxOpenConns(1)
 	j := &journal{db: db, lock: l, interval: defaultCleanupInterval, sample: make(chan struct{}, 1), pressure: make(chan struct{}, 1)}
-	_, err = db.Exec(`PRAGMA synchronous=FULL; PRAGMA journal_mode=DELETE; PRAGMA max_page_count=32768;
+	// Give a concurrent read-only inspector time to release a short read lock
+	// before declaring a durable transition lost. Never wait past a long lock.
+	_, err = db.Exec(`PRAGMA busy_timeout=500; PRAGMA synchronous=FULL; PRAGMA journal_mode=DELETE; PRAGMA max_page_count=32768;
     CREATE TABLE IF NOT EXISTS operations (
     id TEXT PRIMARY KEY, channel TEXT NOT NULL, request_key TEXT NOT NULL, fingerprint TEXT NOT NULL,
     tool TEXT NOT NULL, state TEXT NOT NULL, created REAL NOT NULL, updated REAL NOT NULL, expires REAL,
     result TEXT, result_bytes INTEGER NOT NULL DEFAULT 0,error_code TEXT,UNIQUE(channel,request_key));`)
 	if err == nil {
-		for _, col := range []struct{ name, sqlType string }{{"event_seq", "INTEGER NOT NULL DEFAULT 0"}, {"context", "TEXT"}, {"progress", "TEXT"}, {"progress_bytes", "INTEGER NOT NULL DEFAULT 0"}} {
+		for _, col := range []struct{ name, sqlType string }{
+			{"event_seq", "INTEGER NOT NULL DEFAULT 0"}, {"context", "TEXT"}, {"progress", "TEXT"}, {"progress_bytes", "INTEGER NOT NULL DEFAULT 0"},
+			{"execution_outcome", "TEXT"}, {"rejection_reason", "TEXT"}, {"reserve_bytes", "INTEGER NOT NULL DEFAULT 0"},
+			{"short_allowed", "INTEGER NOT NULL DEFAULT 0"}, {"internal_read", "INTEGER NOT NULL DEFAULT 0"}, {"ack_pending", "INTEGER NOT NULL DEFAULT 0"},
+		} {
 			var count int
 			err = db.QueryRow("SELECT count(*) FROM pragma_table_info('operations') WHERE name=?", col.name).Scan(&count)
 			if err != nil {
@@ -77,7 +84,7 @@ func openJournal(path string) (*journal, error) {
 		_, err = db.Exec(retentionSchema)
 	}
 	if err == nil {
-		_, err = db.Exec("UPDATE operations SET state='unknown',error_code='executor_restarted',updated=unixepoch('subsec') WHERE state IN ('queued','running','awaiting_approval')")
+		err = j.recoverReservations()
 	}
 	if err != nil {
 		j.close()
@@ -87,20 +94,54 @@ func openJournal(path string) (*journal, error) {
 }
 func (j *journal) close() { j.db.Close(); j.lock.Close() }
 
+// An old HTTP executor has no durable receipt. A restart ends its delivery
+// window, but must never free the request key or erase the uncertain outcome.
+func (j *journal) recoverReservations() error {
+	tx, err := j.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	var dvc bool
+	if err = tx.QueryRow("SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='dvc_delivery')").Scan(&dvc); err != nil {
+		return err
+	}
+	if _, err = tx.Exec("UPDATE operations SET state='unknown',error_code='executor_restarted',updated=unixepoch('subsec') WHERE state IN ('queued','running','awaiting_approval')"); err != nil {
+		return err
+	}
+	if !dvc {
+		_, err = tx.Exec(`UPDATE operations SET reserve_bytes=0 WHERE reserve_bytes>0 AND state='unknown'
+		 AND NOT EXISTS (SELECT 1 FROM http_delivery WHERE operation=operations.id)
+		 AND NOT EXISTS (SELECT 1 FROM file_dispatch WHERE operation_id=operations.id)`)
+		if err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
 func (j *journal) snapshot(channel, id string) (object, error) {
+	return j.snapshotContext(context.Background(), channel, id)
+}
+
+func (j *journal) snapshotContext(ctx context.Context, channel, id string) (object, error) {
 	// Never require a write to read a known key, even when SQLite is full.
 	var expired bool
 	var key, state string
 	var created, updated float64
 	var expires sql.NullFloat64
-	var errmsg, result, progress, storedContext sql.NullString
+	var errmsg, result, progress, storedContext, outcome, rejection sql.NullString
+	var internal, ackPending bool
 	var seq int
-	err := j.db.QueryRow("SELECT request_key,state,created,updated,expires,error_code,result,progress,event_seq,context,"+expiredResult+" FROM operations WHERE channel=? AND id=?", channel, id).Scan(&key, &state, &created, &updated, &expires, &errmsg, &result, &progress, &seq, &storedContext, &expired)
+	err := j.db.QueryRowContext(ctx, "SELECT request_key,state,created,updated,expires,error_code,result,progress,event_seq,context,execution_outcome,rejection_reason,internal_read,ack_pending,"+expiredResult+" FROM operations WHERE channel=? AND id=?", channel, id).Scan(&key, &state, &created, &updated, &expires, &errmsg, &result, &progress, &seq, &storedContext, &outcome, &rejection, &internal, &ackPending, &expired)
 	if errors.Is(err, sql.ErrNoRows) {
 		return object{"success": false, "error": "operation_not_found"}, nil
 	}
 	if err != nil {
 		return nil, err
+	}
+	if !outcome.Valid && (state == "succeeded" || state == "failed" || state == "rejected") {
+		outcome.String = state
 	}
 	if expired {
 		state = "result_expired"
@@ -121,8 +162,13 @@ func (j *journal) snapshot(channel, id string) (object, error) {
 		if err := dec.Decode(&data); err != nil {
 			return nil, err
 		}
+		delete(data, "id") // the DVC wire body includes the transport identifier
 		out["result"] = data
 	}
+	if internal {
+		delete(out, "request_id")
+	}
+	receiptFields(out, outcome.String, rejection.String, ackPending)
 	if progress.Valid {
 		var p object
 		if err = json.Unmarshal([]byte(progress.String), &p); err != nil || p == nil {
@@ -183,21 +229,25 @@ type lookupArgs struct {
 }
 
 func (j *journal) reserve(l *lane, a lookupArgs, denial string, opContext object) (id string, created bool, err error) {
+	return j.reserveContext(context.Background(), l, a, denial, opContext)
+}
+
+func (j *journal) reserveContext(ctx context.Context, l *lane, a lookupArgs, denial string, opContext object) (id string, created bool, err error) {
 	if j.cross != nil {
-		unlock, why := j.cross.guard(l.name, a.RequestID, j.cross.hub.j)
+		unlock, why := j.cross.guard(ctx, l.name, a.RequestID, j.cross.hub.j)
 		defer unlock()
 		if why != "" {
 			return "", false, errors.New(why)
 		}
 	}
-	tx, err := j.db.Begin()
+	tx, err := j.db.BeginTx(ctx, nil)
 	if err != nil {
 		return "", false, err
 	}
 	defer tx.Rollback()
 	digest := localCodeFingerprint(a.Code, a.ExecutionContext)
 	var previous string
-	err = tx.QueryRow("SELECT id,fingerprint FROM operations WHERE channel=? AND request_key=?", l.name, a.RequestID).Scan(&id, &previous)
+	err = tx.QueryRowContext(ctx, "SELECT id,fingerprint FROM operations WHERE channel=? AND request_key=?", l.name, a.RequestID).Scan(&id, &previous)
 	if err == nil {
 		if previous != digest {
 			return "", false, errors.New("request_conflict")
@@ -226,7 +276,7 @@ func (j *journal) reserve(l *lane, a lookupArgs, denial string, opContext object
 	}
 	id = uuid.NewString()
 	info, _ := json.Marshal(opContext)
-	_, err = tx.Exec("INSERT INTO operations(id,channel,request_key,fingerprint,tool,state,created,updated,context) VALUES (?,?,?,?,'execute_code','queued',unixepoch('subsec'),unixepoch('subsec'),?)", id, l.name, a.RequestID, digest, string(info))
+	_, err = tx.ExecContext(ctx, "INSERT INTO operations(id,channel,request_key,fingerprint,tool,state,created,updated,context,reserve_bytes) VALUES (?,?,?,?,'execute_code','queued',unixepoch('subsec'),unixepoch('subsec'),?,?)", id, l.name, a.RequestID, digest, string(info), resultLimit)
 	if err != nil {
 		return "", false, err
 	}
@@ -237,11 +287,43 @@ func (j *journal) submit(ctx context.Context, l *lane, a lookupArgs) (object, er
 	if n := utf8.RuneCountInString(a.RequestID); n < 1 || n > 128 {
 		return failure("invalid_request_id"), nil
 	}
-	if prior := protectedRetry(ctx, l.name, a); prior != nil {
+	// Account for the caller and pin its intended form before looking in
+	// either journal. A single bounded overflow lookup may reuse an existing
+	// key but cannot become a new command, even if the queue clears meanwhile.
+	cmd := &job{trace: traceFrom(ctx), tool: "execute_code", args: object{"code": a.Code, "execution_context": a.ExecutionContext}, journal: j, done: make(chan object, 1)}
+	denial := l.admit(cmd)
+	until := cmd.deadline
+	if denial != "" {
+		if !l.retryLookup.CompareAndSwap(false, true) {
+			return failure(denial), nil
+		}
+		defer l.retryLookup.Store(false)
+		until = time.Now().Add(admissionWait)
+	}
+	admission, stop := context.WithDeadline(ctx, until)
+	defer stop()
+	release := func() {
+		l.mutex.Lock()
+		l.releaseAdmissionLocked(cmd)
+		l.mutex.Unlock()
+	}
+	if prior := protectedRetry(admission, l.name, a); prior != nil {
+		release()
+		if admission.Err() != nil {
+			return failure(admissionFailure(ctx, denial)), nil
+		}
+		if prior["success"] == true {
+			traceFrom(ctx).event(callEvent{Stage: "reused"})
+		}
 		return prior, nil
 	}
-	epoch, denial := l.permission("execute_code", object{"execution_context": a.ExecutionContext})
-	id, created, err := j.reserve(l, a, denial, l.operationContext(a.ExecutionContext))
+	id, created, err := j.reserveContext(admission, l, a, denial, l.operationContext(a.ExecutionContext))
+	if err != nil || !created {
+		release()
+		if admission.Err() != nil {
+			return failure(admissionFailure(ctx, denial)), nil
+		}
+	}
 	if err != nil {
 		var sqliteErr interface{ Code() int }
 		if errors.As(err, &sqliteErr) && sqliteErr.Code()&255 == 13 { // SQLITE_FULL
@@ -254,21 +336,30 @@ func (j *journal) submit(ctx context.Context, l *lane, a lookupArgs) (object, er
 			return object{"success": false, "error": quota.Error(), "reason": quota.reason}, nil
 		}
 		switch err.Error() {
-		case "reconciliation_required", "operation_store_unavailable", "file_channel_blocked", "file_channel_read_only", "request_conflict", "consumer_unavailable", "tool_unavailable", "client_context_unavailable":
+		case queueFull, "consumer_changed", "reconciliation_required", "operation_store_unavailable", "file_channel_blocked", "file_channel_read_only", "request_conflict", "consumer_unavailable", "tool_unavailable", "client_context_unavailable":
 			l.refused("", err.Error())
 			return failure(err.Error()), nil
 		}
 		return nil, err
 	}
-	if created {
+	if !created {
+		cmd.trace.event(callEvent{Stage: "reused"})
+		return j.snapshotContext(admission, l.name, id)
+	} else {
 		done := make(chan struct{})
-		cmd := &job{trace: traceFrom(ctx), epoch: epoch, id: id, tool: "execute_code", args: object{"code": a.Code, "execution_context": a.ExecutionContext}, journal: j, done: make(chan object, 1)}
+		cmd.id = id
 		go func() {
 			defer close(done)
 			// Client cancellation only ends the status wait. The accepted command is owned by the proxy.
-			reply, sendErr := l.send(l.ctx, cmd)
+			startCtx, cancel := context.WithDeadline(l.ctx, cmd.deadline)
+			defer cancel()
+			reply, sendErr := l.send(startCtx, cmd)
+			if errors.Is(sendErr, context.DeadlineExceeded) || reply["error"] == startExpired {
+				j.db.Exec("UPDATE operations SET state='failed',error_code=?,reserve_bytes=0,updated=unixepoch('subsec') WHERE id=? AND state='queued'", startExpired, id)
+				return
+			}
 			if sendErr != nil || reply["error"] == "reconciliation_required" || reply["error"] == "consumer_unavailable" || reply["error"] == "file_channel_read_only" || reply["error"] == "consumer_changed" || reply["error"] == "file_channel_blocked" || reply["error"] == "operation_store_unavailable" {
-				j.db.Exec("UPDATE operations SET state='failed',error_code='not_dispatched',updated=unixepoch('subsec') WHERE id=? AND state='queued'", id)
+				j.db.Exec("UPDATE operations SET state='failed',error_code='not_dispatched',reserve_bytes=0,updated=unixepoch('subsec') WHERE id=? AND state='queued'", id)
 				j.abandon(id, "delivery_unknown")
 			}
 		}()
@@ -311,39 +402,9 @@ func (j *journal) finish(id string, out object) error {
 		return err
 	}
 	defer tx.Rollback()
-	if err := finishOperation(tx, id, out); err != nil {
-		return err
-	}
-	return tx.Commit()
-}
-
-func finishOperation(tx *sql.Tx, id string, out object) error {
-	state := "failed"
-	if out["success"] == true {
-		state = "succeeded"
-	}
-	if out["lifecycle_outcome"] == "unknown" {
-		state = "unknown"
-	}
-	if out["success"] == false && out["lifecycle_outcome"] == "rejected" {
-		switch out["rejection_reason"] {
-		case "mode_deny", "user_declined", "approval_stale":
-			state = "rejected"
-		}
-	}
-	raw, err := json.Marshal(out)
+	summary, err := finishOperation(tx, id, out)
 	if err != nil {
 		return err
 	}
-	var size int
-	if err = tx.QueryRow("SELECT COALESCE(SUM(result_bytes+progress_bytes),0) FROM operations WHERE "+livePayload+" AND id<>?", id).Scan(&size); err != nil {
-		return err
-	}
-	var result sql.Result
-	if len(raw) > 4<<20 || size+len(raw) > payloadLimit {
-		result, err = tx.Exec("UPDATE operations SET state='unknown',error_code='result_storage_quota',updated=unixepoch('subsec') WHERE id=? AND state IN ('running','awaiting_approval')", id)
-	} else {
-		result, err = tx.Exec("UPDATE operations SET state=?,result=?,result_bytes=?,updated=unixepoch('subsec'),expires=unixepoch('subsec')+86400,error_code=NULL,progress=NULL,progress_bytes=0 WHERE id=? AND state IN ('running','awaiting_approval')", state, string(raw), len(raw), id)
-	}
-	return requireTransition(result, err)
+	return commitReceipt(tx, out, summary)
 }

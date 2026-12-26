@@ -20,6 +20,7 @@ func (h *dvcHub) connectMonitor(m *proxyMonitor) {
 		defer h.registry.mu.Unlock()
 	}
 	h.monitor = m
+	m.rdpJournal = h.j
 	for _, r := range h.routes {
 		m.includeDVC(r)
 	}
@@ -64,6 +65,7 @@ func (r *dvcRoute) monitorSnapshot(detail bool) object {
 	}
 	row := object{"transport": "rdp_dvc", "registration": "bound", "version": 1, "link": r.linkLocked(),
 		"can_dispatch": r.ready, "stage": r.stage, "reason": r.reason, "action": action}
+	r.readinessLocked(row, time.Now())
 	if r.active != nil {
 		registrationTime(row, r.active.registered, time.Now())
 		build, _ := r.active.monitorFields["epf_version"].(string)
@@ -88,6 +90,22 @@ func (r *dvcRoute) contact(at time.Time) {
 	r.mu.Lock()
 	r.seen = at
 	r.mu.Unlock()
+}
+
+// Only receipt of Ready completes reconciliation. The review itself must
+// not update the original command: normal Resume can still deliver a result.
+func (r *dvcRoute) recordReconciled(id string) {
+	m := r.h.monitor
+	if m == nil {
+		return
+	}
+	c := m.visible()[r.name]
+	if c.dvc != r || c.obsolete {
+		return
+	}
+	m.history.enqueue(callEvent{Channel: r.name, sourceKey: c.storageKey(r.name), Job: id, Stage: "reconciled",
+		Operation: id, OperationState: "unknown", operationView: operationView{
+			ExecutionOutcome: "unknown", DeliveryStatus: "reconciled", ResultReason: "reconciled_unknown", ResultAvailable: new(bool)}})
 }
 
 // Correlate a resumed result to its original submission, even after a proxy

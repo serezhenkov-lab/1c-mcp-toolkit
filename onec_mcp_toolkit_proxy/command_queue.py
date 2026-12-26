@@ -597,11 +597,6 @@ class ChannelCommandQueue:
         """Get the number of active channels."""
         return len(self._channels)
     
-    async def _get_command_channel(self, command_id: str) -> Optional[str]:
-        """Get the channel for a command (for testing)."""
-        async with self._lock:
-            return self._command_index.get(command_id)
-
 
 # Global command queue instance (legacy, for backward compatibility)
 command_queue = CommandQueue()

@@ -1,5 +1,5 @@
 #include "dvc.h"
-#include "dvc_store.h"
+#include "dvc_result.h"
 
 namespace mcp {
 using namespace dvc;
@@ -30,7 +30,7 @@ bool DvcTransport::Start(std::string channel,std::string database,std::string us
 
 bool DvcTransport::Stop() {
     std::lock_guard<std::mutex> guard(lifecycle_);
-    stop_=true;
+    CloseQueue();
     if(worker_.joinable()) worker_.join();
     std::lock_guard<std::mutex> lock(mutex_);
     status_.clear();
@@ -39,7 +39,21 @@ bool DvcTransport::Stop() {
     response_.clear();
     phase_=Phase::None;
     notifyApproval_=notifyRunning_=invalidate_=false;
+    shortAllowed_=shortQueued_=false;
     return closed_;
+}
+
+void DvcTransport::CloseQueue() {
+    // Serialize with Reply. Do not hold this mutex across a join or save.
+    std::lock_guard<std::mutex> lock(mutex_);
+    stop_=true;
+}
+
+std::string DvcTransport::TakeReply(bool disconnected,bool& shortened) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    ExpireCode(disconnected);
+    shortened=std::exchange(shortQueued_,false);
+    return std::exchange(response_,{});
 }
 
 void DvcTransport::Status(const std::string& value) {
@@ -50,6 +64,7 @@ void DvcTransport::Status(const std::string& value) {
 std::string DvcTransport::Next() {
     std::lock_guard<std::mutex> lock(mutex_);
     if(std::exchange(invalidate_,false)) return ":permissions_reset";
+    if(stop_) return std::exchange(status_,{});
     ExpireCode(false);
     if(!job_.empty()) {
         if(GetTickCount64()<deadline_) return std::exchange(job_,{});
@@ -59,13 +74,15 @@ std::string DvcTransport::Next() {
     return std::exchange(status_,{});
 }
 
-bool DvcTransport::Reply(const std::string& id,std::string body) {
+ReplyStatus DvcTransport::Reply(const std::string& id,std::string body,const std::string& outcome) {
     std::lock_guard<std::mutex> lock(mutex_);
-    if(id.empty() || id_!=id || !job_.empty() || !response_.empty() || body.empty() || phase_==Phase::Finished) return false;
-    if(body.size()>maxResult) body=Json{{"success",false},{"id",id},{"error","message_too_large"}}.dump();
+    if(stop_ || id.empty() || id_!=id || !job_.empty() || !response_.empty() || body.empty() || phase_==Phase::Finished)
+        return ReplyStatus::Unavailable;
+    const auto status=limitReply(id,body,shortAllowed_,outcome);
+    shortQueued_=status==ReplyStatus::Short;
     response_=std::move(body);
     phase_=Phase::Finished;
-    return true;
+    return status;
 }
 
 // Linearize start with expiry and disconnect. Only a command which the
@@ -126,7 +143,6 @@ Json requestKey(const Json& m,const std::string& generation,const Json& tools) {
             {"origin",generation},{"fp",fp}};
 }
 
-const Json capabilities={"binding","journal","resume","approval"};
 const Json readTools={"execute_query","get_metadata"};
 const Json allowedTools={"execute_query","get_metadata","execute_code"};
 const Json limits={{"fragment",fragment},{"control",fragment},{"credit",1},{"request",maxRequest},{"result",maxResult}};
@@ -134,12 +150,10 @@ const Json limits={{"fragment",fragment},{"control",fragment},{"credit",1},{"req
 
 void DvcTransport::Run(std::string channel,std::string database,std::string user,std::string details) {
     try {
-        Json offered=capabilities;
         Json report;
-        if(!details.empty() && details.size()<=3072) {
+        if(!details.empty() && details.size()<=3072)
             report=Json::parse(details,nullptr,false);
-            if(report.is_object()) offered.push_back("monitor_details");
-        }
+        const auto offered=Features::offer(report.is_object());
         const auto subject=principal(logicalDatabase(database),user);
         const auto instance=uuid(),session=uuid();
         Record record("binding/"+subject+"/"+channel);
@@ -150,38 +164,27 @@ void DvcTransport::Run(std::string channel,std::string database,std::string user
         }
         const std::string binding=state.at("binding_id");
         check(validUuid(binding) && validUuid(subject),"invalid_profile");
-        if(state.contains("pending") && !state.contains("body")) throw Rejected{"reconciliation_required"};
+        MissingResult missing(state);
 
         // Persist independently of the link. A late reply can arrive while offline.
         auto collect=[&](bool disconnected=false) {
-            std::string body;
-            {
-                std::lock_guard<std::mutex> lock(mutex_);
-                ExpireCode(disconnected);
-                if(response_.empty()) return;
-                body=std::exchange(response_,{});
-            }
-            auto reply=parse(body);
-            check(reply.at("id")==state.at("pending").at("operation_id") && reply.at("success").is_boolean()
-                  && !reply.contains("lifecycle_event"),"invalid_reply");
-            state["body"]=std::move(body);
-            record.save();
+            bool shortened;
+            auto body=TakeReply(disconnected,shortened);
+            if(!body.empty()) persistReply(record,std::move(body),shortened);
         };
 
-        Json withClose=offered;
-        withClose.push_back("close_ack");
-        Json basicClose=capabilities;
-        basicClose.push_back("close_ack");
+        RunAndDrain([&] {
         unsigned retry=250;
         while(!stop_) {
             try {
                 Channel link(stop_);
                 Wire wire;
                 std::string generation,attempt=uuid();
-                bool ready=false, waiting=false, awaitingAck=false, confirmClose=false;
+                bool ready=false, waiting=false, awaitingAck=false, awaitingReview=false;
+                Features features;
                 Json receipt,gen,tools;
                 auto send=[&](Kind kind,const Json& data) { wire.send(link,kind,data.dump()); };
-                send(Hello,{{"minor",0},{"caps",withClose},{"required",capabilities},{"tools",allowedTools},
+                send(Hello,{{"minor",0},{"caps",offered},{"required",capabilities},{"tools",allowedTools},
                             {"limits",limits},{"binding_id",binding},{"principal_id",subject},{"database_id",database},
                             {"channel",channel},{"session",session},{"instance",instance},{"attempt",attempt},
                             {"resume",state.at("proxy_id")!=""}});
@@ -204,8 +207,8 @@ void DvcTransport::Run(std::string channel,std::string database,std::string user
                         if(approval) notify("awaiting_approval");
                         if(running) notify("running");
                     }
-                    if(waiting && state.contains("body")) {
-                        const auto& body=state.at("body").get_ref<const std::string&>();
+                    if(waiting && hasReply(state)) {
+                        const auto& body=storedReply(state,features.shortResult);
                         receipt=state.at("pending");
                         receipt["generation"]=generation;
                         receipt["digest"]=sha(body);
@@ -231,15 +234,17 @@ void DvcTransport::Run(std::string channel,std::string database,std::string user
                         auto code=m.at("code").get<std::string>();
                         check(!code.empty() && code.size()<=64 &&
                               code.find_first_not_of("abcdefghijklmnopqrstuvwxyz_")==std::string::npos);
-                        stop_=true;
+                        CloseQueue();
                         Status(code);
                         return;
                     }
                     if(generation.empty()) {
                         check(kind==Welcome && m.size()==9 && m.at("binding_id")==binding && m.at("attempt")==attempt &&
                               m.at("minor")==0 && m.at("limits")==limits &&
-                              (m.at("caps")==capabilities || m.at("caps")==offered || m.at("caps")==withClose || m.at("caps")==basicClose) &&
                               m.at("required")==capabilities && (m.at("tools")==allowedTools || m.at("tools")==readTools));
+                        features=Features::select(m.at("caps"),report.is_object());
+                        missing.welcome(features.recovery);
+                        if(state.contains("short_body") && !features.shortResult) throw Rejected{"reconciliation_required"};
                         tools=m.at("tools");
                         generation=m.at("generation");
                         check(validUuid(generation) && validUuid(m.at("proxy_id")));
@@ -251,8 +256,7 @@ void DvcTransport::Run(std::string channel,std::string database,std::string user
                         gen={{"generation",generation}};
                         Json bound={{"binding_id",binding},{"proxy_id",state.at("proxy_id")},{"generation",generation}};
                         if(state.contains("pending")) bound["pending"]=state.at("pending");
-                        confirmClose=m.at("caps")==withClose || m.at("caps")==basicClose;
-                        if(offered!=capabilities && (m.at("caps")==offered || m.at("caps")==withClose)) bound["details"]=report;
+                        features.addDetails(bound,report);
                         send(Bound,bound);
                         retry=250;
                         continue;
@@ -287,24 +291,34 @@ void DvcTransport::Run(std::string channel,std::string database,std::string user
                         record.save();
                         std::lock_guard<std::mutex> lock(mutex_);
                         deadline_=deadline;
+                        // Pin the capability to the issued job, even if the
+                        // form returns while the connection is being replaced.
+                        shortAllowed_=features.shortResult;
                         phase_=code?Phase::Offered:Phase::None;
                         id_=key.at("operation_id");
                         job_=jobText(raw);
                         break;
                     }
                     case Resume: {
-                        check(!ready && !waiting && !awaitingAck && state.contains("pending"),"reconciliation_required");
-                        auto key=state.at("pending");
-                        key["generation"]=generation;
-                        check(m==key,"reconciliation_required");
-                        waiting=true;
+                        check(!ready && !waiting && !awaitingAck && !awaitingReview && state.contains("pending"),
+                              "reconciliation_required");
+                        if(missing.resume(state,generation,m)) {
+                            m["state"]="result_missing";
+                            send(State,m);
+                            awaitingReview=true;
+                            Status("result_missing");
+                        } else waiting=true;
+                        break;
+                    }
+                    case Reconciled: {
+                        check(awaitingReview,"reconciliation_required");
+                        missing.reconcile(record,m);
+                        awaitingReview=false;
                         break;
                     }
                     case Ack: {
-                        check(awaitingAck && m==receipt,"reconciliation_required");
-                        state["last"]=m.at("operation_id");
-                        state.erase("pending");
-                        state.erase("body");
+                        check(awaitingAck,"reconciliation_required");
+                        acknowledge(state,receipt,m);
                         record.save();
                         awaitingAck=false;
                         std::lock_guard<std::mutex> lock(mutex_);
@@ -320,7 +334,7 @@ void DvcTransport::Run(std::string channel,std::string database,std::string user
                     }
                 }
                 if(!generation.empty() && !waiting && !awaitingAck && !state.contains("pending"))
-                    closed_=closeSession(link,wire,gen,confirmClose);
+                    closed_=closeSession(link,wire,gen,features.closeAck);
             } catch(const Disconnected& d) {
                 collect(true);
                 Status("disconnected_"+std::to_string(d.error));
@@ -331,8 +345,8 @@ void DvcTransport::Run(std::string channel,std::string database,std::string user
                 retry=std::min(5000u,retry*2);
             }
         }
-        collect(true);
-    } catch(const Rejected& e) { stop_=true; Status(e.reason); }
-      catch(...) { stop_=true; Status("protocol_error"); }
+        },collect);
+    } catch(const Rejected& e) { CloseQueue(); Status(e.reason); }
+      catch(...) { CloseQueue(); Status("protocol_error"); }
 }
 }

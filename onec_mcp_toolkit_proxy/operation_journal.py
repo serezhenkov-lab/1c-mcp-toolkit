@@ -23,6 +23,37 @@ def canonical(value):
         raise OperationError('invalid_params') from None
 
 
+def execution_outcome(result):
+    if isinstance(result, dict):
+        if result.get('lifecycle_outcome') == 'unknown':
+            return 'unknown'
+        if result.get('success') is True:
+            return 'succeeded'
+        if (result.get('success') is False and result.get('lifecycle_outcome') == 'rejected'
+                and result.get('rejection_reason') in ('mode_deny', 'user_declined', 'approval_stale')):
+            return 'rejected'
+    return 'failed'
+
+
+def receipt_fields(row, result):
+    state, reason = row['state'], row['error_code']
+    outcome = row['execution_outcome'] or (state if state in ('succeeded', 'failed', 'rejected') else 'unknown')
+    delivery = 'stored' if result is not None else 'pending'
+    if state == 'result_expired':
+        delivery = 'expired'
+    elif reason in ('not_dispatched', 'start_deadline_exceeded'):
+        outcome = delivery = 'not_dispatched'
+    elif reason in ('result_storage_quota', 'message_too_large') and row['execution_outcome']:
+        delivery = 'summary_only'
+        result = {'success': False, 'error': reason, 'execution_outcome': outcome,
+                  'result_available': False, 'operation_id': row['id']}
+        if outcome == 'rejected':
+            result['rejection_reason'] = row['rejection_reason']
+    return {'result': result, 'execution_outcome': outcome, 'delivery_status': delivery,
+            'result_available': delivery == 'stored',
+            'result_unavailable_reason': None if delivery == 'stored' else reason}
+
+
 class OperationJournal:
     """One owner, FULL synchronous transactions, permanent bounded key tombstones.
 
@@ -62,6 +93,10 @@ class OperationJournal:
                 self.db.execute('ALTER TABLE operations ADD COLUMN progress TEXT')
             if 'progress_bytes' not in columns:
                 self.db.execute('ALTER TABLE operations ADD COLUMN progress_bytes INTEGER NOT NULL DEFAULT 0')
+            if 'execution_outcome' not in columns:
+                self.db.execute('ALTER TABLE operations ADD COLUMN execution_outcome TEXT')
+            if 'rejection_reason' not in columns:
+                self.db.execute('ALTER TABLE operations ADD COLUMN rejection_reason TEXT')
             # Never replay an accepted command after loss of the owner process.
             with self.db:
                 self.db.execute("UPDATE operations SET state='unknown', error_code='executor_restarted', updated=? "
@@ -77,7 +112,8 @@ class OperationJournal:
         self.lock.__exit__(None, None, None)
 
     def _expire(self):
-        self.db.execute("UPDATE operations SET state='result_expired', result=NULL, result_bytes=0, progress=NULL, progress_bytes=0, "
+        self.db.execute("UPDATE operations SET execution_outcome=COALESCE(execution_outcome,state), "
+                        "state='result_expired', result=NULL, result_bytes=0, progress=NULL, progress_bytes=0, "
                         "error_code='result_expired' WHERE expires IS NOT NULL AND expires<=? "
                         "AND state IN ('succeeded','failed','rejected')", (self.clock(),))
 
@@ -197,20 +233,15 @@ class OperationJournal:
                 if not row or row['state'] not in ('running', 'awaiting_approval'):
                     return False
                 total = self.db.execute('SELECT COALESCE(SUM(result_bytes + progress_bytes),0) FROM operations').fetchone()[0]
+                now = self.clock()
+                state = execution_outcome(result)
+                rejection = result['rejection_reason'] if state == 'rejected' else None
+                expires, reason = now + self.result_ttl, None
                 if size > self.max_result_bytes or total - row['progress_bytes'] + size > self.max_bytes:
-                    self.db.execute("UPDATE operations SET state='unknown', error_code='result_storage_quota', updated=? WHERE id=?",
-                                    (self.clock(), identifier))
-                else:
-                    now = self.clock()
-                    state = 'succeeded' if isinstance(result, dict) and result.get('success') is True else 'failed'
-                    if isinstance(result, dict) and result.get('lifecycle_outcome') == 'unknown':
-                        state = 'unknown'
-                    if (isinstance(result, dict) and result.get('success') is False
-                            and result.get('lifecycle_outcome') == 'rejected'
-                            and result.get('rejection_reason') in ('mode_deny', 'user_declined', 'approval_stale')):
-                        state = 'rejected'
-                    self.db.execute('UPDATE operations SET state=?,result=?,result_bytes=?,updated=?,expires=?,error_code=NULL,progress=NULL,progress_bytes=0 WHERE id=?',
-                                    (state, payload, size, now, now + self.result_ttl, identifier))
+                    payload, size, expires, reason = None, 0, None, 'result_storage_quota'
+                self.db.execute('UPDATE operations SET state=?,execution_outcome=?,rejection_reason=?,result=?,'
+                                'result_bytes=?,updated=?,expires=?,error_code=?,progress=NULL,progress_bytes=0 WHERE id=?',
+                                (state, state, rejection, payload, size, now, expires, reason, identifier))
             return True
         except sqlite3.Error:
             raise OperationError('operation_store_unavailable') from None
@@ -231,5 +262,5 @@ class OperationJournal:
         return {'operation_id': row['id'], 'request_id': row['request_key'], 'status': row['state'],
                 'created_at': row['created'], 'updated_at': row['updated'], 'result_expires_at': row['expires'],
                 'result_ttl_seconds': self.result_ttl, 'error': row['error_code'],
-                'result': json.loads(row['result']) if row['result'] is not None else None,
+                **receipt_fields(row, json.loads(row['result']) if row['result'] is not None else None),
                 'progress': public_progress(json.loads(row['progress']), row['id'], row['event_seq']) if row['progress'] else None}

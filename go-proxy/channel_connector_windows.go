@@ -4,7 +4,9 @@ import (
 	"context"
 	"net/http"
 	"strings"
+	"sync"
 
+	"github.com/google/uuid"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
@@ -71,13 +73,73 @@ func (r *dvcRoute) authenticatedLocalHandler() http.Handler {
 }
 
 func channelMCPHandler(get func(*http.Request) *mcp.Server) http.Handler {
-	stream := mcp.NewStreamableHTTPHandler(get, &mcp.StreamableHTTPOptions{JSONResponse: true})
-	sse := mcp.NewSSEHandler(get, nil)
+	// The SDK looks up existing sessions by ID without calling get again.
+	// Give each channel its own stream namespace, including DELETE requests.
+	var streams sync.Map
+	type sseSession struct {
+		name      string
+		transport *mcp.SSEServerTransport
+		ready     chan struct{}
+	}
+	var sessions sync.Map
 	return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
-		if req.URL.Path == "/mcp/message" || isSSERequest(req) {
-			sse.ServeHTTP(w, req)
+		name := channel(req)
+		if req.URL.Path != "/mcp/message" && !isSSERequest(req) {
+			stream, ok := streams.Load(name)
+			if !ok {
+				if req.Header.Get("Mcp-Session-Id") != "" {
+					http.Error(w, "session not found on this channel; reconnect", http.StatusNotFound)
+					return
+				}
+				stream, _ = streams.LoadOrStore(name, mcp.NewStreamableHTTPHandler(get, &mcp.StreamableHTTPOptions{JSONResponse: true}))
+			}
+			stream.(http.Handler).ServeHTTP(w, req)
 			return
 		}
-		stream.ServeHTTP(w, req)
+		// Legacy SSE clients replace the query with ?sessionid=... on POST.
+		// Route only that implicit continuation to the original GET. An
+		// explicit channel must agree before the SDK reads the MCP message.
+		if req.Method == http.MethodPost {
+			id := req.URL.Query().Get("sessionid")
+			entry, ok := sessions.Load(id)
+			if !ok || req.URL.Query().Has("channel") && entry.(sseSession).name != name {
+				http.Error(w, "session not found on this channel; reconnect", http.StatusNotFound)
+				return
+			}
+			s := entry.(sseSession)
+			select {
+			case <-s.ready:
+				s.transport.ServeHTTP(w, req)
+			case <-req.Context().Done():
+			}
+			return
+		}
+		if req.Method != http.MethodGet {
+			w.Header().Set("Allow", "GET, POST")
+			w.WriteHeader(http.StatusMethodNotAllowed)
+			return
+		}
+		server := get(req)
+		if server == nil {
+			http.Error(w, "no server available", http.StatusBadRequest)
+			return
+		}
+		id := uuid.NewString()
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.Header().Set("Cache-Control", "no-cache")
+		w.Header().Set("Connection", "keep-alive")
+		tr := &mcp.SSEServerTransport{Endpoint: req.URL.EscapedPath() + "?sessionid=" + id, Response: w}
+		ready := make(chan struct{})
+		sessions.Store(id, sseSession{name, tr, ready})
+		defer sessions.Delete(id)
+		ss, err := server.Connect(req.Context(), tr, nil)
+		close(ready)
+		if err != nil {
+			return
+		}
+		stop := context.AfterFunc(req.Context(), func() { ss.Close() })
+		defer stop()
+		defer ss.Close()
+		ss.Wait()
 	})
 }

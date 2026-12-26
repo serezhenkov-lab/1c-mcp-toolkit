@@ -125,14 +125,50 @@ func TestFileSlotsAndCancellation(t *testing.T) {
 
 func TestFileOperationIdentity(t *testing.T) {
 	l, j := dispatchFixture(t, t.TempDir())
-	args := lookupArgs{RequestID: "once", Code: "test", ExecutionContext: "server", WaitTimeoutMS: 5000}
-	ctx, cancel := context.WithCancel(context.Background())
+	args := lookupArgs{RequestID: "once", Code: "test", ExecutionContext: "server", WaitTimeoutMS: 30000}
+	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
 	snap, err := j.submit(ctx, l, args)
-	if err != nil {
-		t.Fatal(err)
+	if err != nil || snap["error"] != "timeout" || snap["operation_id"] != nil {
+		t.Fatal("cancelled before acceptance", snap, err)
 	}
-	id := snap["operation_id"].(string)
+	dispatchCount(t, j, "SELECT count(*) FROM operations", 0)
+	dispatchCount(t, j, "SELECT count(*) FROM file_dispatch", 0)
+
+	// Reusing that unaccepted key is safe. Cancel the new caller only once
+	// publication is confirmed, while it is still waiting for the result.
+	ctx, cancel = context.WithCancel(t.Context())
+	defer cancel()
+	returned := make(chan struct{})
+	go func() {
+		defer close(returned)
+		snap, err = j.submit(ctx, l, args)
+	}()
+	var id string
+	until := time.After(5 * time.Second)
+	for id == "" {
+		select {
+		case <-returned:
+			t.Fatal("caller returned before cancellation", snap, err)
+		case <-until:
+			t.Fatal("publication timed out")
+		case <-time.After(5 * time.Millisecond):
+			l.mutex.Lock()
+			if l.active != nil && l.active.dispatched {
+				id = l.active.id
+			}
+			l.mutex.Unlock()
+		}
+	}
+	cancel()
+	select {
+	case <-returned:
+		if err != nil || snap["operation_id"] != id {
+			t.Fatal("lost accepted operation", snap, err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("cancelled caller did not return")
+	}
 	waitRequest(t, l, id)
 	event := object{"id": id, "success": true, "lifecycle_event": "awaiting_approval", "lifecycle_seq": json.Number("1")}
 	if !l.finish(event, "") {

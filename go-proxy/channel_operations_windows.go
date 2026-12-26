@@ -12,21 +12,30 @@ import (
 // No SQL transaction spans databases, and the lock never covers delivery.
 type channelOperations struct {
 	hub   *dvcHub
-	locks [64]sync.Mutex
+	locks [64]struct {
+		once sync.Once
+		held chan struct{}
+	}
 }
 
-func (o *channelOperations) guard(name, key string, peer *journal) (func(), string) {
+func (o *channelOperations) guard(ctx context.Context, name, key string, peer *journal) (func(), string) {
 	lock := &o.locks[crc32.ChecksumIEEE([]byte(name+"\x00"+key))%uint32(len(o.locks))]
-	lock.Lock()
+	lock.once.Do(func() { lock.held = make(chan struct{}, 1) })
+	select {
+	case lock.held <- struct{}{}:
+	case <-ctx.Done():
+		return func() {}, "operation_store_unavailable"
+	}
+	unlock := func() { <-lock.held }
 	var exists bool
-	err := peer.db.QueryRow("SELECT EXISTS(SELECT 1 FROM operations WHERE channel=? AND request_key=?)", name, key).Scan(&exists)
+	err := peer.db.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM operations WHERE channel=? AND request_key=?)", name, key).Scan(&exists)
 	if err != nil {
-		return lock.Unlock, "operation_store_unavailable"
+		return unlock, "operation_store_unavailable"
 	}
 	if exists {
-		return lock.Unlock, "request_conflict"
+		return unlock, "request_conflict"
 	}
-	return lock.Unlock, ""
+	return unlock, ""
 }
 
 // The two existing wire formats hash escaped strings differently. Compare
@@ -43,7 +52,7 @@ func protectedRetry(ctx context.Context, name string, a lookupArgs) object {
 		return nil
 	}
 	var id, fp string
-	err := r.h.j.db.QueryRow("SELECT id,fingerprint FROM operations JOIN dvc_delivery ON operation=id WHERE channel=? AND binding=? AND request_key=?", name, r.binding, a.RequestID).Scan(&id, &fp)
+	err := r.h.j.db.QueryRowContext(ctx, "SELECT id,fingerprint FROM operations JOIN dvc_delivery ON operation=id WHERE channel=? AND binding=? AND request_key=?", name, r.binding, a.RequestID).Scan(&id, &fp)
 	if err == sql.ErrNoRows {
 		return nil
 	}
@@ -54,29 +63,33 @@ func protectedRetry(ctx context.Context, name string, a lookupArgs) object {
 	if digest(raw) != fp {
 		return failure("request_conflict")
 	}
-	return r.snapshot(id)
+	return r.snapshotContext(ctx, id)
 }
 
 // Older journal rows may predate registration. Name alone cannot grant access.
 func (r *dvcRoute) linkedLocalJournal() *journal {
-	if !r.matchesEndpoint() {
+	return r.linkedLocalJournalContext(context.Background())
+}
+
+func (r *dvcRoute) linkedLocalJournalContext(ctx context.Context) *journal {
+	if !r.matchesEndpointContext(ctx) {
 		return nil
 	}
 	j := r.h.registry.j
 	var found int
-	if err := j.db.QueryRow("SELECT 1 FROM channel_binding WHERE name=? COLLATE BINARY AND database_id=?", r.name, r.db).Scan(&found); err != nil {
+	if err := j.db.QueryRowContext(ctx, "SELECT 1 FROM channel_binding WHERE name=? COLLATE BINARY AND database_id=?", r.name, r.db).Scan(&found); err != nil {
 		return nil
 	}
 	return j
 }
 
-func (r *dvcRoute) localRetry(key string, args object, lookup bool) object {
-	j := r.linkedLocalJournal()
+func (r *dvcRoute) localRetry(ctx context.Context, key string, args object, lookup bool) object {
+	j := r.linkedLocalJournalContext(ctx)
 	if j == nil {
 		return nil
 	}
 	var id, fp string
-	err := j.db.QueryRow("SELECT id,fingerprint FROM operations WHERE channel=? AND request_key=?", r.name, key).Scan(&id, &fp)
+	err := j.db.QueryRowContext(ctx, "SELECT id,fingerprint FROM operations WHERE channel=? AND request_key=?", r.name, key).Scan(&id, &fp)
 	if err == sql.ErrNoRows {
 		return nil
 	}
@@ -90,7 +103,7 @@ func (r *dvcRoute) localRetry(key string, args object, lookup bool) object {
 			return failure("request_conflict")
 		}
 	}
-	out, err := j.snapshot(r.name, id)
+	out, err := j.snapshotContext(ctx, r.name, id)
 	if err != nil {
 		return failure("operation_store_unavailable")
 	}

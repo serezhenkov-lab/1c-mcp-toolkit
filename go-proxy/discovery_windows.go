@@ -151,7 +151,9 @@ func (l *lane) channelStatusLocked() object {
 	if db := l.registration.database; db != "" {
 		row["database_id"] = db
 	}
-	l.addPresenceLocked(row, time.Now(), true)
+	now := time.Now()
+	l.addPresenceLocked(row, now, true)
+	l.readinessLocked(row, now)
 	if l.registration.database != "" {
 		row["last_transport"] = row["transport"]
 		row["current_transport"] = nil
@@ -159,20 +161,10 @@ func (l *lane) channelStatusLocked() object {
 		if fresh && !l.retired && !l.parked {
 			row["current_transport"] = row["transport"]
 		}
-		reason := ""
-		switch {
-		case l.pendingHTTP != "" && (l.findLocked(l.pendingHTTP) == nil || !fresh):
-			reason = "reconciliation_required"
+		if l.pendingHTTP != "" && (l.findLocked(l.pendingHTTP) == nil || !fresh) {
 			row["operation_id"] = l.pendingHTTP
-		case l.resetting || l.blocked || l.restricted != "":
-			reason = "reconciliation_required"
-		case !fresh || l.retired || l.parked:
-			reason = "consumer_unavailable"
-		case l.active != nil || l.control != nil:
-			reason = "channel_busy"
 		}
-		row["can_dispatch"] = reason == ""
-		row["reason"] = reason
+		row["reason"] = row["dispatch_reason"]
 	}
 	return row
 }

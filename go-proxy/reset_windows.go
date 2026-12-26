@@ -79,7 +79,7 @@ func startReset(l *lane, _ string) func() string {
 				if cmd.dispatched {
 					err = cmd.journal.abandon(cmd.id, "delivery_unknown")
 				} else {
-					_, err = cmd.journal.db.Exec("UPDATE operations SET state='failed',error_code='not_dispatched',updated=unixepoch('subsec') WHERE id=? AND state='queued'", cmd.id)
+					_, err = cmd.journal.db.Exec("UPDATE operations SET state='failed',error_code='not_dispatched',reserve_bytes=0,updated=unixepoch('subsec') WHERE id=? AND state='queued'", cmd.id)
 				}
 				if err != nil {
 					outcome = "verification_required"

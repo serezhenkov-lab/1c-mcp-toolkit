@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"maps"
 	"strings"
 	"time"
@@ -82,12 +83,16 @@ func (reg *channelRegistry) loadEndpoints() error {
 }
 
 func (r *dvcRoute) matchesEndpoint() bool {
+	return r.matchesEndpointContext(context.Background())
+}
+
+func (r *dvcRoute) matchesEndpointContext(ctx context.Context) bool {
 	reg := r.h.registry
 	if reg == nil {
 		return false
 	}
 	var ok int
-	return reg.j.db.QueryRow(`SELECT 1 FROM channel_endpoint WHERE name=? COLLATE BINARY
+	return reg.j.db.QueryRowContext(ctx, `SELECT 1 FROM channel_endpoint WHERE name=? COLLATE BINARY
  AND database_id=? AND profile=? AND binding=? AND principal=?`, r.name, r.db, r.h.proxy, r.binding, r.principal).Scan(&ok) == nil
 }
 
@@ -189,6 +194,6 @@ func (r *dvcRoute) canYield(name, db string) bool {
 	}
 	var pending bool
 	err := r.h.j.db.QueryRow(`SELECT EXISTS(SELECT 1 FROM dvc_delivery WHERE binding=? AND digest IS NULL)
- OR EXISTS(SELECT 1 FROM operations WHERE channel=? AND state IN ('queued','running','awaiting_approval','unknown'))`, r.binding, name).Scan(&pending)
+ OR EXISTS(SELECT 1 FROM operations WHERE channel=? AND (state IN ('queued','running','awaiting_approval') OR (`+dvcUnknown+`)))`, r.binding, name).Scan(&pending)
 	return err == nil && !pending
 }

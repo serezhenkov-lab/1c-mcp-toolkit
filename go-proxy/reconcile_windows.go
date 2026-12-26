@@ -269,12 +269,13 @@ func (l *lane) receipt(d evidence, body object, hash string) error {
 		return err
 	}
 	defer tx.Rollback()
+	var summary object
 	if d.tracked {
 		// Only transport loss can be refined by a late receipt.
 		if _, err = tx.Exec("UPDATE operations SET state='running' WHERE id=? AND channel=? AND state='unknown' AND error_code IN ('executor_restarted','delivery_unknown') AND result IS NULL", d.id, l.name); err != nil {
 			return err
 		}
-		if err = finishOperation(tx, d.id, body); err != nil {
+		if summary, err = finishOperation(tx, d.id, body); err != nil {
 			return err
 		}
 	}
@@ -285,11 +286,11 @@ func (l *lane) receipt(d evidence, body object, hash string) error {
 	if err = requireTransition(tx.Exec("UPDATE file_dispatch SET state=?,reason=?,receipt=?,updated=unixepoch() WHERE channel=? AND session=? AND id=? AND state=? AND receipt=''", state, reason, hash, l.name, d.sid, d.id, d.state)); err != nil {
 		return err
 	}
-	if err = tx.Commit(); err != nil {
+	if err = commitReceipt(tx, body, summary); err != nil {
 		return err
 	}
 	l.contact(d.id, "received")
-	l.fileEvent(d, receiptEvent(body))
+	l.fileEvent(d, committedReceipt(body, d.tracked))
 	l.notify(d.id, body)
 	return nil
 }
@@ -338,6 +339,13 @@ func (l *lane) inspect(dir string, records []evidence, fenced bool) (bool, error
 	if err != nil {
 		return false, err
 	}
+	return l.inspectSnapshot(dir, records, fenced, list, "")
+}
+
+// A claim can rename the request after ReadDir but before Lstat. Refresh
+// once, only for that pending request. Absence alone never proves a claim.
+func (l *lane) inspectSnapshot(dir string, records []evidence, fenced bool, list []os.DirEntry, claimed string) (bool, error) {
+	var err error
 	sid := filepath.Base(dir)
 	known := map[string]evidence{}
 	for _, d := range records {
@@ -362,6 +370,19 @@ func (l *lane) inspect(dir string, records []evidence, fenced bool) (bool, error
 				return false, invalid
 			}
 			if err = plain(filepath.Join(dir, name), false); err != nil {
+				if ext == "request.json" && claimed == "" && !fenced && dir == l.directory &&
+					known[id].pending() && errors.Is(err, windows.ERROR_FILE_NOT_FOUND) {
+					for _, prior := range list {
+						if prior.Name() != name && strings.HasPrefix(prior.Name(), id+".") {
+							return false, err
+						}
+					}
+					fresh, e := entries(dir)
+					if e != nil {
+						return false, e
+					}
+					return l.inspectSnapshot(dir, records, fenced, fresh, id)
+				}
 				return false, err
 			}
 			if _, ok := known[id]; !ok {
@@ -379,6 +400,14 @@ func (l *lane) inspect(dir string, records []evidence, fenced bool) (bool, error
 			if strings.HasSuffix(strings.ToLower(name), ".request.json") {
 				return false, invalid
 			}
+		}
+	}
+	if claimed != "" {
+		if !files[claimed+".running"] || files[claimed+".request.json"] {
+			return false, uncertain
+		}
+		if err = matches(filepath.Join(dir, claimed+".running"), known[claimed].hash); err != nil {
+			return false, err
 		}
 	}
 	expired := false
@@ -562,7 +591,7 @@ func (l *lane) resolve(d evidence, withdraw bool) error {
 			if _, err = tx.Exec("UPDATE operations SET state='running' WHERE id=? AND state='unknown' AND error_code IN ('executor_restarted','delivery_unknown')", d.id); err != nil {
 				return err
 			}
-			if err = finishOperation(tx, d.id, out); err != nil {
+			if _, err = finishOperation(tx, d.id, out); err != nil {
 				return err
 			}
 		} else if err = requireTransition(tx.Exec("UPDATE operations SET state='unknown',error_code='delivery_unknown',updated=unixepoch('subsec') WHERE id=? AND channel=? AND (state IN ('running','awaiting_approval') OR (state='unknown' AND error_code IN ('executor_restarted','delivery_unknown')))", d.id, l.name)); err != nil {
@@ -696,6 +725,16 @@ func (l *lane) rotate(dir, sid, target string) error {
 }
 
 func (l *lane) reconcile(root string, j *journal) error {
+	return l.reconcileFiles(root, j, nil)
+}
+
+// Only the idle polling experiment requests a snapshot. It is valid for
+// this pass under owner, never for the next tick or a new dispatch.
+type fileCycleSnapshot struct {
+	records []evidence
+}
+
+func (l *lane) reconcileFiles(root string, j *journal, snapshot *fileCycleSnapshot) error {
 	l.owner.Lock()
 	defer l.owner.Unlock()
 	l.mutex.Lock()
@@ -705,10 +744,13 @@ func (l *lane) reconcile(root string, j *journal) error {
 	}
 	l.diag.ioSince = time.Now()
 	l.mutex.Unlock()
-	err := l.cycle(root, j)
-	return l.updateDiagnostics(j, err)
+	err := l.collectFiles(root, j, snapshot)
+	return l.publishFileDiagnostics(j, err, snapshot)
 }
 func (l *lane) cycle(root string, j *journal) error {
+	return l.collectFiles(root, j, nil)
+}
+func (l *lane) collectFiles(root string, j *journal, snapshot *fileCycleSnapshot) error {
 	dir := filepath.Join(root, l.name)
 	if err := plain(dir, true); err != nil {
 		return err
@@ -862,6 +904,9 @@ func (l *lane) cycle(root string, j *journal) error {
 		key = d.key
 	}
 	l.gate(false, key)
+	if snapshot != nil {
+		snapshot.records = records
+	}
 	return nil
 }
 

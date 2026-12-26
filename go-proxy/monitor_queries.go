@@ -86,6 +86,7 @@ func (h *callHistory) read(ctx context.Context, path string, q url.Values) (obje
 		if json.Unmarshal(raw, &r) != nil {
 			return nil, 503
 		}
+		r.expire(time.Now())
 		if !info.Details {
 			r.Limit = nil
 			r.Rows = nil
@@ -190,6 +191,7 @@ func (h *callHistory) read(ctx context.Context, path string, q url.Values) (obje
 				return nil, 503
 			}
 			r.Limit, r.Rows, r.Times, r.Order = nil, nil, nil, nil
+			r.expire(time.Now())
 			calls = append(calls, r)
 		}
 		if rows.Err() != nil {
@@ -228,5 +230,12 @@ func (h *callHistory) read(ctx context.Context, path string, q url.Values) (obje
 		return nil, 503
 	}
 	res["groups"], res["totals"] = groups, all
+	if q.Get("diagnostics") == "1" {
+		sample, err := recentTools(tx, where, args, all.Count)
+		if err != nil {
+			return nil, 503
+		}
+		res["diagnostics"] = sample
+	}
 	return res, 200
 }

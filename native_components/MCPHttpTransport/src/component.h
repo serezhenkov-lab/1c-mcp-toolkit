@@ -88,7 +88,7 @@ private:
         eMethodStartFileDebugAt,
 #ifdef _WIN32
         eMethodStartDvc, eMethodNextDvc, eMethodReplyDvc, eMethodStopDvc,
-        eMethodMarkDvc, eMethodStartDvcWithDetails,
+        eMethodMarkDvc, eMethodStartDvcWithDetails, eMethodReplyDvcWithStatus,
 #endif
         eMethodLast
     };

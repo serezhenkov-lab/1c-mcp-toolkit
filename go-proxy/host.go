@@ -24,6 +24,10 @@ type hostOwner struct {
 var hostTools = map[string]bool{"execute_query": true, "get_metadata": true, "get_event_log": true, "get_object_by_link": true, "get_link_of_object": true, "find_references_to_object": true, "get_access_rights": true, "get_bsl_syntax_help": true, "execute_code": true}
 
 func (l *lane) legacy() bool {
+	return l.legacyPoll("", "")
+}
+
+func (l *lane) legacyPoll(instance, attempt string) bool {
 	l.mutex.Lock()
 	defer l.mutex.Unlock()
 	if l.retired || l.registration.database != "" {
@@ -36,8 +40,16 @@ func (l *lane) legacy() bool {
 		l.host = nil
 		l.epoch++
 	}
+	// Legacy clients only have the existing poll. If available, also pin
+	// the instance/attempt headers without making them mandatory.
+	now := time.Now()
+	if l.contactExpiredLocked(now) || !l.lastSeen.IsZero() &&
+		(l.legacyInstance != instance || l.legacyAttempt != attempt) {
+		l.endRegistrationLocked()
+	}
+	l.legacyInstance, l.legacyAttempt = instance, attempt
 	l.hostReleased = false
-	l.lastSeen = time.Now()
+	l.lastSeen = now
 	l.available.Store(true)
 	return true
 }
@@ -79,30 +91,34 @@ func (l *lane) bound(lease string) bool {
 func (l *lane) permission(tool string, args object) (uint64, string) {
 	l.mutex.Lock()
 	defer l.mutex.Unlock()
-	if l.retired || l.parked || !l.registration.available(time.Now()) {
-		return l.epoch, "consumer_unavailable"
+	return l.epoch, l.permissionLocked(tool, args, time.Now())
+}
+
+func (l *lane) permissionLocked(tool string, args object, now time.Time) string {
+	if l.retired || l.parked || l.contactExpiredLocked(now) {
+		return "consumer_unavailable"
 	}
 	if l.pendingHTTP != "" && l.findLocked(l.pendingHTTP) == nil {
-		return l.epoch, "reconciliation_required"
+		return "reconciliation_required"
 	}
 	if l.fileChannel && (l.blocked || l.slowLocked()) {
-		return l.epoch, "file_channel_blocked"
+		return "file_channel_blocked"
 	}
 	if l.restricted != "" && tool != "execute_query" {
-		return l.epoch, "file_channel_read_only"
+		return "file_channel_read_only"
 	}
 	if l.hostReleased {
-		return l.epoch, "consumer_changed"
+		return "consumer_changed"
 	}
 	if l.host != nil {
 		if tool == "execute_code" && args["execution_context"] == "client" {
-			return l.epoch, "client_context_unavailable"
+			return "client_context_unavailable"
 		}
 		if !l.host.tools[tool] {
-			return l.epoch, "tool_unavailable"
+			return "tool_unavailable"
 		}
 	}
-	return l.epoch, ""
+	return ""
 }
 func (l *lane) release(lease string) bool {
 	l.mutex.Lock()

@@ -85,11 +85,13 @@ func (j *journal) observe(id string, body object) bool {
 
 	var res sql.Result
 	if event == "progress" {
-		res, err = tx.Exec(`UPDATE operations SET state='running',event_seq=?,progress=?,progress_bytes=?,updated=unixepoch('subsec')
+		res, err = tx.Exec(`UPDATE operations SET state='running',event_seq=?,progress=?,progress_bytes=?,
+            reserve_bytes=CASE WHEN reserve_bytes>0 THEN reserve_bytes+progress_bytes-? ELSE 0 END,updated=unixepoch('subsec')
             WHERE id=? AND (progress IS NULL OR (json_extract(progress,'$.completed_count')<=json_extract(?,'$.completed_count')
             AND json_extract(progress,'$.elapsed_ms')<=json_extract(?,'$.elapsed_ms')))
-            AND (SELECT COALESCE(SUM(result_bytes+progress_bytes),0) FROM operations WHERE `+livePayload+`)-progress_bytes+?<=?`,
-			seq, payload, len(payload), id, payload, payload, len(payload), payloadLimit)
+            AND (reserve_bytes>0 OR (SELECT COALESCE(SUM(result_bytes+progress_bytes),0) FROM operations WHERE `+livePayload+`)-progress_bytes+?
+              +(SELECT coalesce(sum(reserve_bytes),0) FROM operations WHERE reserve_bytes>0)<=?)`,
+			seq, payload, len(payload), len(payload), id, payload, payload, len(payload), payloadLimit)
 	} else {
 		res, err = tx.Exec("UPDATE operations SET state=?,event_seq=?,updated=unixepoch('subsec') WHERE id=?", event, seq, id)
 	}

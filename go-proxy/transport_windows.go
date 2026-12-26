@@ -20,6 +20,8 @@ import (
 type object = map[string]any
 
 type job struct {
+	admitted    bool
+	forms       map[string]string
 	resultLease string
 	trace       *callTrace
 	started     time.Time
@@ -45,6 +47,10 @@ func (j *job) wire() object {
 }
 
 type lane struct {
+	pendingAdmissions             int
+	retryLookup                   atomic.Bool
+	legacyInstance, legacyAttempt string
+
 	debugger       *fileDebugger
 	registration   channelRegistration // protected by mutex
 	configuredHTTP bool
@@ -123,14 +129,21 @@ func (l *lane) isBlocked() bool {
 
 func (l *lane) send(ctx context.Context, j *job) (object, error) {
 	j.trace.event(callEvent{Job: j.id, Stage: "queued"})
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
-	if deadline, ok := ctx.Deadline(); ok {
+	if deadline, ok := ctx.Deadline(); ok && (j.deadline.IsZero() || deadline.Before(j.deadline)) {
 		j.deadline = deadline
 	}
 	{
 		l.mutex.Lock()
+		reserved := j.admitted
+		l.releaseAdmissionLocked(j)
+		if err := ctx.Err(); err != nil {
+			l.mutex.Unlock()
+			return nil, err
+		}
+		if !reserved && l.queuedLocked() >= maxQueuedCommands {
+			l.mutex.Unlock()
+			return failure(queueFull), nil
+		}
 		if reason := l.denied(j); reason != "" {
 			l.mutex.Unlock()
 			l.refused(j.id, reason)
@@ -171,6 +184,9 @@ func (l *lane) send(ctx context.Context, j *job) (object, error) {
 		l.owner.Lock()
 		l.mutex.Lock()
 		reason = l.denied(j)
+		if reason == "" && !l.targetPresentLocked(j, time.Now()) {
+			reason = "consumer_changed"
+		}
 		if ctx.Err() != nil || reason != "" {
 			l.mutex.Unlock()
 			l.owner.Unlock()
@@ -265,10 +281,16 @@ func (l *lane) send(ctx context.Context, j *job) (object, error) {
 		return reply, nil
 	case <-ctx.Done():
 		l.mutex.Lock()
+		issued := j.dispatched
 		if (l.active == j || l.control == j) && !j.dispatched {
 			l.removeLocked(j)
 		}
 		l.mutex.Unlock()
+		if j.journal != nil && issued {
+			// The start deadline is not a cancellation after possible delivery.
+			// Late replies are processed by finishFrom or the file reconciler.
+			return nil, nil
+		}
 		return nil, fmt.Errorf("command timed out or cancelled: %w", ctx.Err())
 	}
 }
@@ -284,6 +306,10 @@ func (l *lane) pollEpoch(ctx context.Context, lease string, epoch uint64) (objec
 }
 
 func (l *lane) pollForm(ctx context.Context, lease string, epoch uint64, instance, receipt string, requireReceipt bool) (object, bool) {
+	return l.pollHTTP(ctx, lease, epoch, instance, receipt, requireReceipt, false)
+}
+
+func (l *lane) pollHTTP(ctx context.Context, lease string, epoch uint64, instance, receipt string, requireReceipt, allowReplay bool) (object, bool) {
 	for {
 		l.mutex.Lock()
 		if receipt != "" && l.registration.forms[instance].receipt != receipt {
@@ -304,12 +330,46 @@ func (l *lane) pollForm(ctx context.Context, lease string, epoch uint64, instanc
 			j = l.active
 		}
 		if j != nil && !j.dispatched {
+			now := time.Now()
+			reason := ""
+			switch {
+			case !j.deadline.IsZero() && !now.Before(j.deadline):
+				reason = startExpired
+			case j.epoch != l.epoch || !l.targetPresentLocked(j, now):
+				reason = "consumer_changed"
+			case j.forms != nil && (receipt == "" || j.forms[instance] != receipt):
+				// A different, still live form from the original set can poll.
+				l.mutex.Unlock()
+				return nil, false
+			default:
+				reason = l.permissionLocked(j.tool, j.args, now)
+			}
+			if reason != "" {
+				j.done <- failure(reason)
+				l.removeLocked(j)
+				l.mutex.Unlock()
+				return nil, false
+			}
+			replay := allowReplay && requireReceipt && receipt != "" && j.journal != nil
 			if j.journal != nil {
 				if requireReceipt {
 					j.resultLease = receipt
 				}
-				if err := j.journal.dispatchHTTP(l.name, j.id, j.resultLease); err != nil {
+				if err := j.journal.dispatchHTTPResult(l.name, j.id, j.resultLease, replay); err != nil {
 					j.done <- failure("operation_store_unavailable")
+					l.removeLocked(j)
+					l.mutex.Unlock()
+					return nil, false
+				}
+				// SQLite may have waited behind another writer. We still hold
+				// the lane lock and have not exposed a single byte to the poll.
+				if !j.deadline.IsZero() && !time.Now().Before(j.deadline) {
+					reason := startExpired
+					if err := j.journal.expireUnsentHTTP(l.name, j.id, j.resultLease); err != nil {
+						l.gateLocked(true, "")
+						reason = "operation_store_unavailable"
+					}
+					j.done <- failure(reason)
 					l.removeLocked(j)
 					l.mutex.Unlock()
 					return nil, false
@@ -325,7 +385,11 @@ func (l *lane) pollForm(ctx context.Context, lease string, epoch uint64, instanc
 			j.dispatched = true
 			j.trace.event(callEvent{Stage: "dispatched"})
 			l.mutex.Unlock()
-			return j.wire(), true
+			body := j.wire()
+			if replay {
+				body["result_receipt_version"] = 1
+			}
+			return body, true
 		}
 		l.mutex.Unlock()
 		select {
@@ -342,6 +406,10 @@ func (l *lane) finish(body object, lease string) bool {
 }
 
 func (l *lane) finishFrom(body object, lease, receipt string) bool {
+	return l.finishHTTPResult(body, lease, receipt, nil, nil)
+}
+
+func (l *lane) finishHTTPResult(body object, lease, receipt string, rawDigest []byte, store *journal) bool {
 	id, _ := body["id"].(string)
 	if _, ok := body["success"].(bool); !ok {
 		return false
@@ -355,15 +423,19 @@ func (l *lane) finishFrom(body object, lease, receipt string) bool {
 		return false
 	}
 	j := l.findLocked(id)
-	if j == nil && id != "" && id == l.pendingHTTP && l.httpJournal != nil && lease == "" && !l.parked && !l.retired {
+	if j == nil && id != "" && lease == "" && receipt != "" && !l.parked && !l.retired && !l.fileChannel && l.files == nil {
 		if _, event := body["lifecycle_event"]; event {
 			return false
 		}
+		if id != l.pendingHTTP || l.httpJournal == nil {
+			return store.acknowledgeHTTP(l.name, id, receipt, rawDigest)
+		}
 		delete(body, "id")
-		if l.httpJournal.finishHTTP(l.name, id, receipt, body, true) != nil {
+		if l.httpJournal.finishHTTPResult(l.name, id, receipt, body, true, rawDigest) != nil {
 			return false
 		}
 		l.pendingHTTP = ""
+		l.recordLateHTTP(id, body)
 		return true
 	}
 	if j == nil || !j.dispatched || j.resultLease != receipt {
@@ -382,7 +454,7 @@ func (l *lane) finishFrom(body object, lease, receipt string) bool {
 	}
 	if j.journal != nil {
 		if receipt != "" {
-			if j.journal.finishHTTP(l.name, id, receipt, body, false) != nil {
+			if j.journal.finishHTTPResult(l.name, id, receipt, body, false, rawDigest) != nil {
 				return false
 			}
 			l.pendingHTTP = ""
@@ -391,7 +463,7 @@ func (l *lane) finishFrom(body object, lease, receipt string) bool {
 		}
 	}
 
-	j.trace.event(receiptEvent(body))
+	j.trace.event(committedReceipt(body, j.journal != nil))
 	if ms, ok := body["execution_ms"]; ok {
 		body["diagnostics"] = object{"execution_ms": ms}
 		delete(body, "execution_ms")
@@ -399,6 +471,23 @@ func (l *lane) finishFrom(body object, lease, receipt string) bool {
 	j.done <- body
 	l.removeLocked(j)
 	return true
+}
+
+// A late POST has no live trace. Only the original submission has this job
+// identifier in the local HTTP history. Status reads only share the operation.
+func (l *lane) recordLateHTTP(id string, body object) {
+	m := l.monitor
+	if m == nil || m.history == nil || !canonical(id) {
+		return
+	}
+	c, ok := m.visible()[l.name]
+	if !ok || c.obsolete || c.dvc != nil || c.Connection != "http" {
+		return
+	}
+	e := committedReceipt(body, true)
+	e.Channel, e.sourceKey, e.Job = l.name, c.storageKey(l.name), id
+	e.Operation, e.OperationState = id, e.ExecutionOutcome
+	m.history.enqueue(e)
 }
 
 func lockDir(dir string) (*os.File, error) {

@@ -47,6 +47,8 @@ type channelInfo struct {
 }
 
 type proxyMonitor struct {
+	mainJournal    *journal
+	rdpJournal     *journal
 	homes          *databaseHomes
 	removal        *channelRemoval
 	management     bool
@@ -288,7 +290,7 @@ func (m *proxyMonitor) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(403)
 		return
 	}
-	if r.URL.Path == "/ui/reset" || r.URL.Path == "/ui/delete" {
+	if r.URL.Path == "/ui/reset" || r.URL.Path == "/ui/delete" || r.URL.Path == "/ui/reconcile" {
 		m.manage(w, r, strings.TrimPrefix(r.URL.Path, "/ui/"))
 		return
 	}
@@ -352,9 +354,14 @@ func (m *proxyMonitor) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				visible[name] = c
 				if !settings {
 					row := c.dvc.monitorSnapshot(q.Get("channel") == name)
-					if a := m.actions["reset"]; m.canManage() && a.dvcResetLocked != nil && a.dvcVersionLocked != nil {
+					if m.canManage() {
 						c.dvc.mu.Lock()
-						_, row["can_reset"] = a.dvcVersionLocked(c.dvc)
+						if a := m.actions["reset"]; a.dvcResetLocked != nil && a.dvcVersionLocked != nil {
+							_, row["can_reset"] = a.dvcVersionLocked(c.dvc)
+						}
+						if m.actions["reconcile"].dvcReviewLocked != nil && row["link"] == "offline" && c.dvc.active == nil && dvcUUID(c.dvc.reviewableLocked()) {
+							row["can_reconcile"] = true
+						}
 						c.dvc.mu.Unlock()
 					}
 					m.groupDatabase(row, c.dvc.db, groups)
@@ -425,6 +432,7 @@ func (m *proxyMonitor) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		out := object{"channels": rows, "version": proxyVersion, "now": now.UTC(), "gap": m.history.gapTime(), "policy": policy}
+		m.addJournalViews(out, rows, now)
 		if epfVersion.MatchString(proxyBuild) {
 			out["build"] = proxyBuild
 		}

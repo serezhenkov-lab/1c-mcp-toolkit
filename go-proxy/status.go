@@ -9,9 +9,6 @@ func (l *lane) remaining(id string) int64 {
 	if j == nil {
 		return 0
 	}
-	if j.journal != nil {
-		return 86400000
-	}
 	return max(int64(0), time.Until(j.deadline).Milliseconds())
 }
 func (l *lane) status() object {
@@ -36,12 +33,10 @@ func (l *lane) statusLocked() object {
 	if l.fileChannel {
 		return l.fileStatusLocked(r)
 	}
-	r["queued_count"] = len(l.diag.waiters)
-	if l.active != nil {
-		if l.active.dispatched {
-			r["awaiting_result_count"] = 1
-		} else {
-			r["queued_count"] = len(l.diag.waiters) + 1
+	r["queued_count"] = l.queuedLocked()
+	for _, cmd := range []*job{l.active, l.control} {
+		if cmd != nil && cmd.dispatched {
+			r["awaiting_result_count"] = r["awaiting_result_count"].(int) + 1
 		}
 	}
 	return r

@@ -76,6 +76,7 @@ def check(work):
                     ).fetchone(),
                     reason,
                 )
+            check_receipt_compatibility(con)
             sessions = dict(con.execute("SELECT channel,session FROM file_channel"))
             require(
                 sessions
@@ -148,6 +149,25 @@ def check(work):
                             in ("executor.lock", "proxy.lock", "current.json"),
                             "unexpected file",
                         )
+
+
+def check_receipt_compatibility(con):
+    """Older readers can mistake a summary for a result, or lose a lease."""
+    columns = {row[1] for row in con.execute("PRAGMA table_info(operations)")}
+    for name in ("internal_read", "reserve_bytes", "ack_pending", "short_allowed"):
+        if name in columns and con.execute(
+            f"SELECT 1 FROM operations WHERE {name}<>0 LIMIT 1"
+        ).fetchone():
+            raise ValueError("incompatible operation receipt")
+    if "execution_outcome" in columns and con.execute(
+        "SELECT 1 FROM operations WHERE execution_outcome IS NOT NULL AND "
+        "(state<>execution_outcome OR result IS NULL OR error_code IS NOT NULL) LIMIT 1"
+    ).fetchone():
+        raise ValueError("incompatible operation outcome")
+    tables = {row[0] for row in con.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+    for name in ("dvc_delivery", "dvc_review", "http_delivery", "http_result_ack"):
+        if name in tables and con.execute(f"SELECT 1 FROM {name} LIMIT 1").fetchone():
+            raise ValueError("delivery state requires current reader")
 
 
 if __name__ == "__main__":

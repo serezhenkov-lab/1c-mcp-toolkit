@@ -3,7 +3,7 @@
 	<Title>
 		<v8:item>
 			<v8:lang>ru</v8:lang>
-			<v8:content>MCP ToolKit (отключено)</v8:content>
+			<v8:content>MCP Toolkit (отключено)</v8:content>
 		</v8:item>
 	</Title>
 	<AutoTitle>false</AutoTitle>
@@ -610,7 +610,7 @@
 									<Title>
 										<v8:item>
 											<v8:lang>ru</v8:lang>
-											<v8:content>Расширенный ответ (Fork)</v8:content>
+											<v8:content>Расширенный ответ</v8:content>
 										</v8:item>
 									</Title>
 									<TitleLocation>Left</TitleLocation>
@@ -626,7 +626,7 @@
 									<Title>
 										<v8:item>
 											<v8:lang>ru</v8:lang>
-											<v8:content>Опасные операции (Fork)</v8:content>
+											<v8:content>Опасные операции</v8:content>
 										</v8:item>
 									</Title>
 									<ClearButton>false</ClearButton>
@@ -1032,27 +1032,6 @@
 										<Event name="OnChange">СледитьЗаКомандамиПриИзменении</Event>
 									</Events>
 								</CheckBoxField>
-								<LabelDecoration name="НадписьНашаСборка" id="282">
-									<TextColor>web:Blue</TextColor>
-									<Title>
-										<v8:item>
-											<v8:lang>ru</v8:lang>
-											<v8:content>Fork</v8:content>
-										</v8:item>
-									</Title>
-									<ToolTip>
-										<v8:item>
-											<v8:lang>ru</v8:lang>
-											<v8:content>https://github.com/serezhenkov-lab/1c-mcp-toolkit</v8:content>
-										</v8:item>
-									</ToolTip>
-									<Hyperlink>true</Hyperlink>
-									<Events>
-										<Event name="Click">НадписьВерсияНажатие</Event>
-									</Events>
-									<ContextMenu name="НадписьНашаСборкаКонтекстноеМеню" id="283"/>
-									<ExtendedTooltip name="НадписьНашаСборкаРасширеннаяПодсказка" id="284"/>
-								</LabelDecoration>
 								<LabelDecoration name="НадписьВерсия" id="188">
 									<Title>
 										<v8:item>
@@ -1063,7 +1042,7 @@
 									<ToolTip>
 										<v8:item>
 											<v8:lang>ru</v8:lang>
-											<v8:content>https://github.com/ROCTUP/1c-mcp-toolkit</v8:content>
+											<v8:content>https://github.com/serezhenkov-lab/1c-mcp-toolkit</v8:content>
 										</v8:item>
 									</ToolTip>
 									<AutoMaxWidth>false</AutoMaxWidth>

@@ -11,7 +11,7 @@
 namespace mcp::dvc {
 enum Kind : unsigned char {
     Hello=1, Welcome, Resume, State, Synced, Ready, Request, Result,
-    Ack, Ping, Pong, Error, Close, Closed, Progress, Bound
+    Ack, Ping, Pong, Error, Close, Closed, Progress, Bound, Reconciled=17
 };
 constexpr unsigned fragment=16384, maxRequest=1<<20, maxResult=4<<20;
 struct Disconnected { DWORD error; };
@@ -159,7 +159,7 @@ struct Wire {
             auto h=stream.data();
             unsigned char k=h[5];
             unsigned t=word(h+12),off=word(h+16),n=word(h+20);
-            check(!memcmp(h,"MCPD\1",5) && k>=1 && k<=Bound && !h[6] && !h[7]);
+            check(!memcmp(h,"MCPD\1",5) && k>=1 && k<=Reconciled && !h[6] && !h[7]);
             check(incoming!=UINT32_MAX && word(h+8)==incoming+1 &&
                   t<=(k==Request?maxRequest:fragment) && off==partial.size() && off<t &&
                   n==std::min(fragment,t-off) && (!off || (k==kind && t==total)),"bad_fragment");

@@ -5,6 +5,7 @@
 #include <thread>
 
 namespace mcp {
+namespace dvc { enum class ReplyStatus; }
 // One in-flight operation. Only the form thread calls the 1C API.
 class DvcTransport {
 public:
@@ -12,9 +13,27 @@ public:
     bool Start(std::string channel, std::string database, std::string user, std::string details = {});
     bool Stop();
     std::string Next();
-    bool Reply(const std::string& id, std::string body);
+    dvc::ReplyStatus Reply(const std::string& id, std::string body, const std::string& outcome = {});
     bool Mark(const std::string& id, const std::string& state);
 private:
+#ifdef MCPHTTPTRANSPORT_DVC_TEST
+    friend struct DvcQueueTest;
+#endif
+    void CloseQueue();
+    std::string TakeReply(bool disconnected, bool& shortened);
+    // A disconnect inside the loop can still have a writer. Only the final
+    // exit closes admission. Drain after closing, including on protocol errors.
+    template<class Serve,class Collect>
+    void RunAndDrain(Serve serve,Collect collect) {
+        try { serve(); }
+        catch(...) {
+            CloseQueue();
+            collect(true);
+            throw;
+        }
+        CloseQueue();
+        collect(true);
+    }
     void ExpireCode(bool disconnected);
     void Run(std::string channel, std::string database, std::string user, std::string details);
     void Status(const std::string& value);
@@ -26,6 +45,7 @@ private:
     enum class Phase { None, Offered, Awaiting, Running, Finished };
     Phase phase_=Phase::None;
     bool notifyApproval_=false, notifyRunning_=false, invalidate_=false;
+    bool shortAllowed_=false, shortQueued_=false;
     unsigned long long deadline_ = 0;
 };
 }

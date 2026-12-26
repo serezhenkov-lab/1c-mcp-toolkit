@@ -19,7 +19,7 @@ if (!$LocalTest) {
 function Start-StandCopy([string]$channel,[string]$role) {
 $run=@{id=[guid]::NewGuid().ToString('N')}
 if ($role) { $run.id=$role+$run.id.Substring(1) }
-Write-Output "Test $channel, Fork $($manifest.version), work: $env:TEMP\ToolkitRdp-$($run.id)"
+Write-Output "Test $channel, Toolkit $($manifest.version), work: $env:TEMP\ToolkitRdp-$($run.id)"
 # PREFLIGHT
 if ($Transactions) { $verifyArguments=$arguments }
 $arguments = @('ENTERPRISE','/F',('"' + $work + '"'),'/N','MVPTester','/Execute',('"' + $work + '\Toolkit.epf"'),

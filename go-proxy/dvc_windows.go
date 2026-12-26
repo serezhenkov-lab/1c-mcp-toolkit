@@ -38,6 +38,7 @@ type dvcHub struct {
 	memory      atomic.Int64
 }
 type dvcRoute struct {
+	reviewID               string
 	revision               uint64
 	resetting              bool
 	token                  string
@@ -49,15 +50,21 @@ type dvcRoute struct {
 	active                 *dvcSession
 	ready                  bool
 	occupied               atomic.Bool
+	retryLookup            atomic.Bool
 	reason                 string
 	stage                  string
 	seen                   time.Time
 	lastConnection         lastConnection
 }
 type dvcSession struct {
+	recovery      bool
+	reviewedKey   *dvcKey
+	ackID         string
+	shortResult   bool
 	released      bool // only the session loop may release its lease
 	lease         *formLease
 	monitorFields object
+	formSeen      time.Time // protected by route.mu, never advanced by native keepalives
 	registered    time.Time
 	route         *dvcRoute
 	w             *dvcWire
@@ -102,6 +109,8 @@ type dvcMessage struct {
 	Code    string          `json:"code"`
 }
 type dvcCall struct {
+	internalRead  bool
+	deadline      time.Time
 	key           dvcKey
 	request, tool string
 	command       []byte
@@ -226,6 +235,7 @@ func openDVC(cfg settings, router *sync.Mutex, lanes map[string]*lane, r *channe
 		return nil, err
 	}
 	j.interval = time.Duration(cfg.JournalCleanupInterval)
+	j.dvc = true
 	h := &dvcHub{router: router, lanes: lanes, registry: r, index: index, routes: map[string]*dvcRoute{}, j: j}
 	h.removed = cfg.removedChannels
 	if r != nil {
@@ -246,7 +256,12 @@ func (h *dvcHub) load(root string) error {
 	if _, err := db.Exec(databaseSchema); err != nil {
 		return err
 	}
-	if _, err = db.Exec(dvcSchema); err != nil {
+	if _, err = db.Exec(dvcSchema + dvcReviewSchema); err != nil {
+		return err
+	}
+	// A pending delivery can predate the reserve column. Do not infer
+	// anything about its key or negotiated features from its spelling.
+	if _, err = db.Exec("UPDATE operations SET reserve_bytes=? WHERE reserve_bytes=0 AND id IN (SELECT operation FROM dvc_delivery WHERE digest IS NULL)", resultLimit); err != nil {
 		return err
 	}
 	if _, err = db.Exec("INSERT OR IGNORE INTO dvc_profile VALUES(1,?)", uuid.NewString()); err != nil {
@@ -338,6 +353,11 @@ func (h *dvcHub) load(root string) error {
 	}
 	if err := rows.Err(); err != nil {
 		return err
+	}
+	for _, r := range h.routes {
+		if err := r.refreshReviewLocked(); err != nil {
+			return err
+		}
 	}
 	if h.registry != nil {
 		for key, e := range h.registry.endpoints {
@@ -434,7 +454,7 @@ func (h *dvcHub) route(name string, w http.ResponseWriter, req *http.Request) bo
 			if len(req.Header.Values("Authorization")) == 0 || req.URL.Path != "/mcp" && !message {
 				return false
 			}
-			if !authorized(r) || !r.credentialValid() || !r.matchesEndpoint() {
+			if !authorized(r) || !r.credentialValid() || !r.matchesEndpointContext(req.Context()) {
 				http.NotFound(w, req)
 				return true
 			}
@@ -557,7 +577,9 @@ func (s *dvcSession) release() {
 	s.released = true
 	r := s.route
 	if s.current != nil {
-		r.h.j.abandon(s.current.key.Operation, "reconciling")
+		if r.h.j.abandon(s.current.key.Operation, "reconciling") != nil {
+			s.failure = "storage_unavailable"
+		}
 		s.record(callEvent{Stage: "delivery_unknown"})
 		if s.failure == "" {
 			s.failure = "reconciliation_required"
@@ -574,11 +596,15 @@ func (s *dvcSession) release() {
 		}
 		r.lastConnection.remember(r.seen, s.monitorFields, "")
 		r.active = nil
+		r.resetting = false
 		r.ready = false
 		r.reason = "consumer_unavailable"
 		r.stage = "offline"
 		if s.failure != "" {
 			r.reason = s.failure
+		}
+		if r.refreshReviewLocked() != nil {
+			r.reason = "storage_unavailable"
 		}
 	}
 	close(s.stopped)
@@ -624,11 +650,22 @@ func (h *dvcHub) serve(ctx context.Context, p dvcStream) {
 	defer s.release()
 	caps := dvcCaps
 	detailsAllowed := slices.Contains(m.Caps, "monitor_details") && h.monitor != nil && h.monitor.visible()[m.Channel].dvc == s.route
+	versionsOnly := !detailsAllowed && slices.Contains(m.Caps, "status_version_v1")
 	if detailsAllowed {
 		caps = append(slices.Clone(dvcCaps), "monitor_details")
+	} else if versionsOnly {
+		caps = append(slices.Clone(dvcCaps), "status_version_v1")
 	}
 	if slices.Contains(m.Caps, "close_ack") {
 		caps = append(slices.Clone(caps), "close_ack")
+	}
+	s.shortResult = slices.Contains(m.Caps, "short_result_v1")
+	if s.shortResult {
+		caps = append(slices.Clone(caps), "short_result_v1")
+	}
+	s.recovery = slices.Contains(m.Caps, "recovery_v1")
+	if s.recovery {
+		caps = append(slices.Clone(caps), "recovery_v1")
 	}
 	if w.send(dWelcome, object{"generation": s.gen, "binding_id": m.Binding, "attempt": m.Attempt, "proxy_id": h.proxy,
 		"minor": 0, "caps": caps, "required": dvcCaps, "tools": s.tools, "limits": m.Limits}) != nil {
@@ -645,7 +682,7 @@ func (h *dvcHub) serve(ctx context.Context, p dvcStream) {
 		return
 	}
 	if bound.Details != nil {
-		if !detailsAllowed {
+		if !detailsAllowed && !versionsOnly {
 			s.error("protocol_error")
 			return
 		}
@@ -656,6 +693,9 @@ func (h *dvcHub) serve(ctx context.Context, p dvcStream) {
 			metadata.update(conn, rawFields)
 			view := object{}
 			for key, value := range metadata.fields {
+				if versionsOnly && key != "platform_version" && key != "release" {
+					continue
+				}
 				view[key] = value
 			}
 			if build, ok := rawFields["build"].(string); ok && epfVersion.MatchString(build) {
@@ -689,18 +729,29 @@ func (s *dvcSession) sync(pending *dvcKey) bool {
 	var k dvcKey
 	db := s.route.h.j.db
 	err := db.QueryRow("SELECT operation,delivery,origin,fingerprint FROM dvc_delivery JOIN operations ON operation=id WHERE binding=? AND digest IS NULL", s.route.binding).Scan(&k.Operation, &k.Delivery, &k.Origin, &k.FP)
+	// A failed write during the previous disconnect must be recoverable on
+	// the same endpoint once SQLite is writable again. No new job exists yet.
+	if err == nil && s.route.h.j.abandon(k.Operation, "reconciling") != nil {
+		s.error("storage_unavailable")
+		return false
+	}
 	switch {
 	case err == sql.ErrNoRows && pending == nil:
-		var blocked bool
-		if db.QueryRow("SELECT EXISTS(SELECT 1 FROM operations WHERE channel=? AND state='unknown')", s.route.name).Scan(&blocked) != nil || blocked {
+		err = db.QueryRow("SELECT o.id,d.delivery,d.origin,o.fingerprint FROM operations o LEFT JOIN dvc_delivery d ON d.operation=o.id AND d.binding=? WHERE o.channel=? AND "+dvcUnknown+" ORDER BY EXISTS(SELECT 1 FROM dvc_review v WHERE v.operation=o.id AND closed_at IS NULL) DESC,o.id LIMIT 1", s.route.binding, s.route.name).Scan(&k.Operation, &k.Delivery, &k.Origin, &k.FP)
+		if err == nil && s.reviewed(k) {
+			s.reviewedKey = &k
+		} else if err != sql.ErrNoRows {
 			s.error("reconciliation_required")
 			return false
 		}
 		return s.signal(dSynced) == nil
+	case err == nil && pending == nil && s.reviewed(k):
+		s.reviewedKey = &k
+		return s.signal(dSynced) == nil
 	case err == sql.ErrNoRows:
 		k = *pending
-		var ok int
-		if db.QueryRow("SELECT 1 FROM dvc_delivery JOIN operations ON operation=id WHERE binding=? AND operation=? AND delivery=? AND origin=? AND fingerprint=?", s.route.binding, k.Operation, k.Delivery, k.Origin, k.FP).Scan(&ok) != nil {
+		// Reopening a retained receipt and pinning it against cleanup are one operation.
+		if requireTransition(db.Exec("UPDATE operations SET ack_pending=1 WHERE id=? AND fingerprint=? AND EXISTS(SELECT 1 FROM dvc_delivery WHERE binding=? AND operation=id AND delivery=? AND origin=? AND length(digest)=64)", k.Operation, k.FP, s.route.binding, k.Delivery, k.Origin)) != nil {
 			s.error("reconciliation_required")
 			return false
 		}
@@ -766,19 +817,35 @@ func (s *dvcSession) loop(ctx context.Context) {
 			reason := "timeout"
 			if c.ctx.Err() == nil {
 				reason = s.reserve(c)
+				if reason != "" && c.ctx.Err() != nil {
+					reason = "timeout"
+					if !time.Now().Before(c.deadline) {
+						reason = startExpired
+					}
+				}
 			}
 			if c.reserved != nil {
 				c.reserved <- reason
 			}
 			if reason != "" {
-				c.done <- failure(reason)
+				c.done <- dvcRefusal(reason)
+				continue
+			}
+			command, why := s.prepareDispatch(c)
+			if why != "" {
+				if err := s.cancelUnsent(c, why); err != nil {
+					s.current = c
+					s.error("reconciliation_required")
+					return
+				}
+				c.done <- failure(why)
 				continue
 			}
 			s.current = c
 			next = nil
 			s.route.setState("dispatched", "channel_busy")
 			s.record(callEvent{Stage: "queued", Operation: c.key.Operation, OperationState: "queued"})
-			if s.w.write(dRequest, c.command) != nil {
+			if s.w.write(dRequest, command) != nil {
 				return
 			}
 			s.record(callEvent{Stage: "dispatched"})
@@ -818,6 +885,14 @@ func (s *dvcSession) loop(ctx context.Context) {
 					s.error("protocol_error")
 					return
 				}
+				if err := s.confirmReady(); err != nil {
+					if errors.Is(err, errDVCUnresolved) {
+						s.error("reconciliation_required")
+					} else {
+						s.error("storage_unavailable")
+					}
+					return
+				}
 				next = s.submit
 				s.route.setState("idle", "")
 			case dState:
@@ -826,6 +901,11 @@ func (s *dvcSession) loop(ctx context.Context) {
 					return
 				}
 				switch m.State {
+				case "result_missing":
+					if !s.reconcileMissing(m) {
+						s.error("reconciliation_required")
+						return
+					}
 				case "accepted": // Acceptance alone does not mean execution.
 				case "awaiting_approval", "running":
 					seq := 2
@@ -838,6 +918,9 @@ func (s *dvcSession) loop(ctx context.Context) {
 						s.error("storage_unavailable")
 						return
 					}
+					s.route.mu.Lock()
+					s.formSeen = last
+					s.route.mu.Unlock()
 					s.route.setState(m.State, "channel_busy")
 					s.record(lifecycleEvent(object{"lifecycle_event": m.State}))
 				default:
@@ -854,7 +937,14 @@ func (s *dvcSession) loop(ctx context.Context) {
 					s.error("reconciliation_required")
 					return
 				}
-				s.record(receiptEvent(out))
+				// A replay from a previous connection, native expiry or rejection
+				// is not proof that the current 1C form has responded.
+				if m.Origin == s.gen && out["success"] == true {
+					s.route.mu.Lock()
+					s.formSeen = last
+					s.route.mu.Unlock()
+				}
+				s.record(committedReceipt(out, true))
 				s.route.setState("received", "channel_busy")
 				if s.current.done != nil {
 					s.current.done <- out
@@ -868,9 +958,14 @@ func (s *dvcSession) loop(ctx context.Context) {
 					s.failure = "reconciliation_required"
 					return
 				}
+				s.ackID = m.Operation
 				if out["lifecycle_outcome"] == "unknown" {
-					s.error("reconciliation_required")
-					return
+					if !s.reviewed(m.dvcKey) {
+						s.error("reconciliation_required")
+						return
+					}
+					key := m.dvcKey
+					s.reviewedKey = &key
 				}
 				if closing == nil && s.signal(dSynced) != nil {
 					return
@@ -914,6 +1009,10 @@ func (r *dvcRoute) setState(stage, reason string) {
 }
 
 func (s *dvcSession) reserve(c *dvcCall) string {
+	ctx := c.ctx
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	s.route.mu.Lock()
 	if s.route.resetting || s.route.active != s {
 		s.route.mu.Unlock()
@@ -922,26 +1021,39 @@ func (s *dvcSession) reserve(c *dvcCall) string {
 	s.route.revision++
 	s.route.mu.Unlock()
 	if reg := s.route.h.registry; reg != nil && reg.j.cross != nil {
-		unlock, why := reg.j.cross.guard(s.route.name, c.request, reg.j)
+		unlock, why := reg.j.cross.guard(ctx, s.route.name, c.request, reg.j)
 		defer unlock()
 		if why != "" {
 			return why
 		}
 	}
-	tx, err := s.route.h.j.db.Begin()
+	tx, err := s.route.h.j.db.BeginTx(ctx, nil)
 	if err != nil {
 		return "operation_store_unavailable"
 	}
 	defer tx.Rollback()
 	u, err := measure(tx)
-	var pending int64
-	if err != nil || u.reason() != "" || tx.QueryRow("SELECT count(*) FROM dvc_delivery WHERE digest IS NULL").Scan(&pending) != nil ||
-		u.payload+pending*int64(dvcMax.Result)+int64(s.w.lim.Result) > payloadLimit {
+	if err != nil {
 		return "operation_store_unavailable"
 	}
+	required := int64(s.w.lim.Result)
+	if why := u.admissionReason(required); why != "" {
+		signalMaintenance(s.route.h.j.pressure)
+		return why
+	}
 	k := c.key
-	_, err = tx.Exec("INSERT INTO operations(id,channel,request_key,fingerprint,tool,state,created,updated) VALUES(?,?,?,?,?,'queued',unixepoch('subsec'),unixepoch('subsec'))",
-		k.Operation, s.route.name, c.request, k.FP, c.tool)
+	key := c.request
+	if c.internalRead {
+		if c.tool != "execute_query" && c.tool != "get_metadata" {
+			return "invalid_params"
+		}
+		if why := readQuota(tx, s.route.name, required); why != "" {
+			return why
+		}
+		key = privateReadKey(k)
+	}
+	_, err = tx.Exec("INSERT INTO operations(id,channel,request_key,fingerprint,tool,state,created,updated,short_allowed,reserve_bytes,internal_read) VALUES(?,?,?,?,?,'queued',unixepoch('subsec'),unixepoch('subsec'),?,?,?)",
+		k.Operation, s.route.name, key, k.FP, c.tool, s.shortResult, required, c.internalRead)
 	if err != nil {
 		return "operation_store_unavailable"
 	}
@@ -970,8 +1082,17 @@ func (s *dvcSession) save(m dvcMessage, raw []byte) (object, error) {
 	}
 	defer tx.Rollback()
 	var digest sql.NullString
-	if err = tx.QueryRow("SELECT digest FROM dvc_delivery WHERE binding=? AND operation=? AND delivery=? AND origin=?", s.route.binding, m.Operation, m.Delivery, m.Origin).Scan(&digest); err != nil {
+	var allowed bool
+	if err = tx.QueryRow("SELECT digest,short_allowed FROM dvc_delivery JOIN operations ON operation=id WHERE binding=? AND operation=? AND delivery=? AND origin=? AND fingerprint=?", s.route.binding, m.Operation, m.Delivery, m.Origin, m.FP).Scan(&digest, &allowed); err != nil {
 		return nil, err
+	}
+	state, reason, err := dvcOutcome(out, allowed && s.shortResult)
+	if err != nil {
+		return nil, err
+	}
+	if reason != "" {
+		rejection, _ := out["rejection_reason"].(string)
+		out = shortResult(m.Operation, state, reason, rejection)
 	}
 	if digest.Valid {
 		if digest.String != m.Digest {
@@ -981,15 +1102,14 @@ func (s *dvcSession) save(m dvcMessage, raw []byte) (object, error) {
 	}
 	// A denial is final without a running event. Never infer approval from a
 	// success response for a command that is still awaiting a decision.
-	rejected := out["success"] == false && out["lifecycle_outcome"] == "rejected"
+	rejected := state == "rejected"
 	if err = requireTransition(tx.Exec("UPDATE operations SET state='running' WHERE id=? AND fingerprint=? AND (state IN ('running','unknown') OR (state='queued' AND tool<>'execute_code') OR (? AND state IN ('queued','awaiting_approval')))", m.Operation, m.FP, rejected)); err != nil {
 		return nil, err
 	}
-	if err = finishOperation(tx, m.Operation, out); err != nil {
+	if _, err = storeReceipt(tx, m.Operation, out, state, reason, m.Body, true); err != nil {
 		return nil, err
 	}
-	// finishOperation can report success while saving only result_storage_quota.
-	// ACK requires a stored response, not merely a successful transaction.
+	// Both an original response and a negotiated receipt require durable bytes.
 	if err = requireTransition(tx.Exec("UPDATE dvc_delivery SET digest=? WHERE operation=? AND digest IS NULL AND EXISTS (SELECT 1 FROM operations WHERE id=? AND result IS NOT NULL)", m.Digest, m.Operation, m.Operation)); err != nil {
 		return nil, err
 	}
@@ -997,4 +1117,38 @@ func (s *dvcSession) save(m dvcMessage, raw []byte) (object, error) {
 		return nil, err
 	}
 	return out, nil
+}
+
+// The legacy size error can follow a successful write. Only a receipt agreed
+// both at dispatch and at recovery can refine that unknown outcome.
+func dvcOutcome(out object, allowed bool) (string, string, error) {
+	_, hasOutcome := out["execution_outcome"]
+	_, hasAvailability := out["result_available"]
+	if !hasOutcome && !hasAvailability {
+		if out["success"] == false && out["error"] == "result_serialization_failed" && out["lifecycle_outcome"] == "unknown" {
+			return "unknown", "result_serialization_failed", nil
+		}
+		if out["success"] == false && out["error"] == "message_too_large" {
+			return "unknown", "message_too_large", nil
+		}
+		return executionOutcome(out), "", nil
+	}
+	if !allowed || out["success"] != false || out["error"] != "message_too_large" || out["result_available"] != false {
+		return "", "", errDVCProtocol
+	}
+	state, _ := out["execution_outcome"].(string)
+	switch state {
+	case "succeeded", "unknown", "failed":
+		if len(out) == 4 {
+			return state, "message_too_large", nil
+		}
+	case "rejected":
+		switch out["rejection_reason"] {
+		case "mode_deny", "user_declined", "approval_stale":
+			if len(out) == 5 {
+				return state, "message_too_large", nil
+			}
+		}
+	}
+	return "", "", errDVCProtocol
 }
