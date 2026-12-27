@@ -261,11 +261,12 @@ async def baseline(stack, work, url, alpha, session, recover=False):
         print("BASELINE: alpha stalled with replacement, beta operational")
 
 
-def start_proxy(work, cfg, executable, recovery):
+def start_proxy(work, cfg, executable, recovery, *, debug_dbgs_port=None):
     return subprocess.Popen(
         [
             executable,
             *(["-local-file-recovery"] if recovery else []),
+            *(["-debug-dbgs-port", str(debug_dbgs_port)] if debug_dbgs_port is not None else []),
             "-config",
             cfg,
             "-exchange",

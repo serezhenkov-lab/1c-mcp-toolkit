@@ -89,6 +89,19 @@ time,code{font:13px/1.6 Consolas,monospace;color:#415c73;overflow-wrap:anywhere}
 .metrics{gap:12px;grid-template-columns:repeat(auto-fit,minmax(min(176px,100%),1fr))}
 .metric{font-weight:400}
 .metric strong{display:block;font-size:24px;color:var(--ink);padding:4px 0}
+.report-modes{display:flex;align-items:center;flex-wrap:wrap;gap:5px;margin:14px 0}
+.report-modes a{padding:7px 12px;border:1px solid var(--line);border-radius:8px;background:white;font-size:14px}
+.report-modes a[aria-current]{color:white;background:var(--accent);border-color:var(--accent)}
+.report-modes small{flex:1 1 280px;margin-left:6px}
+.filters:has([type=date]){display:grid;grid-template-columns:repeat(auto-fit,minmax(min(150px,100%),1fr))}
+.filters:has([type=date]) a{text-align:center}
+.daily-coverage small{font-variant-numeric:tabular-nums}
+.inventory{margin-bottom:10px}
+.inventory details{border:1px solid var(--line);border-radius:10px;background:white;margin-top:10px;overflow-wrap:anywhere}
+.inventory summary{cursor:pointer;padding:12px 16px;color:var(--accent);font-size:14px}
+.inventory summary:hover{background:#f5fbfb}
+.inventory .facts{margin:0;border:0;box-shadow:none;padding:0 16px 12px;gap:12px;font-size:14px}
+.inventory .table,.inventory details>small{margin:0 12px 12px}
 progress{accent-color:#148c82;width:84px;height:11px}
 #login{padding:32px;margin:10vh auto;max-width:540px}
 #error{color:#a52536}

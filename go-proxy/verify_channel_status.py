@@ -31,6 +31,7 @@ from local_file_stand import (
 )
 from package_local_rc import EPF, PROXY
 from verify import call, query
+from verify_tools import assert_catalog
 
 BIN = ROOT / ".local/task027"
 SECRET = "qa027-secret-" + uuid.uuid4().hex
@@ -151,10 +152,7 @@ async def run():
             ClientSession(reader, writer) as session,
         ):
             await session.initialize()
-            names = {t.name for t in (await session.list_tools()).tools}
-            assert "get_channel_status" in names and not any(
-                "force" in n or "review" in n for n in names
-            )
+            assert_catalog((await session.list_tools()).tools, "file")
 
             async def quick(tool, **args):
                 start_at = time.perf_counter()
@@ -196,9 +194,9 @@ async def run():
                 ClientSession(r, w) as remote,
             ):
                 await remote.initialize()
-                assert "get_channel_status" not in {
-                    t.name for t in (await remote.list_tools()).tools
-                }
+                assert_catalog((await remote.list_tools()).tools, "http")
+                http_status = await remote.call_tool("get_channel_status", {})
+                assert http_status.structuredContent["result"]["transport"] == "http"
                 await asyncio.sleep(0.2)
             beta = client(stack, work, BETA, "beta")
             await asyncio.wait_for(query(mcp, BETA), 30)

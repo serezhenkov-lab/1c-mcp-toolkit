@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"database/sql"
+	"strings"
 )
 
 // Both parts are fixed SHA-256 hex values. A client request_id is limited to
@@ -57,10 +58,15 @@ func (j *journal) sweepDVCReads() (int, error) {
 		return 0, e
 	}
 	defer tx.Rollback()
+	args := []any{"execute_query", "get_metadata"}
+	for _, name := range dvcFormReads {
+		args = append(args, name)
+	}
+	allowed := strings.Repeat("?,", len(args)-1) + "?"
 	rows, e := tx.Query(`SELECT o.id FROM operations o JOIN dvc_delivery d ON d.operation=o.id
- WHERE o.internal_read=1 AND o.ack_pending=0 AND o.tool IN ('execute_query','get_metadata')
+ WHERE o.internal_read=1 AND o.ack_pending=0 AND o.tool IN (`+allowed+`)
  AND o.state='result_expired' AND o.expires<=unixepoch('subsec') AND (length(d.digest)=64 OR d.digest='')
- AND NOT EXISTS(SELECT 1 FROM dvc_review v WHERE v.operation=o.id) LIMIT ?`, batchRows)
+ AND NOT EXISTS(SELECT 1 FROM dvc_review v WHERE v.operation=o.id) LIMIT ?`, append(args, batchRows)...)
 	if e != nil {
 		return 0, e
 	}

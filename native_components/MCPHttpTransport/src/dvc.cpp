@@ -143,8 +143,6 @@ Json requestKey(const Json& m,const std::string& generation,const Json& tools) {
             {"origin",generation},{"fp",fp}};
 }
 
-const Json readTools={"execute_query","get_metadata"};
-const Json allowedTools={"execute_query","get_metadata","execute_code"};
 const Json limits={{"fragment",fragment},{"control",fragment},{"credit",1},{"request",maxRequest},{"result",maxResult}};
 }
 
@@ -153,7 +151,9 @@ void DvcTransport::Run(std::string channel,std::string database,std::string user
         Json report;
         if(!details.empty() && details.size()<=3072)
             report=Json::parse(details,nullptr,false);
-        const auto offered=Features::offer(report.is_object());
+        const bool extended=takeFormFlag(report,"form_reads_v1");
+        const bool direct=takeFormFlag(report,"direct_code_v1");
+        const auto offered=Features::offer(report.is_object(),extended,direct);
         const auto subject=principal(logicalDatabase(database),user);
         const auto instance=uuid(),session=uuid();
         Record record("binding/"+subject+"/"+channel);
@@ -184,7 +184,7 @@ void DvcTransport::Run(std::string channel,std::string database,std::string user
                 Features features;
                 Json receipt,gen,tools;
                 auto send=[&](Kind kind,const Json& data) { wire.send(link,kind,data.dump()); };
-                send(Hello,{{"minor",0},{"caps",offered},{"required",capabilities},{"tools",allowedTools},
+                send(Hello,{{"minor",0},{"caps",offered},{"required",capabilities},{"tools",extended?formTools:allowedTools},
                             {"limits",limits},{"binding_id",binding},{"principal_id",subject},{"database_id",database},
                             {"channel",channel},{"session",session},{"instance",instance},{"attempt",attempt},
                             {"resume",state.at("proxy_id")!=""}});
@@ -241,8 +241,9 @@ void DvcTransport::Run(std::string channel,std::string database,std::string user
                     if(generation.empty()) {
                         check(kind==Welcome && m.size()==9 && m.at("binding_id")==binding && m.at("attempt")==attempt &&
                               m.at("minor")==0 && m.at("limits")==limits &&
-                              m.at("required")==capabilities && (m.at("tools")==allowedTools || m.at("tools")==readTools));
-                        features=Features::select(m.at("caps"),report.is_object());
+                              m.at("required")==capabilities);
+                        features=Features::select(m.at("caps"),report.is_object(),extended,direct);
+                        check(features.acceptsTools(m.at("tools")));
                         missing.welcome(features.recovery);
                         if(state.contains("short_body") && !features.shortResult) throw Rejected{"reconciliation_required"};
                         tools=m.at("tools");

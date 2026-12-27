@@ -66,6 +66,52 @@ class JournalTests(unittest.TestCase):
             self.store.reserve('a', 'new', 'execute_code', {})
         self.assertEqual(self.store.reserve('a', 'key', 'execute_code', {}), (op, False))
 
+    def test_reads_and_retries_remain_available_without_a_writable_journal(self):
+        op, _ = self.store.reserve('a', 'key', 'execute_code', {})
+        self.store.transition(op, 'running')
+        self.store.finish(op, {'success': True, 'data': 42})
+        self.store.db.execute('PRAGMA query_only = ON')
+        self.assertEqual(self.store.snapshot('a', op)['result']['data'], 42)
+        self.assertEqual(self.store.reserve('a', 'key', 'execute_code', {}), (op, False))
+        with self.assertRaisesRegex(OperationError, 'request_conflict'):
+            self.store.reserve('a', 'key', 'execute_code', {'code': 'changed'})
+        with self.assertRaisesRegex(OperationError, 'operation_store_unavailable'):
+            self.store.reserve('a', 'new', 'execute_code', {})
+        self.now += 10
+        row, _ = self.store.find('a', 'key', 'execute_code', {})
+        self.assertEqual(row['state'], 'result_expired')
+        self.assertIsNone(row['result'])
+        expired = self.store.snapshot('a', op)
+        self.assertEqual(expired['execution_outcome'], 'succeeded')
+        self.assertEqual(expired['delivery_status'], 'expired')
+        self.assertEqual(expired['result_unavailable_reason'], 'result_expired')
+        self.assertIsNone(expired['result'])
+        self.store.db.execute('PRAGMA query_only = OFF')
+        self.store.expire_results()
+        self.assertEqual(self.store.snapshot('a', op), expired)
+        self.assertEqual(self.store.db.execute('SELECT COUNT(*) FROM operations').fetchone()[0], 1)
+
+    def test_legacy_receipts_cannot_prove_execution_or_availability(self):
+        op, _ = self.store.reserve('a', 'legacy', 'execute_code', {})
+        for reason in ('message_too_large', 'result_storage_quota', 'result_serialization_failed'):
+            self.store.db.execute("UPDATE operations SET state='failed',error_code=? WHERE id=?", (reason, op))
+            snap = self.store.snapshot('a', op)
+            self.assertEqual(snap['execution_outcome'], 'unknown')
+            self.assertEqual(snap['delivery_status'], 'summary_only')
+            self.assertFalse(snap['result_available'])
+            self.assertEqual(snap['result_unavailable_reason'], reason)
+            self.assertEqual(snap['result']['lifecycle_outcome'], 'unknown')
+        self.store.db.execute('UPDATE operations SET expires=0 WHERE id=?', (op,))
+        preview = self.store.snapshot('a', op)
+        self.assertEqual(preview['execution_outcome'], 'unknown')
+        self.store.expire_results()
+        self.assertEqual(self.store.snapshot('a', op), preview)
+        self.store.db.execute('UPDATE operations SET execution_outcome=NULL,error_code=NULL WHERE id=?', (op,))
+        snap = self.store.snapshot('a', op)
+        self.assertEqual(snap['delivery_status'], 'expired')
+        self.assertEqual(snap['execution_outcome'], 'unknown')
+        self.assertEqual(snap['result_unavailable_reason'], 'result_expired')
+
     def test_result_quota_preserves_outcome_without_false_success(self):
         self.store.max_result_bytes = 10
         op, _ = self.store.reserve('a', 'key', 'execute_code', {})
@@ -188,6 +234,11 @@ class QueueTests(unittest.IsolatedAsyncioTestCase):
                 await self.q.get_next_command('a', 0)
         self.assertEqual(self.q.operation_store().get('a', op)['state'], 'queued')
         self.assertIsNone(await self.q.get_next_command('a', 0))  # no uncommitted dispatch
+        self.q._journal.close()
+        with patch.object(operation_api, 'channel_command_queue', self.q):
+            for reply in (await operation_api.operation_status('a', op),
+                          await operation_api.execute_operation('a', 'key', 'Результат = 1;')):
+                self.assertEqual(reply, {'success': False, 'error': 'operation_store_unavailable'})
 
     async def test_file_transport_late_response_is_durable(self):
         bridge = FileTransport(Path(self.temp.name) / 'files', 'a', self.q, 30, CommandResult)

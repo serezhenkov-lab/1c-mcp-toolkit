@@ -33,6 +33,7 @@ func (l *lane) legacyPoll(instance, attempt string) bool {
 	if l.retired || l.registration.database != "" {
 		return false
 	}
+	changed := l.host != nil || l.hostReleased
 	if l.host != nil {
 		if time.Since(l.lastSeen) < time.Minute || l.active != nil {
 			return false
@@ -51,6 +52,9 @@ func (l *lane) legacyPoll(instance, attempt string) bool {
 	l.hostReleased = false
 	l.lastSeen = now
 	l.available.Store(true)
+	if changed {
+		l.publishLocked(false)
+	}
 	return true
 }
 
@@ -74,6 +78,9 @@ func (l *lane) register(id [5]string, caps map[string]bool) (object, bool) {
 	l.hostReleased = false
 	l.lastSeen = time.Now()
 	l.available.Store(true)
+	if !same {
+		l.publishLocked(false)
+	}
 	return object{"version": 1, "finalization_owner": "proxy", "lease": l.host.lease, "generation": l.host.generation, "anonymization": false, "format": "json"}, true
 }
 func (l *lane) bound(lease string) bool {
@@ -138,6 +145,7 @@ func (l *lane) release(lease string) bool {
 	l.epoch++
 	l.lastSeen = time.Time{}
 	l.available.Store(false)
+	l.publishLocked(false)
 	return true
 }
 

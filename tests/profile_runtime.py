@@ -7,6 +7,7 @@ from datetime import timedelta
 
 from mcp import ClientSession
 from mcp.client.streamable_http import streamablehttp_client
+from mcp.client.sse import sse_client
 
 CLIENT = "799528fe-9577-4418-bf04-2742a8c54cdb"
 SERVER = "6ae4cf9b-2401-438b-9a39-2c72294350b9"
@@ -14,9 +15,10 @@ TOOLKIT = "e5f6a7b8-c9d0-1234-ef01-345678901234"
 
 
 @asynccontextmanager
-async def session(url, headers=None):
-    async with streamablehttp_client(url, headers=headers) as (reader, writer, _):
-        async with ClientSession(reader, writer, read_timeout_seconds=timedelta(seconds=45)) as client:
+async def session(url, headers=None, *, sse=False):
+    transport = sse_client if sse else streamablehttp_client
+    async with transport(url, headers=headers) as streams:
+        async with ClientSession(*streams[:2], read_timeout_seconds=timedelta(seconds=45)) as client:
             await client.initialize()
             yield client
 
@@ -34,7 +36,8 @@ async def check_identity(owner):
             'У = ПользователиИнформационнойБазы.ТекущийПользователь(); '
             'Результат = Метаданные.Имя = "DebugMcpPilot" И У.Имя = "ToolkitTester" '
             'И Не У.ЗащитаОтОпасныхДействий.ПредупреждатьОбОпасныхДействиях;'))
-    if identity.get("data") is not True:
+    # Embedded TOON represents scalar values as strings.
+    if not identity.get("success") or (identity.get("data") is not True and identity.get("data") != "true"):
         raise RuntimeError("Проверьте имя базы, пользователя и флажок защиты", identity)
 
 

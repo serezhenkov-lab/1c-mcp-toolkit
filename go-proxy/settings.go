@@ -59,18 +59,20 @@ func (v *cleanupInterval) UnmarshalJSON(raw []byte) error {
 }
 
 type settings struct {
-	RequireIdentity               bool                     `json:"require_identity_v2,omitempty"`
-	DatabaseAliases               map[string]locationAlias `json:"database_aliases,omitempty"`
-	DatabaseMove                  *databaseMove            `json:"database_move,omitempty"`
-	RDP                           bool                     `json:"rdp_dvc,omitempty"`
-	DiscoveryChannels             []string                 `json:"mcp_discovery_channels"`
-	AutoRegister                  bool                     `json:"auto_register,omitempty"`
-	Monitor                       monitorSettings          `json:"monitor"`
-	JournalCleanupInterval        cleanupInterval          `json:"journal_cleanup_interval"`
-	Port                          int                      `json:"port"`
-	Channels                      []string                 `json:"channels"`
-	DebugFileAliases              map[string]string        `json:"debug_file_aliases,omitempty"`
-	DebugFileEndpoints            map[string]string        `json:"debug_file_endpoints,omitempty"`
+	RequireIdentity               bool                       `json:"require_identity_v2,omitempty"`
+	DatabaseAliases               map[string]locationAlias   `json:"database_aliases,omitempty"`
+	DatabaseMove                  *databaseMove              `json:"database_move,omitempty"`
+	RDP                           bool                       `json:"rdp_dvc,omitempty"`
+	DiscoveryChannels             []string                   `json:"mcp_discovery_channels"`
+	AutoRegister                  bool                       `json:"auto_register,omitempty"`
+	Monitor                       monitorSettings            `json:"monitor"`
+	JournalCleanupInterval        cleanupInterval            `json:"journal_cleanup_interval"`
+	Port                          int                        `json:"port"`
+	Channels                      []string                   `json:"channels"`
+	DebugHTTPChannels             map[string]httpDebugConfig `json:"debug_http_channels,omitempty"`
+	DebugFileChannels             []string                   `json:"debug_file_channels,omitempty"`
+	DebugFileAliases              map[string]string          `json:"debug_file_aliases,omitempty"`
+	DebugFileEndpoints            map[string]string          `json:"debug_file_endpoints,omitempty"`
 	debugPort                     int
 	debugFile                     bool
 	localRecovery                 bool
@@ -80,10 +82,34 @@ type settings struct {
 	fileOverride, implicitDefault bool
 	configDigest                  string
 	fileDebugEndpoints            map[string]fileDebugEndpoint
+	fileProfiles                  *profileStore
 	httpChannel                   string
 	exchange, journal             string
 	dormantDVC                    map[string]bool
 	removedChannels               map[string]bool // shared with removal under the router lock
+}
+
+// Static file channels are already covered by -debug-file. Additional
+// permissions are exact names only, never a wildcard or an endpoint alias.
+func (cfg settings) validateDebugFileChannels() error {
+	if len(cfg.DebugFileChannels) == 0 {
+		return nil
+	}
+	if !cfg.AutoRegister || len(cfg.DebugFileChannels) > maxBindings {
+		return errors.New("debug_file_channels requires auto_register and at most 128 names")
+	}
+	seen := make(map[string]bool)
+	for _, name := range cfg.Channels {
+		seen[strings.ToLower(name)] = true
+	}
+	for _, name := range cfg.DebugFileChannels {
+		key := strings.ToLower(name)
+		if !validChannel.MatchString(name) || !filepath.IsLocal(name) || seen[key] {
+			return errors.New("invalid or conflicting debug_file_channels entry")
+		}
+		seen[key] = true
+	}
+	return nil
 }
 
 func defaultSettings() settings {
@@ -101,7 +127,7 @@ func readSettings() (settings, error) {
 	flag.StringVar(&root, "exchange", "", "file exchange root (default: exchange beside config)")
 	flag.StringVar(&journalPath, "journal-copy", "", "path to operations.sqlite3")
 	flag.IntVar(&cfg.debugPort, "debug-dbgs-port", 0, "enable experimental /debug/mcp for a local dbgs port")
-	flag.BoolVar(&cfg.debugFile, "debug-file", false, "enable debug tools on configured file channels")
+	flag.BoolVar(&cfg.debugFile, "debug-file", false, "enable debug tools on configured file channels and names in debug_file_channels")
 	flag.BoolVar(&cfg.localRecovery, "local-file-recovery", false, "enable fenced recovery only for verified local file clients")
 	flag.BoolVar(&cfg.localReview, "local-review", false, "enable owner-only administrative review for an isolated local test process")
 	flag.BoolVar(&cfg.setMonitorPassword, "set-monitor-password", false, "set the monitor password for this port and exit")
@@ -173,6 +199,12 @@ func readSettings() (settings, error) {
 			return cfg, fmt.Errorf("invalid or conflicting file channel %q", name)
 		}
 		seen[normalized] = true
+	}
+	if err := cfg.validateDebugHTTPChannels(); err != nil {
+		return cfg, err
+	}
+	if err := cfg.validateDebugFileChannels(); err != nil {
+		return cfg, err
 	}
 	cfg.fileDebugEndpoints = make(map[string]fileDebugEndpoint, len(cfg.DebugFileEndpoints))
 	for name, address := range cfg.DebugFileEndpoints {

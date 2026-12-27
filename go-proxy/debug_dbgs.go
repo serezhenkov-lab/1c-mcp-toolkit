@@ -25,6 +25,9 @@ const (
 )
 
 type dbgsClient struct {
+	// Optional additional constraint for a registered polling form. Called
+	// under the debugger mutex, before any client or server attachment.
+	checkClient   func(dbgsTarget) error
 	endpoint      string
 	alias         string
 	clusterServer bool

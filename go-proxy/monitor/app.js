@@ -10,6 +10,7 @@ const labels = {
   result_storage_quota:'Превышен лимит хранения результата',not_dispatched:'Не выдано',stored:'Ответ сохранён',
   summary_only:'Сохранён только итог',expired:'Срок хранения истёк',pending:'Доставка не подтверждена',
   reconciled:'Сверка проведена',reconciled_unknown:'Исход неизвестен · сверка проведена',
+  reconciling:'Ожидается сверка результата',executor_restarted:'Исполнитель перезапущен',
   result_serialization_failed:'Не удалось преобразовать ответ в JSON',
   ok:'В пределах лимитов',warning:'Ресурс заканчивается',full:'Приём ограничен',initializing:'Нет первого замера',unavailable:'Замер недоступен',
   expired_before_claim:'Отозвана до захвата',consumer_changed:'Поколение канала изменилось',
@@ -422,26 +423,146 @@ function channels(d,p) {
   return result;
 }
 const outcomes=['success','error','active','unknown','denied','cancelled'];
+const toolModes={http:'HTTP',http_debug:'HTTP с отладкой',file:'Файловый',file_debug:'Файловый с отладкой',dvc:'RDP DVC',host:'Серверный исполнитель'};
+const dimensions={mode:'Режим',proxy:'Версия прокси',build:'Сборка прокси',epf:'Версия EPF'};
+const groupName=(key,v)=>v==='~'?(key==='project'?'Без проекта':'Нет данных'):
+  key==='outcome'?label(v):key==='mode' && Object.hasOwn(toolModes,v)?toolModes[v]:v;
+
+function reportModes(p) {
+  const daily=p.daily==='1';
+  const box=el('div','report-modes');
+  box.setAttribute('role','group');
+  box.setAttribute('aria-label','Источник статистики');
+  // Each report has its own snapshot. Keep the version for drill-down
+  // within that report only.
+  const other={...p,page:'',version:''};
+  let rounded=false;
+  if(daily){
+    delete other.daily;
+    for(const key in dimensions)delete other[key];
+  }else{
+    other.daily='1';
+    for(const key of ['inventory','diagnostics','operation','measured'])delete other[key];
+    // Daily aggregates cover whole UTC days. Keep the exclusive end at
+    // midnight, only rounding it up when it falls within a day.
+    for(const key of ['from','to'])if(p[key]){
+      const stamp=Date.parse(p[key]);
+      const day=(key==='from'?Math.floor:Math.ceil)(stamp/86400000)*86400000;
+      other[key]=new Date(day).toISOString();
+      rounded ||= stamp!==day;
+    }
+  }
+  for(const [i,title] of ['По журналу','За длительный период'].entries()){
+    const current=i===Number(daily);
+    const a=link(title,'stats',current?p:other);
+    if(current)a.setAttribute('aria-current','page');
+    box.append(a);
+  }
+  if(rounded)box.append(small('При переходе к суточным итогам период расширится до полных дней UTC.'));
+  if(daily && Object.keys(dimensions).some(k=>p[k]))box.append(small('В режиме «По журналу» отборы по режиму и версиям снимаются.'));
+  return box;
+}
+
+function dailyCoverage(d) {
+  const reasons={
+    before_collection:'Часть периода предшествует началу сбора.',
+    history_gap:'Часть событий не попала в журнал.',
+    interrupted:'После прерывания работы часть событий могла быть потеряна.',
+    collection_paused:'В журнале есть период без суточного учёта.',
+    daily_limit:'Достигнут лимит суточных итогов.',
+    daily_age:'Истёк срок хранения части суточных итогов.',
+    late_limit:'Достигнут лимит связей для уточнения ответов.',
+    late_expired:'Истёк срок сверки позднего ответа.',
+    late_ambiguous:'Поздний ответ не удалось однозначно связать с вызовом.',
+    late_unmatched:'Для позднего ответа не найдена связь с вызовом.',
+    storage_pressure:'Для хранения статистики недостаточно места.'
+  };
+  const box=el('div','daily-coverage',small('Суточные итоги с '+d.from.slice(0,10)+' до '+d.to.slice(0,10)+' UTC. Верхняя граница исключена. Начало учёта '+date(d.since)+' UTC.'),
+    d.incomplete_day?small('Текущий день ещё не завершён.'):null);
+  if(d.partial){
+    const reason=Object.hasOwn(reasons,d.reason)?reasons[d.reason]:'Сведения за часть периода отсутствуют.';
+    const gap=d.gap && Date.parse(d.gap)>=Date.parse(d.from)?' Последний пропуск '+date(d.gap)+' UTC.':'';
+    box.append(el('p','warn','Неполные данные. '+reason+gap));
+  }
+  return box;
+}
+
 function filters(route,p) {
   const form=el('form','filters');
-  for(const [name,title] of Object.entries({from:'С · UTC',to:'До · UTC, исключая',project:'Проект',channel:'Канал',tool:'Инструмент',outcome:'Итог'})){
-    const input=el(name==='outcome'?'select':'input');
+  const daily=p.daily==='1';
+  const fields={from:'С · UTC',to:'До · UTC, исключая',project:'Проект',channel:'Канал',tool:'Инструмент',outcome:'Итог'};
+  if(daily)Object.assign(fields,dimensions);
+  for(const [name,title] of Object.entries(fields)){
+    const input=el(name==='outcome'||name==='mode'?'select':'input');
     input.name=name;
     if(name==='outcome') for(const v of ['',...outcomes]) input.add(new Option(v?label(v):'Все',v));
-    else if(name==='from'||name==='to'){input.type='datetime-local';input.step='1'}
-    else input.placeholder=name==='project'?'ID или ~':'Все';
-    input.value=input.type==='datetime-local'?(p[name]||'').replace(/Z$/,''):(p[name]||'');
+    else if(name==='mode')for(const v of ['',...Object.keys(toolModes),'~'])input.add(new Option(v?groupName(name,v):'Все',v));
+    else if(name==='from'||name==='to'){input.type=daily?'date':'datetime-local';input.step='1'}
+    else input.placeholder=name==='project'?'ID или ~':Object.hasOwn(dimensions,name)?'Версия или ~':'Все';
+    const value=p[name]||'';
+    input.value=input.type==='date'?value.slice(0,10):input.type==='datetime-local'?value.replace(/Z$/,''):value;
     form.append(el('label','',title,input));
   }
-  form.append(el('button','','Применить'),link('Сбросить',route));
+  form.append(el('button','','Применить'),link('Сбросить',route,daily?{daily:1}:{}));
+  form.oninput=()=>form.elements.to.setCustomValidity('');
   form.onsubmit=e=>{
     e.preventDefault();
     const values=Object.fromEntries(new FormData(form));
-    if(route==='stats' && p.diagnostics==='1')values.diagnostics='1';
-    for(const k of ['from','to']) if(values[k]) values[k]=new Date(values[k]+'Z').toISOString();
+    if(daily){
+      values.daily='1';
+      if(values.from && values.to && values.from>=values.to){
+        form.elements.to.setCustomValidity('Укажите день после начала периода. Верхняя граница не входит в отбор.');
+        form.reportValidity();
+        return;
+      }
+    }else if(route==='stats'){
+      if(p.diagnostics==='1')values.diagnostics='1';
+      if(p.inventory==='1')values.inventory='1';
+    }
+    for(const k of ['from','to'])if(values[k])values[k]=daily?values[k]+'T00:00:00Z':new Date(values[k]+'Z').toISOString();
     location.hash=url(route,values);
   };
   return form;
+}
+function toolInventory(d,p) {
+  const s=d.inventory;
+  const toggle=link(s?'Скрыть доступность инструментов':'Показать доступность инструментов','stats',{...p,inventory:s?'':'1'});
+  toggle.setAttribute('aria-expanded',String(!!s));
+  const box=el('div','inventory',toggle);
+  if(!s)return box;
+  const intervals=s.Intervals||[];
+  box.append(el('h2','','Доступность инструментов'),
+    small('Время в UTC. Конец интервала исключён. Число вызовов учитывает отборы и сохранённую историю.'),
+    small('Ответ на tools/list подтверждает выдачу каталога клиенту. Неизвестно, показал ли клиент список модели.'));
+  if(p.tool)box.append(link('Все инструменты','stats',{...p,tool:''}));
+  if(s.Partial)box.append(el('p','warn','Данные о публикации неполны. Для части периода доступность неизвестна.'));
+  if(s.Truncated)box.append(el('p','warn','Показана часть интервалов. Уточните период или канал.'));
+  if(!intervals.length)box.append(el('p','empty','Нет сведений о каталоге для этих отборов.'));
+  const state=t=>t.State==='published'?'Опубликован':t.State==='absent'?'Нет в каталоге':'Неизвестно';
+  for(const i of intervals){
+    const tools=i.Tools||[];
+    const mode=groupName('mode',i.Mode||'~');
+    const summary=el('summary','',el('strong','',i.Channel),' · ',mode,' · ',date(i.From),' — ',i.To?date(i.To):'по настоящее время');
+    if(p.tool && tools.length===1){
+      const t=tools[0];
+      summary.append(small(t.Name+' · '+state(t)+(t.Calls==null?'':' · Вызовов '+t.Calls)));
+    }
+    const item=el('details','',summary);
+    const fill=()=>{
+      if(item.childElementCount>1)return;
+      item.append(facts({
+        'Проект':i.Project||'Без проекта','Версия прокси':i.Version||null,'Сборка прокси':i.Build||null,'Версия EPF':i.EPF||null,
+        'Выдача каталога клиенту':date(i.Listed),'Последнее наблюдение':date(i.Observed),
+        'Выдача команды при наблюдении':i.Ready==null?'Неизвестно':i.Ready?'Доступна':'Недоступна'
+      }),tools.length?table(['Инструмент','Публикация','Вызовы'],tools.map(t=>[
+        p.tool?t.Name:link(t.Name,'stats',{...p,tool:t.Name}),state(t),t.Calls??'—'
+      ])):small(i.Mode?'Каталог пуст.':'Сведения об инструментах отсутствуют.'));
+    };
+    item.ontoggle=()=>{if(item.open)fill()};
+    item.open=intervals.length===1;
+    box.append(item);
+  }
+  return box;
 }
 function toolDiagnostics(d,p) {
   const s=d.diagnostics;
@@ -466,22 +587,43 @@ function toolDiagnostics(d,p) {
 }
 function list(route,p,d) {
   const stats=route==='stats';
+  const daily=p.daily==='1';
   const baseParams={...p,page:'',version:d.version};
-  const section=el('section','',heading(stats?'Статистика':'Журнал команд',el('span','count',stats?d.totals.Count:d.count),link(stats?'В журнал →':'Статистика →',stats?'log':'stats',baseParams),button('Обновить',refresh)),
-    filters(route,p),coverage(d),p.measured==='1'?small('Только успешные и ошибочные вызовы с измеренной длительностью'):null);
+  if(daily && d.from && d.to)Object.assign(baseParams,{from:d.from,to:d.to});
+  const jump=daily?(stats?
+    (d.saved?link('Карточек в журнале · '+d.saved+' →','log',baseParams):small('Карточек в журнале не осталось')):
+    link('← К суточным итогам','stats',baseParams)):
+    link(stats?'В журнал →':'Статистика →',stats?'log':'stats',baseParams);
+  const section=el('section','',heading(stats?'Статистика':'Журнал команд',el('span','count',stats?d.totals.Count:d.count),jump,button('Обновить',refresh)),
+    stats?reportModes(baseParams):daily?small('Сохранённые карточки из суточных итогов.'):null,
+    filters(route,baseParams),daily?dailyCoverage(d):coverage(d),
+    p.measured==='1'?small('Только успешные и ошибочные вызовы с измеренной длительностью'):null);
   if(stats) {
     const t=d.totals;
-    const metric=(title,value,filter,note)=>link(el('div','',small(title),el('strong','',value),small(note)),'log',{...baseParams,...filter},'metric');
+    const metric=(title,value,filter,note)=>{
+      const card=el('div','',small(title),el('strong','',value),small(note));
+      if(daily && (filter.measured || !filter.outcome && !d.saved)){
+        card.className='metric';
+        return card;
+      }
+      return link(card,daily && filter.outcome?'stats':'log',{...baseParams,...filter},'metric');
+    };
     section.append(el('div','metrics',
-      metric('Вызовов',t.Count,{},'За выбранный период'),
+      metric('Вызовов',t.Count,{},daily?'Сохранилось карточек '+d.saved:'За выбранный период'),
       metric('Ошибки',t.Errors,{outcome:'error'},percent(t.Rate)+' · из '+(t.Success+t.Errors)),
       metric('Среднее время',ms(t.Average),{measured:'1'},'Замеров '+t.Measured+' · пропусков '+(t.Success+t.Errors-t.Measured)),
       metric('Выполняются',t.Active,{outcome:'active'},'Сейчас'),
       metric('Неизвестный итог',t.Unknown,{outcome:'unknown'},'Нужна проверка')));
-    section.append(toolDiagnostics(d,baseParams));
-    for(const [key,title] of Object.entries({outcome:'Исходы',tool:'Инструменты',project:'Проекты',channel:'Каналы',day:'По дням · UTC'})) {
-      const pairs=Object.entries(d.groups[key]).sort(([a,x],[b,y])=>key==='day'?b.localeCompare(a):y.Count-x.Count);
-      section.append(el('h2','',title),table(['Группа','Вызовы','Доля вызовов','Ошибки','Доля ошибок','Среднее','Замеры'],pairs.map(([v,g])=>{
+    const groups={outcome:'Исходы',tool:'Инструменты',project:'Проекты',channel:'Каналы',day:'По дням · UTC'};
+    if(daily){
+      Object.assign(groups,dimensions);
+      section.append(small('Название группы отбирает её итоги. Число карточек открывает сохранившиеся записи журнала. Для неизвестной версии укажите ~.'));
+    }else section.append(toolInventory(d,baseParams),toolDiagnostics(d,baseParams));
+    const columns=['Группа','Вызовы','Доля вызовов','Ошибки','Доля ошибок','Среднее','Замеры'];
+    if(daily)columns.splice(2,0,'Карточки');
+    for(const [key,title] of Object.entries(groups)) {
+      const pairs=Object.entries(d.groups[key]||{}).sort(([a,x],[b,y])=>key==='day'?b.localeCompare(a):y.Count-x.Count);
+      section.append(el('h2','',title),table(columns,pairs.map(([v,g])=>{
         const target={...baseParams,[key]:v};
         if(key==='day') {
           delete target.day;
@@ -490,7 +632,15 @@ function list(route,p,d) {
           target.to=new Date(Math.min(start+86400000,p.to?Date.parse(p.to):Infinity)).toISOString();
         }
         const bar=el('progress');bar.max=t.Count;bar.value=g.Count;
-        return [link(key==='outcome'?label(v):v==='~'?'Без проекта':v,'log',target),g.Count,el('div','bar',bar,percent(g.Count/t.Count)),g.Errors,percent(g.Rate),ms(g.Average),g.Measured];
+        const group=link(groupName(key,v),daily?'stats':'log',target);
+        const row=[group,g.Count,el('div','bar',bar,percent(g.Count/t.Count)),g.Errors,percent(g.Rate),ms(g.Average),g.Measured];
+        if(daily){
+          const saved=d.saved_groups[key]?.[v];
+          const cardLink=saved>0?link(saved,'log',target):0;
+          if(saved>0)cardLink.setAttribute('aria-label',group.textContent+' · карточек в журнале '+saved);
+          row.splice(2,0,cardLink);
+        }
+        return row;
       })));
     }
   } else {
@@ -632,7 +782,9 @@ async function render(poll=false) {
     health.className='online';health.textContent='Прокси на связи · '+new Date().toLocaleTimeString('ru');
     if(!res.ok){
       const msg={404:'Запись недоступна или срок хранения истёк.',409:'Выборка изменилась. Обновите данные для сверки.',503:'История недоступна. Сбор данных прерван.'}[res.status]||'Проверьте отборы.';
-      view.replaceChildren(el('p','warn',msg),route==='call'?back():button('Обновить',refresh));return;
+      view.replaceChildren(el('p','warn',msg),route==='call'?back():button('Обновить',refresh));
+      if(p.daily==='1' && res.status===400)view.append(link('Сбросить отборы','stats',{daily:'1'}));
+      return;
     }
     const d=await res.json();
     if(seq!==serial)return;

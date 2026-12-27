@@ -10,17 +10,55 @@ from mcp import ClientSession
 from mcp.client.streamable_http import streamablehttp_client
 
 
-async def verify(url, report, phase):
+# These additions are registered by GoProxy outside the shared base catalog.
+# Select the expected profile from the stand setup, never from tools/list.
+FILE_DEBUG_TOOLS = {
+    "debug_status", "debug_attach", "debug_set_breakpoint", "debug_wait_for_stop",
+    "debug_get_call_stack", "debug_get_variables", "debug_continue",
+    "debug_clear_breakpoint", "debug_detach",
+    "debug_measure_start", "debug_measure_stop", "debug_measure_results", "debug_measure_clear",
+    "debug_measure_list", "debug_measure_pin", "debug_measure_delete", "debug_measure_extend",
+    "debug_measure_recover", "debug_measure_compare",
+}
+
+
+def assert_catalog(published, profile):
+    if profile not in ("http", "file", "file-debug"):
+        raise ValueError(f"Unknown GoProxy form profile: {profile}")
+    catalog = json.loads(Path(__file__).with_name("catalog.json").read_text(encoding="utf-8"))
+    tools = {t.name: t for t in published}
+    assert len(tools) == len(published), "duplicate tool name"
+    diagnostics = {"get_channel_status", "list_channels"}
+    if profile != "http":
+        diagnostics.add("request_clock_probe")
+    expected = {item["name"] for item in catalog} | diagnostics | {"get_operation_by_request_id"}
+    if profile == "file-debug":
+        expected |= FILE_DEBUG_TOOLS
+    assert expected == tools.keys(), (profile, expected - tools.keys(), tools.keys() - expected)
+    for item in catalog:
+        tool = tools[item["name"]]
+        assert (tool.inputSchema, tool.outputSchema) == (
+            item["inputSchema"], item["outputSchema"]
+        ), tool.name
+    lookup = tools["get_operation_by_request_id"]
+    request = tools["execute_code_operation"].inputSchema["properties"]["request_id"]
+    assert lookup.inputSchema == {
+        "type": "object", "properties": {"request_id": request},
+        "required": ["request_id"], "additionalProperties": False,
+    }
+    assert lookup.outputSchema == tools["get_operation"].outputSchema
+    for name in diagnostics:
+        tool = tools[name]
+        assert tool.inputSchema == {"type": "object", "properties": {}, "additionalProperties": False}, name
+        assert tool.outputSchema["required"] == ["result"], name
+
+
+async def verify(url, report, phase, profile="http"):
     rows = {}
     async with streamablehttp_client(url) as (reader, writer, _):
         async with ClientSession(reader, writer) as client:
             await client.initialize()
-            tools = {t.name: t for t in (await client.list_tools()).tools}
-            catalog = json.loads(Path(__file__).with_name("catalog.json").read_text(encoding="utf-8"))
-            assert set(tools) == {t["name"] for t in catalog}
-            for item in catalog:
-                tool = tools[item["name"]]
-                assert (tool.inputSchema, tool.outputSchema) == (item["inputSchema"], item["outputSchema"])
+            assert_catalog((await client.list_tools()).tools, profile)
 
             async def call(label, name, args, expected=True):
                 reply = await client.call_tool(name, args)
@@ -94,6 +132,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--url", required=True)
     parser.add_argument("--report", type=Path, required=True)
+    parser.add_argument("--profile", choices=["http","file","file-debug"], default="http")
     parser.add_argument("--phase", choices=["tools","operation","restart","close"], default="tools")
     a = parser.parse_args()
-    asyncio.run(verify(a.url,a.report,a.phase))
+    asyncio.run(verify(a.url,a.report,a.phase,a.profile))

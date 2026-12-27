@@ -40,6 +40,9 @@ func (m *proxyMonitor) includeDVC(r *dvcRoute) {
 	scope := maps.Clone(m.visible())
 	scope[r.name] = c.withLabel(m.labels[r.name])
 	m.history.extra.Store(&scope)
+	// includeDVC may already hold r.mu. Only Ready publishes negotiated
+	// extensions for this generation, never an unconfirmed Hello.
+	m.publishCatalog(r.name, r, catalogObservation{toolPublication: r.legacyPublication})
 }
 
 func (r *dvcRoute) monitorView() object {

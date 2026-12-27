@@ -3,11 +3,25 @@
 
 namespace mcp::dvc {
 inline const Json capabilities={"binding","journal","resume","approval"};
+inline const Json readTools={"execute_query","get_metadata"};
+inline const Json allowedTools={"execute_query","get_metadata","execute_code"};
+inline const Json formTools={"execute_query","get_metadata","execute_code","get_event_log",
+    "get_object_by_link","get_link_of_object","find_references_to_object",
+    "get_access_rights","get_bsl_syntax_help","get_screenshot"};
+
+// The DLL may be newer than the form. Only the form can opt into the
+// extended dispatcher. Strip the local marker before sending diagnostics.
+inline bool takeFormFlag(Json& report,const char* name) {
+    if(!report.is_object()) return false;
+    const bool enabled=report.contains(name) && report.at(name)==true;
+    report.erase(name);
+    return enabled;
+}
 
 struct Features {
-    bool monitor=false, versions=false, closeAck=false, shortResult=false, recovery=false;
+    bool monitor=false, versions=false, closeAck=false, shortResult=false, recovery=false, formReads=false, directCode=false;
 
-    static Json offer(bool hasReport) {
+    static Json offer(bool hasReport,bool extended=false,bool direct=false) {
         auto caps=capabilities;
         if(hasReport) {
             caps.push_back("monitor_details");
@@ -16,10 +30,12 @@ struct Features {
         caps.push_back("close_ack");
         caps.push_back("short_result_v1");
         caps.push_back("recovery_v1");
+        if(extended) caps.push_back("form_reads_v1");
+        if(direct) caps.push_back("direct_code_v1");
         return caps;
     }
 
-    static Features select(const Json& caps,bool hasReport) {
+    static Features select(const Json& caps,bool hasReport,bool extended=false,bool direct=false) {
         check(caps.is_array());
         Features f;
         auto expected=capabilities;
@@ -33,8 +49,15 @@ struct Features {
         f.closeAck=take("close_ack");
         f.shortResult=take("short_result_v1");
         f.recovery=take("recovery_v1");
+        f.formReads=extended && take("form_reads_v1");
+        f.directCode=direct && take("direct_code_v1");
         check(caps==expected);
         return f;
+    }
+
+    bool acceptsTools(const Json& tools) const {
+        return formReads ? tools==formTools :
+            (tools==allowedTools || (!directCode && tools==readTools));
     }
 
     void addDetails(Json& bound,const Json& report) const {

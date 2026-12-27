@@ -34,12 +34,14 @@ func startReset(l *lane, _ string) func() string {
 	}
 	l.resetting = true
 	l.epoch++
+	l.endFileDebugLocked()
 	l.lastReset = "resetting"
 	l.gateLocked(true, l.restricted)
 	close(l.changed)
 	l.changed = make(chan struct{})
 	l.restartSent = false
 	if !l.fileChannel {
+		l.dropHTTPDebugLocked()
 		l.lastSeen = time.Time{}
 		l.observed = time.Time{}
 		l.connection = nil
@@ -49,6 +51,7 @@ func startReset(l *lane, _ string) func() string {
 			f.release()
 		}
 		clear(l.registration.forms)
+		l.publishLocked(false)
 	}
 	return func() string {
 		outcome := "reset"

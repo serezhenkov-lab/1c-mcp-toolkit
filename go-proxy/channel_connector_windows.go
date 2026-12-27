@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"strings"
 	"sync"
@@ -55,33 +56,50 @@ func (r *dvcRoute) authenticatedLocalHandler() http.Handler {
 	h := r.h
 	reg := h.registry
 	overview := &channelDirectory{router: h.router, lanes: h.lanes, scope: reg.cfg.DiscoveryChannels}
-	return channelMCPHandler(func(*http.Request) *mcp.Server {
+	return channelAdapterHandler(func(*http.Request) *mcp.Server {
 		h.router.Lock()
 		l := h.lanes[r.name]
 		h.router.Unlock()
 		if l == nil || !h.owners.localActive(r.name) {
 			return nil
 		}
-		server := toolServer(l, reg.j, h.index, overview)
+		server := toolServerWithDebugger(l, reg.j, h.index, overview, l.debugger)
 		server.AddReceivingMiddleware(func(next mcp.MethodHandler) mcp.MethodHandler {
 			return func(ctx context.Context, method string, req mcp.Request) (mcp.Result, error) {
 				return next(context.WithValue(ctx, protectedReader{}, r), method, req)
 			}
 		})
 		return server
-	})
+	}, r, true)
 }
 
 func channelMCPHandler(get func(*http.Request) *mcp.Server) http.Handler {
+	return channelAdapterHandler(get, nil, false)
+}
+
+// Legacy SSE has no SDK Session.ID. Bind its debugger to the server-side GET,
+// independent of both the continuation URL and client-supplied session headers.
+type sseBindingKey struct{}
+type sseBinding struct {
+	channel, owner string
+	lifetime       context.Context
+	session        *mcp.ServerSession // assigned before ready permits the first POST
+	profileKey     string
+}
+
+func channelAdapterHandler(get func(*http.Request) *mcp.Server, binding *dvcRoute, local bool) http.Handler {
 	// The SDK looks up existing sessions by ID without calling get again.
 	// Give each channel its own stream namespace, including DELETE requests.
 	var streams sync.Map
 	type sseSession struct {
-		name      string
+		binding   *sseBinding
 		transport *mcp.SSEServerTransport
 		ready     chan struct{}
 	}
-	var sessions sync.Map
+	sessions := new(sync.Map)
+	if binding != nil {
+		sessions = &binding.sse
+	}
 	return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		name := channel(req)
 		if req.URL.Path != "/mcp/message" && !isSSERequest(req) {
@@ -102,13 +120,21 @@ func channelMCPHandler(get func(*http.Request) *mcp.Server) http.Handler {
 		if req.Method == http.MethodPost {
 			id := req.URL.Query().Get("sessionid")
 			entry, ok := sessions.Load(id)
-			if !ok || req.URL.Query().Has("channel") && entry.(sseSession).name != name {
+			if !ok || len(req.URL.Query()["sessionid"]) != 1 {
 				http.Error(w, "session not found on this channel; reconnect", http.StatusNotFound)
 				return
 			}
 			s := entry.(sseSession)
+			if s.binding.lifetime.Err() != nil || req.URL.Query().Has("channel") && s.binding.channel != name {
+				http.Error(w, "session not found on this channel; reconnect", http.StatusNotFound)
+				return
+			}
 			select {
 			case <-s.ready:
+				if s.binding.session == nil || s.binding.lifetime.Err() != nil {
+					http.NotFound(w, req)
+					return
+				}
 				s.transport.ServeHTTP(w, req)
 			case <-req.Context().Done():
 			}
@@ -124,15 +150,41 @@ func channelMCPHandler(get func(*http.Request) *mcp.Server) http.Handler {
 			http.Error(w, "no server available", http.StatusBadRequest)
 			return
 		}
+		if binding != nil && binding.h.registry != nil {
+			// A protected POST must reach its original GET even after a
+			// handoff: some SSE clients only listen for the RPC response on
+			// that stream. Reject stale calls before any tool or lookup runs.
+			owners := binding.h.owners
+			stamp := owners.routeFor(binding.name)
+			server.AddReceivingMiddleware(func(next mcp.MethodHandler) mcp.MethodHandler {
+				return func(ctx context.Context, method string, req mcp.Request) (mcp.Result, error) {
+					current := owners.routeFor(binding.name)
+					if current != stamp || current.local != local {
+						if call, ok := req.(*mcp.CallToolRequest); ok && call.Params != nil {
+							return asMCP(call.Params.Name, failure("consumer_changed"))
+						}
+						return nil, errors.New("consumer_changed")
+					}
+					return next(ctx, method, req)
+				}
+			})
+		}
 		id := uuid.NewString()
 		w.Header().Set("Content-Type", "text/event-stream")
 		w.Header().Set("Cache-Control", "no-cache")
 		w.Header().Set("Connection", "keep-alive")
 		tr := &mcp.SSEServerTransport{Endpoint: req.URL.EscapedPath() + "?sessionid=" + id, Response: w}
 		ready := make(chan struct{})
-		sessions.Store(id, sseSession{name, tr, ready})
+		stream := &sseBinding{channel: name, owner: "sse:" + uuid.NewString(), lifetime: req.Context()}
+		// SSE has no RequestExtra. Preserve only the optional recovery credential
+		// for the normal profile check, never an identity from the client.
+		if keys := req.Header.Values(profileKeyHeader); len(keys) == 1 && len(keys[0]) >= 32 {
+			stream.profileKey = keys[0]
+		}
+		sessions.Store(id, sseSession{stream, tr, ready})
 		defer sessions.Delete(id)
-		ss, err := server.Connect(req.Context(), tr, nil)
+		ss, err := server.Connect(context.WithValue(req.Context(), sseBindingKey{}, stream), tr, nil)
+		stream.session = ss
 		close(ready)
 		if err != nil {
 			return

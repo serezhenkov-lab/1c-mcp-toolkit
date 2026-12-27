@@ -4,11 +4,7 @@ MCP HTTP Streamable Transport handler for 1C MCP Toolkit Proxy.
 This module provides the MCP server implementation using the official MCP SDK.
 It creates an MCP server with tools for interacting with 1C:Enterprise databases.
 
-The MCP server exposes four tools:
-- execute_query: Execute 1C query language queries
-- execute_code: Execute arbitrary 1C code
-- get_metadata: Get metadata information about 1C database objects
-- get_event_log: Get event log entries from 1C database
+The public tool descriptions and schemas come from the shared Toolkit catalog.
 
 Validates: Requirements 2.1, 3.1, 4.1, Event Log 1.1
 """
@@ -19,13 +15,18 @@ import json
 import logging
 from typing import Annotated, Any, Dict, List, Literal, Optional, Union
 
+from jsonschema import Draft202012Validator
 from mcp.server.fastmcp import FastMCP, Context
+from mcp.server.fastmcp.exceptions import ToolError
 from mcp.server.transport_security import TransportSecuritySettings
-from mcp.types import ImageContent, TextContent
+from mcp.types import ImageContent, TextContent, Tool
 from pydantic import Field, ValidationError, BeforeValidator
 
+from .catalog import public_schema, read_catalog
 from .command_queue import channel_command_queue
 from .config import settings
+from .consumer_registry import HOST_TOOLS, consumer_registry
+from .proxy_tools import DIAGNOSTICS, LOOKUP, local_tools, read_local
 from .response_formatter import format_tool_result, is_toon_available
 from .tools import (
     ExecuteQueryParams,
@@ -57,23 +58,95 @@ if settings.response_format == "toon" and not is_toon_available():
     )
 
 
+class CatalogMCP(FastMCP):
+    """Keep SDK conversions for existing handlers and publish the shared contract."""
+
+    def load_catalog(self, entries):
+        native = {tool.name for tool in self._tool_manager.list_tools()}
+        tools = {}
+        extensions = set()
+        validators = {}
+        for entry in entries:
+            name = entry['name']
+            tools[name] = Tool(**public_schema(entry), outputSchema=entry.get('outputSchema'))
+            if 'handler' in entry:
+                if name in native or not entry['handler'] or entry.get('scope') != 'form_read':
+                    raise ValueError(f'Invalid form tool: {name}')
+                extensions.add(name)
+            schema = entry['inputSchema']
+            # FastMCP disables low-level JSON validation and its argument models
+            # may discard unknown fields or convert booleans to integers.
+            if name in extensions or entry['scope'] == 'operation' or schema.get('additionalProperties') is False:
+                Draft202012Validator.check_schema(schema)
+                validators[name] = Draft202012Validator(schema)
+        mismatch = native ^ (tools.keys() - extensions)
+        if mismatch:
+            raise ValueError(f'Catalog and Python handlers disagree: {sorted(mismatch)}')
+        for tool in local_tools(tools):
+            if tool.name in tools:
+                raise ValueError(f'Reserved proxy tool: {tool.name}')
+            tools[tool.name] = tool
+        self._catalog = tools
+        self._extensions = extensions
+        self._validators = validators
+        self._server_descriptions = {
+            entry['name']: entry['serverDescription'] for entry in entries if 'serverDescription' in entry
+        }
+
+    @staticmethod
+    def _host_tools(channel):
+        owner = consumer_registry.consumers.get(channel)
+        if owner is None or owner.mode != 'server_host':
+            return None, None
+        if owner.retired:
+            return frozenset(), 'consumer_changed'
+        return HOST_TOOLS & owner.tools, 'tool_unavailable'
+
+    async def list_tools(self):
+        # A server-host session may narrow a nested enum. Keep the original intact.
+        allowed, _ = self._host_tools(_get_channel_from_context(self.get_context()))
+        tools = []
+        for name, template in self._catalog.items():
+            if allowed is not None and name not in allowed:
+                continue
+            tool = template.model_copy(deep=True)
+            if allowed is not None:
+                tool.description = self._server_descriptions.get(name, tool.description)
+                if name == 'execute_code':
+                    tool.inputSchema['properties']['execution_context']['enum'] = ['server']
+            tools.append(tool)
+        return tools
+
+    async def call_tool(self, name, arguments):
+        channel = _get_channel_from_context(self.get_context())
+        allowed, reason = self._host_tools(channel)
+        # The client can omit tools/list. Journal lookups bypass the queue and
+        # must be checked before calling the Python operation API.
+        if allowed is not None and name not in allowed:
+            return self._result({'success': False, 'error': reason})
+        if name == LOOKUP or name in DIAGNOSTICS:
+            return self._result(await read_local(name, channel, arguments))
+        validator = self._validators.get(name)
+        if validator is not None and not validator.is_valid(arguments):
+            raise ToolError(f'invalid_params: {name}')
+        if name not in self._extensions:
+            return await super().call_tool(name, arguments)
+
+        result = await _execute_1c_command(name, arguments, channel=channel)
+        return self._result(result)
+
+    @staticmethod
+    def _result(result):
+        text = TextContent(type='text', text=json.dumps(result, ensure_ascii=False, indent=2))
+        return [text], {'result': result}
 
 
-# Create the MCP server instance
-mcp = FastMCP(
+mcp = CatalogMCP(
     name="1C MCP Toolkit Proxy",
     instructions="""
     This MCP server provides tools for interacting with 1C:Enterprise databases.
 
-    Available tools:
-    - execute_query: Execute queries in 1C query language
-    - execute_code: Execute arbitrary 1C code (permissions controlled by 1C)
-    - get_metadata: Get information about database structure and metadata
-    - get_event_log: Get event log entries with filtering by date, level, and event type
-    - get_object_by_link: Get 1C object data by navigation link
-    - get_link_of_object: Generate a 1C navigation link from an object description
-    - find_references_to_object: Find references to a given object across metadata collections
-    - get_access_rights: Get role permissions for a metadata object and optionally effective rights for a user
+    Use tools/list to discover the tools and schemas for the selected channel.
 
     The server acts as a proxy between AI agents and 1C:Enterprise,
     forwarding commands to a connected 1C processing client.
@@ -90,7 +163,7 @@ async def _execute_1c_command(tool: str, params: Dict[str, Any], channel: str = 
             GetScreenshotParams.model_validate(params)
         except ValidationError:
             return {'success': False, 'error': 'invalid_params: invalid screenshot target or selectors'}
-    from .consumer_registry import consumer_registry, current_consumer, ConsumerChanged
+    from .consumer_registry import current_consumer, ConsumerChanged
     duration = float(timeout if timeout is not None else settings.timeout)
     async def bound_call():
         # Bound the wait for an executor separately from the command timeout.
@@ -99,7 +172,6 @@ async def _execute_1c_command(tool: str, params: Dict[str, Any], channel: str = 
         token = current_consumer.set(owner)
         try:
             if owner.mode == 'server_host':
-                from .consumer_registry import HOST_TOOLS
                 if tool not in HOST_TOOLS:
                     reason = {
                         'get_screenshot': 'нет клиентского интерфейса для захвата экрана',
@@ -1439,13 +1511,6 @@ async def set_approval_mode(ctx: Context, mode: Literal["deny", "ask", "session_
         "set_approval_mode", params.model_dump(), channel=_get_channel_from_context(ctx))
 
 
-# FastMCP otherwise ignores extra arguments before the function can validate them.
-_approval_tool = mcp._tool_manager.get_tool("set_approval_mode")
-_approval_tool.fn_metadata.arg_model.model_config["extra"] = "forbid"
-_approval_tool.fn_metadata.arg_model.model_rebuild(force=True)
-_approval_tool.parameters["additionalProperties"] = False
-
-
 @mcp.tool()
 async def restart_1c_session(ctx: Context) -> Dict[str, Any]:
     """Restart the current 1C session — the session that executes 1C tool calls.
@@ -1479,22 +1544,10 @@ async def close_1c_session(ctx: Context) -> Dict[str, Any]:
     return result
 
 
+mcp.load_catalog(read_catalog())
 
-
-@mcp._mcp_server.list_tools()
-async def _list_channel_tools():
-    from .consumer_registry import consumer_registry
-    channel = _get_channel_from_context(mcp.get_context())
-    owner = consumer_registry.consumers.get(channel)
-    tools = await mcp.list_tools()
-    if owner and owner.retired and owner.mode == 'server_host':
-        return []
-    if owner and not owner.retired and owner.mode == 'server_host':
-        tools = [tool.model_copy(deep=True) for tool in tools if tool.name in owner.tools]
-        for tool in tools:
-            if tool.name == 'execute_code':
-                tool.inputSchema['properties']['execution_context']['enum'] = ['server']
-    return tools
+# Preserve the previous entry point for clients importing the list helper.
+_list_channel_tools = mcp.list_tools
 
 
 def get_mcp_server() -> FastMCP:

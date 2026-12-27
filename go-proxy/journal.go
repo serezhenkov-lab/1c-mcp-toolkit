@@ -124,6 +124,15 @@ func (j *journal) snapshot(channel, id string) (object, error) {
 	return j.snapshotContext(context.Background(), channel, id)
 }
 
+// Match the DVC status API without exposing SQLite details or implying that
+// a previous dispatch was cancelled. Keep caller cancellation distinct.
+func operationStoreFailure(err error) (object, error) {
+	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return nil, err
+	}
+	return failure("operation_store_unavailable"), nil
+}
+
 func (j *journal) snapshotContext(ctx context.Context, channel, id string) (object, error) {
 	// Never require a write to read a known key, even when SQLite is full.
 	var expired bool
@@ -133,17 +142,14 @@ func (j *journal) snapshotContext(ctx context.Context, channel, id string) (obje
 	var errmsg, result, progress, storedContext, outcome, rejection sql.NullString
 	var internal, ackPending bool
 	var seq int
-	err := j.db.QueryRowContext(ctx, "SELECT request_key,state,created,updated,expires,error_code,result,progress,event_seq,context,execution_outcome,rejection_reason,internal_read,ack_pending,"+expiredResult+" FROM operations WHERE channel=? AND id=?", channel, id).Scan(&key, &state, &created, &updated, &expires, &errmsg, &result, &progress, &seq, &storedContext, &outcome, &rejection, &internal, &ackPending, &expired)
+	err := j.db.QueryRowContext(ctx, "SELECT request_key,state,created,updated,expires,error_code,result,progress,event_seq,context,"+receiptOutcome+",rejection_reason,internal_read,ack_pending,"+expiredResult+" FROM operations WHERE channel=? AND id=?", channel, id).Scan(&key, &state, &created, &updated, &expires, &errmsg, &result, &progress, &seq, &storedContext, &outcome, &rejection, &internal, &ackPending, &expired)
 	if errors.Is(err, sql.ErrNoRows) {
 		return object{"success": false, "error": "operation_not_found"}, nil
 	}
 	if err != nil {
-		return nil, err
+		return operationStoreFailure(err)
 	}
-	if !outcome.Valid && (state == "succeeded" || state == "failed" || state == "rejected") {
-		outcome.String = state
-	}
-	if expired {
+	if expired || state == "result_expired" {
 		state = "result_expired"
 		errmsg = sql.NullString{String: state, Valid: true}
 		result.Valid, progress.Valid = false, false
@@ -340,7 +346,9 @@ func (j *journal) submit(ctx context.Context, l *lane, a lookupArgs) (object, er
 			l.refused("", err.Error())
 			return failure(err.Error()), nil
 		}
-		return nil, err
+		// Admission refusals and quota errors above have their own public
+		// codes. A failed journal transaction must not fall back to send().
+		return operationStoreFailure(err)
 	}
 	if !created {
 		cmd.trace.event(callEvent{Stage: "reused"})

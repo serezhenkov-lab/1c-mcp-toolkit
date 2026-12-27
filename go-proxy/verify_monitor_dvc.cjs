@@ -47,10 +47,11 @@ const readline=require('node:readline');
       }else{
         await view.getByRole('button',{name:'Обновить'}).click();
         if(step==='running')await check('Исполнение в 1С','Дождитесь результата');
-        if(step==='offline')await check('Нет связи','Нужна сверка результата','Доставка не подтверждена');
+        if(step==='offline')await check('Нет связи','Нужна сверка результата','Доставка не подтверждена','Ожидается сверка результата');
         if(step==='syncing')await check('Сверка состояния','Дождитесь проверки канала');
         if(step==='idle'){
           await check('На связи','Выдача доступна','Ответ получен','Операция · Успешно');
+          assert.doesNotMatch(await view.innerText(),/Ожидается сверка результата/);
           await page.getByRole('link',{name:'Журнал команд'}).click();
           await check('execute_code_operation','Виртуальный канал RDP');
           assert.equal(await view.locator('tbody tr').count(),1);

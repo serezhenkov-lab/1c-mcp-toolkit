@@ -171,15 +171,30 @@ func (l *lane) expireFormsLocked(now time.Time, instance, attempt string) {
 // A local adapter is selectable only after registration commit. An inactive
 // protected endpoint is not a fallback executor.
 func (o *channelOwners) localActive(name string) bool {
+	return o.routeFor(name).local
+}
+
+// A DVC-only reconnect must keep its status session usable, but an
+// intervening HTTP/file registration invalidates that original stream.
+type adapterStamp struct {
+	owner     *channelOwner
+	lastLocal uint64
+	local     bool
+}
+
+func (o *channelOwners) routeFor(name string) adapterStamp {
 	o.mu.Lock()
 	c := o.channels[strings.ToLower(name)]
 	o.mu.Unlock()
 	if c == nil {
-		return false
+		return adapterStamp{}
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	return c.binding.name == name && len(c.forms) > 0 && (c.transport == routeHTTP || c.transport == routeFile)
+	if c.binding.name != name {
+		return adapterStamp{}
+	}
+	return adapterStamp{owner: c, lastLocal: c.lastLocal, local: len(c.forms) > 0 && (c.transport == routeHTTP || c.transport == routeFile)}
 }
 
 func (r *dvcRoute) canYield(name, db string) bool {

@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
 func TestReadinessDVCPassiveVersion(t *testing.T) {
@@ -32,13 +33,22 @@ func TestReadinessDVCPassiveVersion(t *testing.T) {
 	sendDVC(t, w, dBound, object{"binding_id": m.Binding, "generation": gen, "proxy_id": h.proxy, "details": fields})
 	readyDVC(t, h, w, gen)
 	r := h.routes[m.Channel]
+	sdk := clientDVC(t, h, m.Channel)
+	status := func() object {
+		t.Helper()
+		reply, err := sdk.CallTool(t.Context(), &mcp.CallToolParams{Name: "get_channel_status", Arguments: object{}})
+		if err != nil || reply.IsError {
+			t.Fatal(err, reply)
+		}
+		return reply.StructuredContent.(object)["result"].(object)
+	}
 	for i := 0; i < 2; i++ {
-		v := r.invoke(t.Context(), "get_channel_status", object{})
-		f := v["instances"].([]object)[0]
+		v := status()
+		f := v["instances"].([]any)[0].(object)
 		if v["transport_contact"].(object)["state"] != "fresh" || v["form_contact"].(object)["state"] != "unknown" || v["can_dispatch"] != true || f["fresh"] != false {
 			t.Fatal("a DVC heartbeat must not refresh the 1C form", v)
 		}
-		if f["epf_version"] != fields["build"] || f["platform_version"] != fields["platform_version"] || f["release"] != fields["release"] ||
+		if f["version_known"] != true || f["epf_version"] != fields["build"] || f["platform_version"] != fields["platform_version"] || f["release"] != fields["release"] ||
 			f["base"] != nil || f["client_ips"] != nil || f["client_host"] != nil || f["configuration"] != nil {
 			t.Fatal(f)
 		}
@@ -59,6 +69,21 @@ func TestReadinessDVCPassiveVersion(t *testing.T) {
 	if got := r.monitorView()["form_contact"].(object)["state"]; got != "stale" {
 		t.Fatal(got)
 	}
+	// Same binding and SDK session, now with a pre-status_version_v1 client.
+	// A successful reconnect must not resurrect the previous build or contact.
+	sendDVC(t, w, dClose, object{"generation": gen})
+	receiveDVC(t, w, dClosed)
+	*m.Resume, m.Attempt, m.Caps = true, uuid.NewString(), dvcCaps
+	w = localDVC(t, h)
+	gen = boundDVC(t, h, w, m, nil)
+	readyDVC(t, h, w, gen)
+	v := status()
+	f := v["instances"].([]any)[0].(object)
+	if f["version_known"] != false || f["epf_version"] != nil || f["platform_version"] != nil || f["release"] != nil ||
+		f["fresh"] != false || v["form_contact"].(object)["state"] != "unknown" || v["transport_contact"].(object)["state"] != "fresh" {
+		t.Fatal("stale diagnostics after reconnect", v)
+	}
+	dispatchCount(t, h.j, "SELECT count(*) FROM dvc_delivery", 0)
 }
 
 func TestReadinessPassiveHTTP(t *testing.T) {
@@ -199,6 +224,13 @@ func TestReadinessReceipt(t *testing.T) {
 	raw, _ := json.Marshal(bad)
 	if strings.Contains(string(raw), "private") {
 		t.Fatal("untrusted receipt fields")
+	}
+	for _, reason := range []string{"reconciling", "executor_restarted", "delivery_unknown", "consumer_changed"} {
+		snapshot := object{"success": true, "status": "unknown", "error": reason}
+		receiptFields(snapshot, "unknown", "", false)
+		if got := projectOperation(snapshot); got.ResultReason != reason || got.ExecutionOutcome != "unknown" || got.DeliveryStatus != "pending" {
+			t.Fatalf("lost operation reason %q: %+v", reason, got)
+		}
 	}
 	view := projectOperation(object{"execution_outcome": "failed", "delivery_status": "stored", "result_available": true, "result_expires_at": float64(time.Now().Unix() - 1)})
 	view.expire(time.Now())

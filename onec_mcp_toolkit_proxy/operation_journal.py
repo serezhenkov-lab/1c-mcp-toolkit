@@ -10,6 +10,9 @@ import uuid
 from .channel_lock import ChannelLock
 
 
+SUMMARY_REASONS = ('result_storage_quota', 'message_too_large', 'result_serialization_failed')
+
+
 class OperationError(Exception):
     def __init__(self, code):
         self.code = code
@@ -43,12 +46,16 @@ def receipt_fields(row, result):
         delivery = 'expired'
     elif reason in ('not_dispatched', 'start_deadline_exceeded'):
         outcome = delivery = 'not_dispatched'
-    elif reason in ('result_storage_quota', 'message_too_large') and row['execution_outcome']:
+    elif reason in SUMMARY_REASONS:
+        # An old size error alone cannot establish the outcome of execution.
+        outcome = row['execution_outcome'] or 'unknown'
         delivery = 'summary_only'
         result = {'success': False, 'error': reason, 'execution_outcome': outcome,
                   'result_available': False, 'operation_id': row['id']}
         if outcome == 'rejected':
             result['rejection_reason'] = row['rejection_reason']
+        if outcome == 'unknown':
+            result['lifecycle_outcome'] = 'unknown'
     return {'result': result, 'execution_outcome': outcome, 'delivery_status': delivery,
             'result_available': delivery == 'stored',
             'result_unavailable_reason': None if delivery == 'stored' else reason}
@@ -112,10 +119,11 @@ class OperationJournal:
         self.lock.__exit__(None, None, None)
 
     def _expire(self):
-        self.db.execute("UPDATE operations SET execution_outcome=COALESCE(execution_outcome,state), "
+        self.db.execute("UPDATE operations SET execution_outcome=COALESCE(execution_outcome, "
+                        "CASE WHEN error_code IN (?,?,?) THEN 'unknown' ELSE state END), "
                         "state='result_expired', result=NULL, result_bytes=0, progress=NULL, progress_bytes=0, "
                         "error_code='result_expired' WHERE expires IS NOT NULL AND expires<=? "
-                        "AND state IN ('succeeded','failed','rejected')", (self.clock(),))
+                        "AND state IN ('succeeded','failed','rejected')", (*SUMMARY_REASONS, self.clock()))
 
     def expire_results(self):
         try:
@@ -124,20 +132,38 @@ class OperationJournal:
         except sqlite3.Error:
             raise OperationError('operation_store_unavailable') from None
 
-    def find(self, channel, request_key, tool, params):
-        if not isinstance(request_key, str) or not 1 <= len(request_key) <= 128:
-            raise OperationError('invalid_request_id')
-        digest = hashlib.sha256(canonical({'tool': tool, 'params': params}).encode('utf-8')).hexdigest()
+    def _lookup(self, statement, channel, value):
+        # Match the Go reader: status and retry must still work when the
+        # journal cannot write. Physical cleanup runs on admission or upkeep.
+        if self.db is None:
+            raise OperationError('operation_store_unavailable')
         try:
-            with self.db:
-                self._expire()
-                row = self.db.execute('SELECT * FROM operations WHERE channel=? AND request_key=?',
-                                      (channel, request_key)).fetchone()
-            if row and row['fingerprint'] != digest:
-                raise OperationError('request_conflict')
-            return (dict(row) if row else None), digest
+            row = self.db.execute(statement, (channel, value)).fetchone()
         except sqlite3.Error:
             raise OperationError('operation_store_unavailable') from None
+        if not row:
+            return None
+        record = dict(row)
+        if record['state'] == 'result_expired' or (
+                record['state'] in ('succeeded', 'failed', 'rejected')
+                and record['expires'] is not None and record['expires'] <= self.clock()):
+            if record['state'] != 'result_expired' and not record['execution_outcome']:
+                record['execution_outcome'] = 'unknown' if record['error_code'] in SUMMARY_REASONS else record['state']
+            record.update(state='result_expired', error_code='result_expired',
+                          result=None, result_bytes=0, progress=None, progress_bytes=0)
+        return record
+
+    def find_by_request_id(self, channel, request_key):
+        if not isinstance(request_key, str) or not 1 <= len(request_key) <= 128:
+            raise OperationError('invalid_request_id')
+        return self._lookup('SELECT * FROM operations WHERE channel=? AND request_key=?', channel, request_key)
+
+    def find(self, channel, request_key, tool, params):
+        row = self.find_by_request_id(channel, request_key)
+        digest = hashlib.sha256(canonical({'tool': tool, 'params': params}).encode('utf-8')).hexdigest()
+        if row and row['fingerprint'] != digest:
+            raise OperationError('request_conflict')
+        return row, digest
 
     def reserve(self, channel, request_key, tool, params, *, context=None):
         row, digest = self.find(channel, request_key, tool, params)
@@ -145,6 +171,7 @@ class OperationJournal:
             return row['id'], False
         try:
             with self.db:
+                self._expire()
                 count, size = self.db.execute('SELECT COUNT(*), COALESCE(SUM(result_bytes + progress_bytes),0) FROM operations').fetchone()
                 if count >= self.max_records or size >= self.max_bytes:
                     raise OperationError('operation_quota_exceeded')
@@ -247,18 +274,15 @@ class OperationJournal:
             raise OperationError('operation_store_unavailable') from None
 
     def get(self, channel, identifier):
-        try:
-            with self.db:
-                self._expire()
-                row = self.db.execute('SELECT * FROM operations WHERE channel=? AND id=?', (channel, identifier)).fetchone()
-            if not row:
-                raise OperationError('operation_not_found')
-            return dict(row)
-        except sqlite3.Error:
-            raise OperationError('operation_store_unavailable') from None
+        row = self._lookup('SELECT * FROM operations WHERE channel=? AND id=?', channel, identifier)
+        if not row:
+            raise OperationError('operation_not_found')
+        return row
 
     def snapshot(self, channel, identifier):
-        row = self.get(channel, identifier)
+        return self.snapshot_row(self.get(channel, identifier))
+
+    def snapshot_row(self, row):
         return {'operation_id': row['id'], 'request_id': row['request_key'], 'status': row['state'],
                 'created_at': row['created'], 'updated_at': row['updated'], 'result_expires_at': row['expires'],
                 'result_ttl_seconds': self.result_ttl, 'error': row['error_code'],

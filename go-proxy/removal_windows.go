@@ -322,6 +322,7 @@ func (x *channelRemoval) remove(l *lane) string {
 		x.registry.mu.Lock()
 		defer x.registry.mu.Unlock()
 		delete(x.registry.bindings, strings.ToLower(name))
+		delete(x.registry.configuredFiles, name)
 		delete(x.registry.endpoints, strings.ToLower(name))
 		x.registry.owners.mu.Lock()
 		delete(x.registry.owners.channels, strings.ToLower(name))

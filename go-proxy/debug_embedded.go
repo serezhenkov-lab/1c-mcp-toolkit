@@ -3,14 +3,17 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
 var embeddedDebugTools = []struct{ name, description string }{
@@ -49,11 +52,33 @@ func embeddedDebugCatalog(clusterServer bool) object {
 }
 
 const embeddedDebugOwnerPrefix = "embedded:"
+const debugProfilesHeader = "X-Toolkit-Debug-Profiles"
+
+// Embedded MCP has no stable file channel. Isolate its history by native
+// binding and 1C session, then by private key (or this single MCP session).
+// Never store the raw session or credential in the profile journal.
+func embeddedProfileChannel(prefix, session string, key [32]byte) string {
+	identity := "session:" + session
+	if key != [32]byte{} {
+		identity = "key:" + string(key[:])
+	}
+	return fmt.Sprintf("embedded:%x", sha256.Sum256([]byte(prefix+identity)))
+}
 
 func (d *localDebugger) embeddedHTTP(lifetime context.Context) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
+		supportsProfiles := r.Header.Get(debugProfilesHeader) == "1"
 		if r.Method == http.MethodGet {
-			writeJSON(w, 200, embeddedDebugCatalog(false))
+			catalog := embeddedDebugCatalog(false)
+			if supportsProfiles && d.profiles != nil {
+				tools := catalog["tools"].([]object)
+				for _, t := range append(measureTools(), profileTools()...) {
+					tools = append(tools, object{"name": t.Name, "description": t.Description, "inputSchema": t.InputSchema})
+				}
+				catalog["tools"] = tools
+				w.Header().Set(debugProfilesHeader, "1")
+			}
+			writeJSON(w, 200, catalog)
 			return
 		}
 		number, err := strconv.Atoi(r.Header.Get("X-Toolkit-Debug-Session"))
@@ -63,13 +88,21 @@ func (d *localDebugger) embeddedHTTP(lifetime context.Context) http.HandlerFunc 
 			http.Error(w, "invalid embedded debugger binding", 400)
 			return
 		}
-		prefix := embeddedDebugOwnerPrefix + binding.String() + ":"
+		prefix := embeddedDebugOwnerPrefix + binding.String() + ":" + strconv.Itoa(number) + ":"
 		owner := prefix + session
 		if r.Method == http.MethodDelete {
 			d.mu.Lock()
 			defer d.mu.Unlock()
-			if (session == "" && strings.HasPrefix(d.owner, prefix)) || d.owner == owner {
+			if session == "" && strings.HasPrefix(d.owner, prefix) {
+				d.finishProfile("disconnect")
 				d.release()
+			} else if d.owner == owner && d.session != nil {
+				// Keep a recoverable measurement until its deadline. The
+				// native binding itself is still alive after an MCP DELETE.
+				if m := d.session.measure; m == nil || !m.active || d.timer == nil || d.recovery == [32]byte{} {
+					d.finishProfile("disconnect")
+					d.release()
+				}
 			}
 			w.WriteHeader(http.StatusNoContent)
 			return
@@ -96,7 +129,24 @@ func (d *localDebugger) embeddedHTTP(lifetime context.Context) http.HandlerFunc 
 		defer stop()
 		d.mu.Lock()
 		defer d.mu.Unlock()
-		val, callErr := d.callEmbedded(ctx, owner, number, request.Params.Name, request.Params.Arguments)
+		name := request.Params.Name
+		var val any
+		var callErr error
+		extra := &mcp.RequestExtra{Header: r.Header}
+		key := profileKey(extra)
+		switch {
+		case strings.HasPrefix(name, "debug_measure_") && !supportsProfiles:
+			callErr = errors.New("embedded profiling requires a compatible MCPHttpTransport and GoProxy")
+		case r.Header.Get(profileKeyHeader) != "" && key == [32]byte{}:
+			callErr = errors.New("profile recovery key must contain at least 32 bytes")
+		default:
+			channel := embeddedProfileChannel(prefix, session, key)
+			val, callErr = d.callBound(ctx, owner, number, channel, name, request.Params.Arguments, extra)
+		}
+		if status, ok := val.(object); ok && name == "debug_status" && d.profiles == nil {
+			status["profiles_available"] = false
+			status["profiles_reason"] = "profile journal unavailable"
+		}
 		result := object{}
 		if callErr == nil {
 			part, err := textPart(val)

@@ -3,22 +3,19 @@
     "name": "set_approval_mode",
     "description": "Set deny or ask for this Toolkit session. To allow dangerous operations for the session, select the mode in the 1C form.",
     "inputSchema": {
+      "type": "object",
       "properties": {
         "mode": {
+          "type": "string",
           "enum": [
             "deny",
-            "ask",
-            "session_allow"
-          ],
-          "title": "Mode",
-          "type": "string"
+            "ask"
+          ]
         }
       },
       "required": [
         "mode"
       ],
-      "title": "set_approval_modeArguments",
-      "type": "object",
       "additionalProperties": false
     },
     "outputSchema": {
@@ -26,7 +23,44 @@
         "result": {
           "additionalProperties": true,
           "title": "Result",
-          "type": "object"
+          "type": "object",
+          "properties": {
+            "success": {
+              "type": "boolean",
+              "description": "Tool call succeeded"
+            },
+            "error": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "error_code": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "data": {
+              "type": [
+                "object",
+                "string",
+                "null"
+              ],
+              "properties": {
+                "mode": {
+                  "type": "string"
+                },
+                "previous_mode": {
+                  "type": "string"
+                },
+                "scope": {
+                  "type": "string"
+                }
+              },
+              "description": "JSON value, or encoded text in Python TOON mode."
+            }
+          }
         }
       },
       "required": [
@@ -35,24 +69,23 @@
       "title": "set_approval_modeOutput",
       "type": "object"
     },
+    "scope": "approval",
     "validationSchema": {
-      "additionalProperties": false,
+      "type": "object",
       "properties": {
         "mode": {
+          "type": "string",
           "enum": [
             "deny",
             "ask",
             "session_allow"
-          ],
-          "title": "Mode",
-          "type": "string"
+          ]
         }
       },
       "required": [
         "mode"
       ],
-      "title": "SetApprovalModeParams",
-      "type": "object"
+      "additionalProperties": false
     }
   },
   {
@@ -62,7 +95,8 @@
       "properties": {
         "query": {
           "title": "Query",
-          "type": "string"
+          "type": "string",
+          "minLength": 1
         },
         "params": {
           "anyOf": [
@@ -80,13 +114,15 @@
         "limit": {
           "anyOf": [
             {
-              "type": "integer"
+              "type": "integer",
+              "maximum": 1000,
+              "minimum": 1
             },
             {
               "type": "null"
             }
           ],
-          "default": null,
+          "default": 100,
           "title": "Limit"
         },
         "include_schema": {
@@ -98,7 +134,7 @@
               "type": "null"
             }
           ],
-          "default": null,
+          "default": false,
           "title": "Include Schema"
         }
       },
@@ -115,6 +151,36 @@
           "properties": {
             "truncated": {
               "type": "boolean"
+            },
+            "success": {
+              "type": "boolean",
+              "description": "Tool call succeeded"
+            },
+            "error": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "error_code": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "data": {
+              "type": [
+                "array",
+                "string",
+                "null"
+              ],
+              "description": "JSON value, or encoded text in Python TOON mode."
+            },
+            "schema": {
+              "type": [
+                "object",
+                "null"
+              ]
             }
           },
           "title": "Result",
@@ -127,67 +193,18 @@
       "title": "execute_queryOutput",
       "type": "object"
     },
-    "validationSchema": {
-      "properties": {
-        "query": {
-          "description": "Текст запроса 1С (1C query language text)",
-          "examples": [
-            "ВЫБРАТЬ * ИЗ Справочник.Номенклатура"
-          ],
-          "minLength": 1,
-          "title": "Query",
-          "type": "string"
-        },
-        "params": {
-          "anyOf": [
-            {
-              "additionalProperties": true,
-              "type": "object"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "description": "Параметры запроса (опционально) / Query parameters (optional)",
-          "examples": [
-            {
-              "Дата": "2024-01-01",
-              "КодТовара": "001"
-            }
-          ],
-          "title": "Params"
-        },
-        "limit": {
-          "default": 100,
-          "description": "Максимальное количество строк / Maximum number of rows",
-          "maximum": 1000,
-          "minimum": 1,
-          "title": "Limit",
-          "type": "integer"
-        },
-        "include_schema": {
-          "default": false,
-          "description": "Включить схему типов колонок в ответ / Include column type schema in response",
-          "title": "Include Schema",
-          "type": "boolean"
-        }
-      },
-      "required": [
-        "query"
-      ],
-      "title": "ExecuteQueryParams",
-      "type": "object"
-    }
+    "scope": "form"
   },
   {
     "name": "execute_code",
+    "serverDescription": "Execute code on the 1C server only. Assign the result to Результат.",
     "description": "\nExecute arbitrary code in 1C language.\n\nThe execution context is controlled by the execution_context parameter:\n- 'server' (default): code runs in НаСервереБезКонтекста — DB access, 1C objects, no form context.\n- 'client': code runs in НаКлиенте — form attributes (ЭтаФорма), UI functions, no DB queries.\n\nThe result is returned from the 'Результат' (Result) variable as JSON or TOON format.\n\nImportant limitations (code is executed as a statement block, not a full module):\n- Do NOT declare procedures/functions (`Процедура/Функция`) inside the snippet.\n- Do NOT use `Возврат` (Return). Instead assign a value to `Результат`.\n\nThe connected 1C processing decides whether to deny, ask, or allow execution.\n\nArgs:\n    ctx: MCP Context (injected automatically)\n    code: The 1C code to execute. Use 'Результат = ...' to return a value.\n    execution_context: Optional['server'|'client'], default='server'.\n\nReturns:\n    Dictionary with:\n    - success: Boolean indicating if the code executed successfully\n    - data: The value of 'Результат' variable in JSON or TOON format (if successful)\n    - messages: Current call's 1C message texts for server code run through the open form, including on error, when capture is available\n    - error: Error message with line number (if failed)\n\nExample:\n    execute_code(code=\"Результат = ТекущаяДата();\")\n    execute_code(code=\"Результат = ЭтаФорма.Наименование;\", execution_context=\"client\")\n",
     "inputSchema": {
       "properties": {
         "code": {
           "title": "Code",
-          "type": "string"
+          "type": "string",
+          "minLength": 1
         },
         "execution_context": {
           "default": "server",
@@ -215,6 +232,25 @@
               "items": {
                 "type": "string"
               }
+            },
+            "success": {
+              "type": "boolean",
+              "description": "Tool call succeeded"
+            },
+            "error": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "error_code": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "data": {
+              "description": "Value supplied by the 1C handler in Результат."
             }
           },
           "title": "Result",
@@ -227,34 +263,7 @@
       "title": "execute_codeOutput",
       "type": "object"
     },
-    "validationSchema": {
-      "properties": {
-        "code": {
-          "description": "Код 1С для выполнения / 1C code to execute",
-          "examples": [
-            "Результат = ТекущаяДата();"
-          ],
-          "minLength": 1,
-          "title": "Code",
-          "type": "string"
-        },
-        "execution_context": {
-          "default": "server",
-          "description": "Execution context: 'server' (НаСервереБезКонтекста, default — DB access, 1C objects) or 'client' (НаКлиенте — form attributes, UI functions, no DB queries)",
-          "enum": [
-            "server",
-            "client"
-          ],
-          "title": "Execution Context",
-          "type": "string"
-        }
-      },
-      "required": [
-        "code"
-      ],
-      "title": "ExecuteCodeParams",
-      "type": "object"
-    }
+    "scope": "form"
   },
   {
     "name": "get_metadata",
@@ -306,7 +315,9 @@
         "limit": {
           "default": 100,
           "title": "Limit",
-          "type": "integer"
+          "type": "integer",
+          "maximum": 1000,
+          "minimum": 1
         },
         "sections": {
           "anyOf": [
@@ -326,7 +337,9 @@
         "offset": {
           "default": 0,
           "title": "Offset",
-          "type": "integer"
+          "type": "integer",
+          "maximum": 1000000,
+          "minimum": 0
         },
         "extension_name": {
           "anyOf": [
@@ -355,6 +368,8 @@
         "types_limit": {
           "anyOf": [
             {
+              "maximum": 200,
+              "minimum": 1,
               "type": "integer"
             },
             {
@@ -367,6 +382,8 @@
         "types_offset": {
           "anyOf": [
             {
+              "maximum": 1000000,
+              "minimum": 0,
               "type": "integer"
             },
             {
@@ -385,7 +402,28 @@
         "result": {
           "additionalProperties": true,
           "title": "Result",
-          "type": "object"
+          "type": "object",
+          "properties": {
+            "success": {
+              "type": "boolean",
+              "description": "Tool call succeeded"
+            },
+            "error": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "error_code": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "data": {
+              "description": "Selected metadata and pagination details."
+            }
+          }
         }
       },
       "required": [
@@ -394,181 +432,7 @@
       "title": "get_metadataOutput",
       "type": "object"
     },
-    "validationSchema": {
-      "properties": {
-        "filter": {
-          "anyOf": [
-            {
-              "type": "string"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "description": "Фильтр: имя объекта метаданных или полный путь к элементу коллекции / Filter: metadata object name or full path to collection element",
-          "examples": [
-            "Справочник.Номенклатура",
-            "Справочник.Контрагенты.Реквизит.ИНН",
-            "РегистрНакопления.Остатки.Измерение.Номенклатура",
-            "Документ.Реализация.ТабличнаяЧасть.Товары.Реквизит.Номенклатура"
-          ],
-          "title": "Filter"
-        },
-        "meta_type": {
-          "anyOf": [
-            {
-              "type": "string"
-            },
-            {
-              "items": {
-                "type": "string"
-              },
-              "type": "array"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "description": "Тип объектов метаданных / Metadata object type",
-          "examples": [
-            "Справочник",
-            [
-              "Документ",
-              "РегистрСведений",
-              "РегистрНакопления"
-            ],
-            "*"
-          ],
-          "title": "Meta Type"
-        },
-        "name_mask": {
-          "anyOf": [
-            {
-              "type": "string"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "description": "Маска поиска по имени или синониму (регистронезависимый) / Name or synonym search mask (case-insensitive)",
-          "examples": [
-            "реализ",
-            "номенклат",
-            "контраг"
-          ],
-          "title": "Name Mask"
-        },
-        "limit": {
-          "default": 100,
-          "description": "Максимальное количество объектов в списке / Maximum number of objects in list",
-          "maximum": 1000,
-          "minimum": 1,
-          "title": "Limit",
-          "type": "integer"
-        },
-        "offset": {
-          "default": 0,
-          "description": "Смещение для постраничного вывода в режиме списка / Offset for pagination in list mode",
-          "maximum": 1000000,
-          "minimum": 0,
-          "title": "Offset",
-          "type": "integer"
-        },
-        "sections": {
-          "anyOf": [
-            {
-              "items": {
-                "type": "string"
-              },
-              "type": "array"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "description": "Секции детального ответа (работает только вместе с filter) / Detail sections (works only with filter)",
-          "examples": [
-            [
-              "properties",
-              "forms",
-              "commands",
-              "layouts",
-              "predefined",
-              "movements",
-              "characteristics"
-            ]
-          ],
-          "title": "Sections"
-        },
-        "extension_name": {
-          "anyOf": [
-            {
-              "type": "string"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "description": "Имя расширения конфигурации. None - основная конфигурация, '' (пустая строка) - список расширений, 'ИмяРасширения' - работа с конкретным расширением: без filter/meta_type/name_mask возвращает сводку (Тип + Количество) по объектам внутри расширения; для полного списка используйте meta_type='*' (или задайте meta_type/name_mask). Whitespace-only запрещён.",
-          "title": "Extension Name"
-        },
-        "attribute_mask": {
-          "anyOf": [
-            {
-              "type": "string"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "description": "Маска поиска по имени или синониму атрибута (реквизита/измерения/ресурса) (регистронезависимый поиск подстроки). Результат в том же формате что list mode: data=[{ПолноеИмя, Синоним},...], count, has_more и т.д. ПолноеИмя использует имена сегментов в единственном числе (Реквизит, Измерение, Ресурс, ТабличнаяЧасть) — можно передать в filter (round-trip: data[0]['ПолноеИмя']). Совместим с: meta_type, name_mask, filter (объект), extension_name (имя расширения). extension_name='' (список расширений) имеет приоритет над attribute_mask. НЕСОВМЕСТИМ с sections (вернёт ошибку). / Search mask for attribute name/synonym (case-insensitive). Returns list contract: data=[{ПолноеИмя, Синоним},...]. ПолноеИмя can be used as filter. INCOMPATIBLE with sections (raises error).",
-          "examples": [
-            "контраг",
-            "номенклат",
-            "дата"
-          ],
-          "title": "Attribute Mask"
-        },
-        "types_limit": {
-          "anyOf": [
-            {
-              "maximum": 200,
-              "minimum": 1,
-              "type": "integer"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "description": "Размер страницы полного перечня допустимых типов ОДНОГО адресного типизированного поля (filter=Тип.Объект.Реквизит.Имя и т.п.), по умолчанию 100, максимум 200. Запрещён для структуры объекта/ТЧ и несовместим с attribute_mask/meta_type/name_mask/extension_name=''. Существующие limit/offset НЕ листают типы / Page size for the full list of allowed types of a single addressed typed field (default 100, max 200). Forbidden for structure requests. limit/offset do NOT paginate types.",
-          "title": "Types Limit"
-        },
-        "types_offset": {
-          "anyOf": [
-            {
-              "maximum": 1000000,
-              "minimum": 0,
-              "type": "integer"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "description": "Смещение в перечне типов одного адресного типизированного поля. Продолжать с types_offset=types.next_offset, пока types.has_more=true; types_offset=shown_types_count возвращает оставшиеся типы сокращённого поля / Offset in the types list of one addressed typed field. Continue with types.next_offset while types.has_more=true.",
-          "title": "Types Offset"
-        }
-      },
-      "title": "GetMetadataParams",
-      "type": "object"
-    }
+    "scope": "form"
   },
   {
     "name": "get_event_log",
@@ -632,7 +496,9 @@
         "limit": {
           "default": 100,
           "title": "Limit",
-          "type": "integer"
+          "type": "integer",
+          "maximum": 1000,
+          "minimum": 1
         },
         "object_description": {
           "anyOf": [
@@ -770,7 +636,9 @@
         "same_second_offset": {
           "default": 0,
           "title": "Same Second Offset",
-          "type": "integer"
+          "type": "integer",
+          "maximum": 10000,
+          "minimum": 0
         }
       },
       "title": "get_event_logArguments",
@@ -781,7 +649,28 @@
         "result": {
           "additionalProperties": true,
           "title": "Result",
-          "type": "object"
+          "type": "object",
+          "properties": {
+            "success": {
+              "type": "boolean",
+              "description": "Tool call succeeded"
+            },
+            "error": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "error_code": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "data": {
+              "description": "Matching log entries."
+            }
+          }
         }
       },
       "required": [
@@ -790,247 +679,7 @@
       "title": "get_event_logOutput",
       "type": "object"
     },
-    "validationSchema": {
-      "properties": {
-        "start_date": {
-          "anyOf": [
-            {
-              "type": "string"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "description": "Дата начала периода в формате ISO 8601 (YYYY-MM-DDTHH:MM:SS)",
-          "examples": [
-            "2024-01-01T00:00:00"
-          ],
-          "title": "Start Date"
-        },
-        "end_date": {
-          "anyOf": [
-            {
-              "type": "string"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "description": "Дата окончания периода в формате ISO 8601",
-          "examples": [
-            "2024-01-31T23:59:59"
-          ],
-          "title": "End Date"
-        },
-        "levels": {
-          "anyOf": [
-            {
-              "items": {
-                "type": "string"
-              },
-              "type": "array"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "description": "Уровни важности: Information, Warning, Error, Note",
-          "examples": [
-            [
-              "Error",
-              "Warning"
-            ]
-          ],
-          "title": "Levels"
-        },
-        "events": {
-          "anyOf": [
-            {
-              "items": {
-                "type": "string"
-              },
-              "type": "array"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "description": "Фильтр по типу события",
-          "examples": [
-            [
-              "_$Data$_.New",
-              "_$Data$_.Update"
-            ]
-          ],
-          "title": "Events"
-        },
-        "limit": {
-          "default": 100,
-          "description": "Максимальное количество записей",
-          "maximum": 1000,
-          "minimum": 1,
-          "title": "Limit",
-          "type": "integer"
-        },
-        "object_description": {
-          "anyOf": [
-            {
-              "additionalProperties": true,
-              "type": "object"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "description": "Описание объекта из результатов execute_query",
-          "title": "Object Description"
-        },
-        "link": {
-          "anyOf": [
-            {
-              "type": "string"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "description": "Навигационная ссылка в формате e1cib/data/...",
-          "title": "Link"
-        },
-        "data": {
-          "anyOf": [
-            {
-              "type": "string"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "description": "Ссылка на объект данных (навигационная ссылка)",
-          "title": "Data"
-        },
-        "metadata_type": {
-          "anyOf": [
-            {
-              "items": {
-                "type": "string"
-              },
-              "type": "array"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "description": "Тип объекта метаданных (например, Документ.РеализацияТоваровУслуг)",
-          "title": "Metadata Type"
-        },
-        "user": {
-          "anyOf": [
-            {
-              "items": {
-                "type": "string"
-              },
-              "type": "array"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "description": "Имя пользователя (или массив имён)",
-          "title": "User"
-        },
-        "session": {
-          "anyOf": [
-            {
-              "items": {
-                "type": "integer"
-              },
-              "type": "array"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "description": "Номер сеанса (или массив номеров)",
-          "title": "Session"
-        },
-        "application": {
-          "anyOf": [
-            {
-              "items": {
-                "type": "string"
-              },
-              "type": "array"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "description": "Тип приложения: ThinClient, WebClient, ThickClient, BackgroundJob, Designer, COMConnection",
-          "title": "Application"
-        },
-        "computer": {
-          "anyOf": [
-            {
-              "type": "string"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "description": "Имя компьютера",
-          "title": "Computer"
-        },
-        "comment_contains": {
-          "anyOf": [
-            {
-              "type": "string"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "description": "Подстрока для поиска в комментарии",
-          "title": "Comment Contains"
-        },
-        "transaction_status": {
-          "anyOf": [
-            {
-              "type": "string"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "description": "Статус транзакции: Committed, RolledBack, NotApplicable, Unfinished",
-          "title": "Transaction Status"
-        },
-        "same_second_offset": {
-          "default": 0,
-          "description": "Пропустить N записей с той же секундой что и start_date (для пагинации)",
-          "maximum": 10000,
-          "minimum": 0,
-          "title": "Same Second Offset",
-          "type": "integer"
-        }
-      },
-      "title": "GetEventLogParams",
-      "type": "object"
-    }
+    "scope": "form"
   },
   {
     "name": "get_object_by_link",
@@ -1039,7 +688,8 @@
       "properties": {
         "link": {
           "title": "Link",
-          "type": "string"
+          "type": "string",
+          "minLength": 1
         }
       },
       "required": [
@@ -1053,7 +703,28 @@
         "result": {
           "additionalProperties": true,
           "title": "Result",
-          "type": "object"
+          "type": "object",
+          "properties": {
+            "success": {
+              "type": "boolean",
+              "description": "Tool call succeeded"
+            },
+            "error": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "error_code": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "data": {
+              "description": "Object resolved by 1C."
+            }
+          }
         }
       },
       "required": [
@@ -1062,21 +733,7 @@
       "title": "get_object_by_linkOutput",
       "type": "object"
     },
-    "validationSchema": {
-      "properties": {
-        "link": {
-          "description": "Навигационная ссылка 1С. Standard objects: e1cib/data/Type.Name?ref=HexGUID (32 hex chars). External data sources: e1cib/data/ВнешнийИсточникДанных.Source.Таблица.TableName?... Object tables (single key): ?ref=Value (system parameter). Non-object tables (composite key): ?FieldName=Value where FieldName = actual key field name. Multiple keys: ?ID=5&Type=A",
-          "minLength": 1,
-          "title": "Link",
-          "type": "string"
-        }
-      },
-      "required": [
-        "link"
-      ],
-      "title": "GetObjectByLinkParams",
-      "type": "object"
-    }
+    "scope": "form"
   },
   {
     "name": "get_link_of_object",
@@ -1100,7 +757,28 @@
         "result": {
           "additionalProperties": true,
           "title": "Result",
-          "type": "object"
+          "type": "object",
+          "properties": {
+            "success": {
+              "type": "boolean",
+              "description": "Tool call succeeded"
+            },
+            "error": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "error_code": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "data": {
+              "description": "Link returned by 1C."
+            }
+          }
         }
       },
       "required": [
@@ -1109,21 +787,7 @@
       "title": "get_link_of_objectOutput",
       "type": "object"
     },
-    "validationSchema": {
-      "properties": {
-        "object_description": {
-          "additionalProperties": true,
-          "description": "Описание объекта из результатов execute_query с полями {_objectRef, УникальныйИдентификатор, ТипОбъекта}",
-          "title": "Object Description",
-          "type": "object"
-        }
-      },
-      "required": [
-        "object_description"
-      ],
-      "title": "GetLinkOfObjectParams",
-      "type": "object"
-    }
+    "scope": "form"
   },
   {
     "name": "find_references_to_object",
@@ -1140,13 +804,13 @@
             "type": "string"
           },
           "title": "Search Scope",
-          "type": "array"
+          "type": "array",
+          "minItems": 1
         },
         "meta_filter": {
           "anyOf": [
             {
-              "additionalProperties": true,
-              "type": "object"
+              "$ref": "#/$defs/MetaFilter"
             },
             {
               "type": "null"
@@ -1158,17 +822,23 @@
         "limit_hits": {
           "default": 200,
           "title": "Limit Hits",
-          "type": "integer"
+          "type": "integer",
+          "maximum": 10000,
+          "minimum": 1
         },
         "limit_per_meta": {
           "default": 20,
           "title": "Limit Per Meta",
-          "type": "integer"
+          "type": "integer",
+          "maximum": 1000,
+          "minimum": 1
         },
         "timeout_budget_sec": {
           "default": 30,
           "title": "Timeout Budget Sec",
-          "type": "integer"
+          "type": "integer",
+          "maximum": 300,
+          "minimum": 5
         }
       },
       "required": [
@@ -1176,23 +846,7 @@
         "search_scope"
       ],
       "title": "find_references_to_objectArguments",
-      "type": "object"
-    },
-    "outputSchema": {
-      "properties": {
-        "result": {
-          "additionalProperties": true,
-          "title": "Result",
-          "type": "object"
-        }
-      },
-      "required": [
-        "result"
-      ],
-      "title": "find_references_to_objectOutput",
-      "type": "object"
-    },
-    "validationSchema": {
+      "type": "object",
       "$defs": {
         "MetaFilter": {
           "description": "Sub-model for meta_filter parameter of find_references_to_object.\n\nAllows filtering metadata objects by exact names or by name mask.\nIf names is provided, name_mask is ignored.",
@@ -1230,67 +884,66 @@
           "title": "MetaFilter",
           "type": "object"
         }
-      },
+      }
+    },
+    "outputSchema": {
       "properties": {
-        "target_object_description": {
+        "result": {
           "additionalProperties": true,
-          "description": "Описание целевого объекта из результатов execute_query с полями {_objectRef, УникальныйИдентификатор, ТипОбъекта}",
-          "title": "Target Object Description",
-          "type": "object"
-        },
-        "search_scope": {
-          "description": "Области поиска: documents, catalogs, information_registers, accumulation_registers, accounting_registers, calculation_registers",
-          "items": {
-            "type": "string"
-          },
-          "minItems": 1,
-          "title": "Search Scope",
-          "type": "array"
-        },
-        "meta_filter": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/MetaFilter"
+          "title": "Result",
+          "type": "object",
+          "properties": {
+            "success": {
+              "type": "boolean",
+              "description": "Tool call succeeded"
             },
-            {
-              "type": "null"
+            "error": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "error_code": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "data": {
+              "type": [
+                "object",
+                "string",
+                "null"
+              ],
+              "properties": {
+                "coverage": {
+                  "type": "string"
+                },
+                "truncated": {
+                  "type": "boolean"
+                },
+                "hits": {
+                  "type": "array"
+                },
+                "warnings": {
+                  "type": "array"
+                },
+                "candidates_not_checked": {
+                  "type": "integer"
+                }
+              },
+              "description": "JSON value, or encoded text in Python TOON mode."
             }
-          ],
-          "default": null,
-          "description": "Фильтр объектов метаданных: {names?: string[], name_mask?: string}"
-        },
-        "limit_hits": {
-          "default": 200,
-          "description": "Максимальное количество находок",
-          "maximum": 10000,
-          "minimum": 1,
-          "title": "Limit Hits",
-          "type": "integer"
-        },
-        "limit_per_meta": {
-          "default": 20,
-          "description": "Максимальное количество находок на один объект метаданных",
-          "maximum": 1000,
-          "minimum": 1,
-          "title": "Limit Per Meta",
-          "type": "integer"
-        },
-        "timeout_budget_sec": {
-          "default": 30,
-          "description": "Бюджет времени в секундах",
-          "maximum": 300,
-          "minimum": 5,
-          "title": "Timeout Budget Sec",
-          "type": "integer"
+          }
         }
       },
       "required": [
-        "target_object_description",
-        "search_scope"
+        "result"
       ],
-      "title": "FindReferencesToObjectParams",
+      "title": "find_references_to_objectOutput",
       "type": "object"
-    }
+    },
+    "scope": "form"
   },
   {
     "name": "get_access_rights",
@@ -1299,7 +952,8 @@
       "properties": {
         "metadata_object": {
           "title": "Metadata Object",
-          "type": "string"
+          "type": "string",
+          "minLength": 1
         },
         "user_name": {
           "anyOf": [
@@ -1355,7 +1009,28 @@
         "result": {
           "additionalProperties": true,
           "title": "Result",
-          "type": "object"
+          "type": "object",
+          "properties": {
+            "success": {
+              "type": "boolean",
+              "description": "Tool call succeeded"
+            },
+            "error": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "error_code": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "data": {
+              "description": "Access rights visible to the current user."
+            }
+          }
         }
       },
       "required": [
@@ -1364,95 +1039,7 @@
       "title": "get_access_rightsOutput",
       "type": "object"
     },
-    "validationSchema": {
-      "properties": {
-        "metadata_object": {
-          "description": "Полное имя объекта метаданных (например, Справочник.Контрагенты)",
-          "examples": [
-            "Справочник.Контрагенты",
-            "Документ.РеализацияТоваровУслуг"
-          ],
-          "minLength": 1,
-          "title": "Metadata Object",
-          "type": "string"
-        },
-        "user_name": {
-          "anyOf": [
-            {
-              "type": "string"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "description": "Имя пользователя ИБ или наименование из справочника Пользователи (регистронезависимый поиск). Если указано, добавляются эффективные права пользователя.",
-          "examples": [
-            "Иванов",
-            "Администратор",
-            "Иванов Иван Иванович"
-          ],
-          "title": "User Name"
-        },
-        "rights_filter": {
-          "anyOf": [
-            {
-              "items": {
-                "type": "string"
-              },
-              "type": "array"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "description": "Показывать только эти права в результате. Пустой массив или null = фильтра нет (дефолтный список по типу).",
-          "examples": [
-            [
-              "Чтение",
-              "Изменение"
-            ],
-            [
-              "Чтение",
-              "Добавление",
-              "Удаление"
-            ]
-          ],
-          "title": "Rights Filter"
-        },
-        "roles_filter": {
-          "anyOf": [
-            {
-              "items": {
-                "type": "string"
-              },
-              "type": "array"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "description": "Показывать только эти роли (точное совпадение, case-insensitive). Пустой массив или null = показывать все роли.",
-          "examples": [
-            [
-              "ПолныеПрава",
-              "Менеджер"
-            ],
-            [
-              "Администратор"
-            ]
-          ],
-          "title": "Roles Filter"
-        }
-      },
-      "required": [
-        "metadata_object"
-      ],
-      "title": "GetAccessRightsParams",
-      "type": "object"
-    }
+    "scope": "form"
   },
   {
     "name": "get_bsl_syntax_help",
@@ -1464,7 +1051,8 @@
             "type": "string"
           },
           "title": "Keywords",
-          "type": "array"
+          "type": "array",
+          "minItems": 1
         },
         "match": {
           "default": "all",
@@ -1478,17 +1066,22 @@
         "limit": {
           "default": 100,
           "title": "Limit",
-          "type": "integer"
+          "type": "integer",
+          "maximum": 300,
+          "minimum": 1
         },
         "offset": {
           "default": 0,
           "title": "Offset",
-          "type": "integer"
+          "type": "integer",
+          "maximum": 1000000,
+          "minimum": 0
         },
         "content_page": {
           "default": 1,
           "title": "Content Page",
-          "type": "integer"
+          "type": "integer",
+          "minimum": 1
         }
       },
       "required": [
@@ -1502,7 +1095,28 @@
         "result": {
           "additionalProperties": true,
           "title": "Result",
-          "type": "object"
+          "type": "object",
+          "properties": {
+            "success": {
+              "type": "boolean",
+              "description": "Tool call succeeded"
+            },
+            "error": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "error_code": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "data": {
+              "description": "Matching items from the syntax assistant."
+            }
+          }
         }
       },
       "required": [
@@ -1511,52 +1125,7 @@
       "title": "get_bsl_syntax_helpOutput",
       "type": "object"
     },
-    "validationSchema": {
-      "properties": {
-        "keywords": {
-          "items": {
-            "type": "string"
-          },
-          "minItems": 1,
-          "title": "Keywords",
-          "type": "array"
-        },
-        "match": {
-          "default": "all",
-          "enum": [
-            "all",
-            "any"
-          ],
-          "title": "Match",
-          "type": "string"
-        },
-        "limit": {
-          "default": 100,
-          "maximum": 300,
-          "minimum": 1,
-          "title": "Limit",
-          "type": "integer"
-        },
-        "offset": {
-          "default": 0,
-          "maximum": 1000000,
-          "minimum": 0,
-          "title": "Offset",
-          "type": "integer"
-        },
-        "content_page": {
-          "default": 1,
-          "minimum": 1,
-          "title": "Content Page",
-          "type": "integer"
-        }
-      },
-      "required": [
-        "keywords"
-      ],
-      "title": "GetBslSyntaxHelpParams",
-      "type": "object"
-    }
+    "scope": "form"
   },
   {
     "name": "get_screenshot",
@@ -1598,6 +1167,13 @@
           ],
           "title": "HighlightRectItem",
           "type": "object"
+        },
+        "HighlightRectsParam": {
+          "items": {
+            "$ref": "#/$defs/HighlightRectItem"
+          },
+          "title": "HighlightRectsParam",
+          "type": "array"
         },
         "RegionParams": {
           "properties": {
@@ -1656,7 +1232,9 @@
         "scale_percent": {
           "default": 100,
           "title": "Scale Percent",
-          "type": "integer"
+          "type": "integer",
+          "maximum": 200,
+          "minimum": 10
         },
         "show_grid": {
           "default": false,
@@ -1677,11 +1255,7 @@
         "highlight_rects": {
           "anyOf": [
             {
-              "items": {
-                "$ref": "#/$defs/HighlightRectItem"
-              },
-              "maxItems": 20,
-              "type": "array"
+              "$ref": "#/$defs/HighlightRectsParam"
             },
             {
               "type": "null"
@@ -1902,180 +1476,7 @@
       "title": "get_screenshotOutput",
       "type": "object"
     },
-    "validationSchema": {
-      "$defs": {
-        "HighlightRectItem": {
-          "properties": {
-            "x": {
-              "maximum": 32767,
-              "minimum": 0,
-              "title": "X",
-              "type": "integer"
-            },
-            "y": {
-              "maximum": 32767,
-              "minimum": 0,
-              "title": "Y",
-              "type": "integer"
-            },
-            "width": {
-              "maximum": 32767,
-              "minimum": 1,
-              "title": "Width",
-              "type": "integer"
-            },
-            "height": {
-              "maximum": 32767,
-              "minimum": 1,
-              "title": "Height",
-              "type": "integer"
-            }
-          },
-          "required": [
-            "x",
-            "y",
-            "width",
-            "height"
-          ],
-          "title": "HighlightRectItem",
-          "type": "object"
-        },
-        "HighlightRectsParam": {
-          "items": {
-            "$ref": "#/$defs/HighlightRectItem"
-          },
-          "title": "HighlightRectsParam",
-          "type": "array"
-        },
-        "RegionParams": {
-          "properties": {
-            "x": {
-              "description": "X offset from client-area top-left in original pixels",
-              "maximum": 32767,
-              "minimum": 0,
-              "title": "X",
-              "type": "integer"
-            },
-            "y": {
-              "description": "Y offset from client-area top-left in original pixels",
-              "maximum": 32767,
-              "minimum": 0,
-              "title": "Y",
-              "type": "integer"
-            },
-            "width": {
-              "description": "Width of the region in original pixels",
-              "maximum": 32767,
-              "minimum": 1,
-              "title": "Width",
-              "type": "integer"
-            },
-            "height": {
-              "description": "Height of the region in original pixels",
-              "maximum": 32767,
-              "minimum": 1,
-              "title": "Height",
-              "type": "integer"
-            }
-          },
-          "required": [
-            "x",
-            "y",
-            "width",
-            "height"
-          ],
-          "title": "RegionParams",
-          "type": "object"
-        }
-      },
-      "properties": {
-        "target": {
-          "anyOf": [
-            {
-              "const": "toolkit",
-              "type": "string"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "title": "Target"
-        },
-        "form_name": {
-          "anyOf": [
-            {
-              "type": "string"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "title": "Form Name"
-        },
-        "link": {
-          "anyOf": [
-            {
-              "type": "string"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "title": "Link"
-        },
-        "page_name": {
-          "anyOf": [
-            {
-              "type": "string"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "title": "Page Name"
-        },
-        "scale_percent": {
-          "default": 100,
-          "maximum": 200,
-          "minimum": 10,
-          "title": "Scale Percent",
-          "type": "integer"
-        },
-        "show_grid": {
-          "default": false,
-          "title": "Show Grid",
-          "type": "boolean"
-        },
-        "region": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/RegionParams"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null
-        },
-        "highlight_rects": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/HighlightRectsParam"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null
-        }
-      },
-      "title": "GetScreenshotParams",
-      "type": "object"
-    }
+    "scope": "form"
   },
   {
     "name": "restart_1c_session",
@@ -2090,7 +1491,28 @@
         "result": {
           "additionalProperties": true,
           "title": "Result",
-          "type": "object"
+          "type": "object",
+          "properties": {
+            "success": {
+              "type": "boolean",
+              "description": "Tool call succeeded"
+            },
+            "error": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "error_code": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "data": {
+              "description": "Restart request acknowledgement when available."
+            }
+          }
         }
       },
       "required": [
@@ -2099,11 +1521,7 @@
       "title": "restart_1c_sessionOutput",
       "type": "object"
     },
-    "validationSchema": {
-      "type": "object",
-      "properties": {},
-      "required": []
-    }
+    "scope": "form"
   },
   {
     "name": "close_1c_session",
@@ -2118,7 +1536,28 @@
         "result": {
           "additionalProperties": true,
           "title": "Result",
-          "type": "object"
+          "type": "object",
+          "properties": {
+            "success": {
+              "type": "boolean",
+              "description": "Tool call succeeded"
+            },
+            "error": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "error_code": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "data": {
+              "description": "Close request acknowledgement when available."
+            }
+          }
         }
       },
       "required": [
@@ -2127,11 +1566,7 @@
       "title": "close_1c_sessionOutput",
       "type": "object"
     },
-    "validationSchema": {
-      "type": "object",
-      "properties": {},
-      "required": []
-    }
+    "scope": "form"
   },
   {
     "name": "get_operation",
@@ -2154,7 +1589,60 @@
         "result": {
           "additionalProperties": true,
           "title": "Result",
-          "type": "object"
+          "type": "object",
+          "properties": {
+            "success": {
+              "type": "boolean",
+              "description": "Status lookup succeeded"
+            },
+            "error": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "error_code": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "operation_id": {
+              "type": "string"
+            },
+            "request_id": {
+              "type": "string"
+            },
+            "status": {
+              "type": "string",
+              "description": "Operation state. A successful lookup may return failed or unknown."
+            },
+            "execution_outcome": {
+              "type": "string",
+              "description": "Confirmed execution outcome, independent of delivery."
+            },
+            "delivery_status": {
+              "type": "string"
+            },
+            "result_available": {
+              "type": "boolean"
+            },
+            "result_unavailable_reason": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "ack_pending": {
+              "type": "boolean"
+            },
+            "result": {
+              "description": "Stored result or summary. Do not retry execution on missing data."
+            },
+            "result_ttl_seconds": {
+              "type": "number"
+            }
+          }
         }
       },
       "required": [
@@ -2163,30 +1651,23 @@
       "title": "get_operationOutput",
       "type": "object"
     },
-    "validationSchema": {
-      "type": "object",
-      "properties": {
-        "operation_id": {
-          "type": "string"
-        }
-      },
-      "required": [
-        "operation_id"
-      ]
-    }
+    "scope": "operation"
   },
   {
     "name": "execute_code_operation",
-    "description": "Execute code once per channel/request_id with durable status and late result.\n\nRequires OPERATION_JOURNAL_DIR. Reuse the SAME key and content after timeout;\nchanged content is request_conflict. Timeout is not cancellation. Result TTL\nis 24 hours; expired keys are never reusable. Permissions remain in 1C.\nExisting execute_code retains its legacy behavior.\n",
+    "description": "Execute code once per channel/request_id with durable status and late result.\n\nRequires an operation journal (OPERATION_JOURNAL_DIR in Python). Waiting up to wait_timeout_ms does not cancel execution. Reuse the same key and content after timeout. Changed content returns request_conflict. Results expire after 24 hours. Keys remain reserved. Permissions remain in 1C. Existing execute_code retains its legacy behavior.\n",
     "inputSchema": {
       "properties": {
         "request_id": {
           "title": "Request Id",
-          "type": "string"
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
         },
         "code": {
           "title": "Code",
-          "type": "string"
+          "type": "string",
+          "minLength": 1
         },
         "execution_context": {
           "default": "server",
@@ -2200,7 +1681,9 @@
         "wait_timeout_ms": {
           "default": 0,
           "title": "Wait Timeout Ms",
-          "type": "integer"
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 30000
         }
       },
       "required": [
@@ -2215,7 +1698,60 @@
         "result": {
           "additionalProperties": true,
           "title": "Result",
-          "type": "object"
+          "type": "object",
+          "properties": {
+            "success": {
+              "type": "boolean",
+              "description": "Status lookup succeeded"
+            },
+            "error": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "error_code": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "operation_id": {
+              "type": "string"
+            },
+            "request_id": {
+              "type": "string"
+            },
+            "status": {
+              "type": "string",
+              "description": "Operation state. A successful lookup may return failed or unknown."
+            },
+            "execution_outcome": {
+              "type": "string",
+              "description": "Confirmed execution outcome, independent of delivery."
+            },
+            "delivery_status": {
+              "type": "string"
+            },
+            "result_available": {
+              "type": "boolean"
+            },
+            "result_unavailable_reason": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "ack_pending": {
+              "type": "boolean"
+            },
+            "result": {
+              "description": "Stored result or summary. Do not retry execution on missing data."
+            },
+            "result_ttl_seconds": {
+              "type": "number"
+            }
+          }
         }
       },
       "required": [
@@ -2224,44 +1760,6 @@
       "title": "execute_code_operationOutput",
       "type": "object"
     },
-    "validationSchema": {
-      "type": "object",
-      "properties": {
-        "code": {
-          "description": "Код 1С для выполнения / 1C code to execute",
-          "examples": [
-            "Результат = ТекущаяДата();"
-          ],
-          "minLength": 1,
-          "title": "Code",
-          "type": "string"
-        },
-        "execution_context": {
-          "default": "server",
-          "description": "Execution context: 'server' (НаСервереБезКонтекста, default — DB access, 1C objects) or 'client' (НаКлиенте — form attributes, UI functions, no DB queries)",
-          "enum": [
-            "server",
-            "client"
-          ],
-          "title": "Execution Context",
-          "type": "string"
-        },
-        "request_id": {
-          "type": "string",
-          "minLength": 1,
-          "maxLength": 128
-        },
-        "wait_timeout_ms": {
-          "type": "integer",
-          "minimum": 0,
-          "maximum": 30000,
-          "default": 0
-        }
-      },
-      "required": [
-        "request_id",
-        "code"
-      ]
-    }
+    "scope": "operation"
   }
 ]

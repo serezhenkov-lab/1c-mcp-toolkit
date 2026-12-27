@@ -229,10 +229,7 @@ func (l *lane) notify(id string, out object) {
 	l.mutex.Lock()
 	defer l.mutex.Unlock()
 	if cmd := l.findLocked(id); cmd != nil {
-		if ms, ok := out["execution_ms"]; ok {
-			out["diagnostics"] = object{"execution_ms": ms}
-			delete(out, "execution_ms")
-		}
+		formatExecutionTime(out)
 		cmd.done <- out
 		l.removeLocked(cmd)
 	}
@@ -718,6 +715,7 @@ func (l *lane) rotate(dir, sid, target string) error {
 	l.mutex.Lock()
 	l.directory = next
 	l.epoch++
+	l.endFileDebugLocked()
 	close(l.changed)
 	l.changed = make(chan struct{})
 	l.mutex.Unlock()

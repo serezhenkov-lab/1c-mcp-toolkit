@@ -12,9 +12,10 @@ Validates: Requirements 1.1, 1.2, 1.4, 1.5
 from urllib.parse import parse_qs
 from starlette.types import ASGIApp, Receive, Scope, Send
 from starlette.requests import Request
+from starlette.responses import PlainTextResponse
 import logging
 
-from .channel_registry import channel_registry, ChannelRegistry, DEFAULT_CHANNEL
+from .channel_registry import channel_registry, ChannelRegistry, DEFAULT_CHANNEL, CHANNEL_ID_PATTERN
 
 logger = logging.getLogger(__name__)
 
@@ -49,8 +50,15 @@ class ChannelMiddleware:
         
         # Extract channel from query string and validate
         query_string = scope.get("query_string", b"").decode()
-        params = parse_qs(query_string)
+        is_mcp = scope.get("path", "").rstrip("/") in ("/mcp", "/mcp/message")
+        params = parse_qs(query_string, keep_blank_values=is_mcp)
         raw_channel = params.get("channel", [DEFAULT_CHANNEL])[0]
+        # Never turn an ambiguous MCP target into a journal read on default.
+        # Omitted and empty channels retain the legacy default.
+        if is_mcp and (len(params.get("channel", ())) > 1 or
+                       (raw_channel and not CHANNEL_ID_PATTERN.fullmatch(raw_channel))):
+            await PlainTextResponse("Invalid channel", status_code=400)(scope, receive, send)
+            return
         query_channel = ChannelRegistry.validate_channel_id(raw_channel)
         
         # Check if session_id already exists in request headers

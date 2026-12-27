@@ -155,6 +155,61 @@ func TestChannelSDKHandoffs(t *testing.T) {
 		t.Run(source, func(t *testing.T) { testChannelHandoffs(t, source) })
 	}
 }
+
+func TestProtectedSSEReconnectAndRoundTrip(t *testing.T) {
+	reg, h := openUnifiedStand(t, t.TempDir())
+	m := testHello()
+	connectDVC := func() func() {
+		m.Attempt = uuid.NewString()
+		w := localDVC(t, h)
+		gen := boundDVC(t, h, w, m, nil)
+		readyDVC(t, h, w, gen)
+		*m.Resume = true
+		return func() {
+			sendDVC(t, w, dClose, object{"generation": gen})
+			receiveDVC(t, w, dClosed)
+		}
+	}
+	disconnect := connectDVC()
+	backend := httptest.NewServer(channelConnector{registry: reg, protected: h, local: http.NotFoundHandler()})
+	defer backend.Close()
+	ctx, cancel := context.WithTimeout(t.Context(), 12*time.Second)
+	defer cancel()
+	client := mcp.NewClient(&mcp.Implementation{Name: "roundtrip", Version: "1"}, nil)
+	s, err := client.Connect(ctx, &mcp.SSEClientTransport{
+		Endpoint:   backend.URL + "/mcp?channel=" + m.Channel,
+		HTTPClient: &http.Client{Transport: dvcAuth{h.routes[m.Channel].token}},
+	}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	disconnect()
+	disconnect = connectDVC()
+	if status := catalogCall(t, s, "get_channel_status", object{}); status["transport"] != "rdp_dvc" || status["can_dispatch"] != true {
+		t.Fatal("DVC-only reconnect invalidated status", status)
+	}
+	disconnect()
+	// Do not touch s while the file route is active. Returning to DVC
+	// must not resurrect the original SSE stream.
+	attempt := uuid.NewString()
+	if _, why := reg.bind(m.Channel, m.DB, m.Instance, attempt, true, time.Now()); why != "" {
+		t.Fatal(why)
+	}
+	if reg.leave(m.Channel, m.Instance, attempt, reg.receipt(m.Channel, m.Instance, attempt), true) != "released" {
+		t.Fatal("release")
+	}
+	disconnect = connectDVC()
+	defer disconnect()
+	for _, name := range []string{"get_channel_status", "get_operation", "get_metadata"} {
+		if out := catalogCall(t, s, name, object{}); out["error"] != "consumer_changed" {
+			t.Fatal("stale request", name, out)
+		}
+	}
+	dispatchCount(t, h.j, "SELECT count(*) FROM dvc_delivery", 0)
+	dispatchCount(t, reg.j, "SELECT count(*) FROM file_dispatch", 0)
+}
+
 func testChannelHandoffs(t *testing.T, source string) {
 	reg, h := openUnifiedStand(t, t.TempDir())
 	m := testHello()
@@ -165,6 +220,7 @@ func testChannelHandoffs(t *testing.T, source string) {
 	defer backend.Close()
 	endpoint := backend.URL + "/mcp?channel=" + m.Channel
 	var hc *http.Client
+	var previous []*mcp.ClientSession
 	for _, via := range []routeTransport{routeDVC, routeHTTP, routeFile, routeDVC, routeFile, routeHTTP, routeDVC} {
 		m.Attempt = uuid.NewString()
 		var release func()
@@ -191,6 +247,26 @@ func testChannelHandoffs(t *testing.T, source string) {
 				}
 			}
 		}
+		for i, stale := range previous {
+			ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+			res, err := stale.CallTool(ctx, &mcp.CallToolParams{Name: "get_metadata", Arguments: object{}})
+			timedOut := ctx.Err() != nil
+			cancel()
+			if timedOut {
+				t.Fatalf("stale request waited for an executor after handoff to %v", via)
+			}
+			// Legacy SSE clients may only observe errors sent back on the
+			// original event stream. A synchronous POST 404 is not enough.
+			if i == 1 && (err != nil || res.IsError) {
+				stale.Close()
+				t.Fatalf("expected consumer_changed on the SSE stream after handoff to %v: %v", via, err)
+			}
+			if err == nil && !res.IsError && res.StructuredContent.(object)["result"].(object)["error"] != "consumer_changed" {
+				t.Fatalf("stale session after handoff to %v: %v", via, res.StructuredContent)
+			}
+			stale.Close()
+		}
+		previous = nil
 		for _, tr := range []mcp.Transport{&mcp.StreamableClientTransport{Endpoint: endpoint, HTTPClient: hc}, &mcp.SSEClientTransport{Endpoint: endpoint, HTTPClient: hc}} {
 			ctx, cancel := context.WithTimeout(t.Context(), 8*time.Second)
 			client := mcp.NewClient(&mcp.Implementation{Name: "stand", Version: "1"}, nil)
@@ -204,19 +280,14 @@ func testChannelHandoffs(t *testing.T, source string) {
 				cancel()
 				t.Fatal(err)
 			}
-			names := map[string]bool{}
-			for _, tool := range tools.Tools {
-				names[tool.Name] = true
-			}
-			if !names["get_channel_status"] || names["request_clock_probe"] != (via == routeFile) || names["get_operation_by_request_id"] != (via == routeDVC) {
-				cancel()
-				t.Fatal(names)
-			}
+			defer session.Close()
+			catalog := catalogRoute(t, tools.Tools, h.index, via, false)
 			res, err := session.CallTool(ctx, &mcp.CallToolParams{Name: "get_channel_status", Arguments: object{}})
 			if err != nil {
 				cancel()
 				t.Fatal(err)
 			}
+			checkCatalogResponse(t, catalog["get_channel_status"], res)
 			raw, _ := json.Marshal(res.StructuredContent)
 			want := map[routeTransport]string{routeHTTP: "http", routeDVC: "rdp_dvc", routeFile: "file"}[via]
 			if !strings.Contains(string(raw), "\"transport\":\""+want+"\"") {
@@ -229,8 +300,10 @@ func testChannelHandoffs(t *testing.T, source string) {
 					t.Fatal("clock probe passed through DVC")
 				}
 			}
-			session.Close()
-			cancel()
+			previous = append(previous, session)
+			// The SSE GET lives for the entire Connect context. Cancelling
+			// here would only test a closed client, not a live stale session.
+			defer cancel()
 		}
 		release()
 	}

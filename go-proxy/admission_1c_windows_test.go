@@ -90,6 +90,7 @@ func openAdmissionPeer(t *testing.T, h *dvcHub, worker *admissionExecutor, name,
 	m := testHello()
 	m.Channel, m.DB = name, strings.Repeat(id, 64)
 	m.Tools = append(m.Tools, "execute_code")
+	m.Caps = append(m.Caps, "direct_code_v1")
 	server, client := net.Pipe()
 	stream := &admissionDVCStream{dvcStream: server}
 	done := make(chan struct{})
@@ -306,5 +307,33 @@ func TestAdmissionDVC1C(t *testing.T) {
 		dispatchCount(t, h.j, "SELECT count(*) FROM operations", 3)
 		dispatchCount(t, h.j, "SELECT count(*) FROM dvc_delivery WHERE length(digest)=64", 2)
 		t.Logf("A: %.0f ms, B: %.0f ms, B within A, DVC Requests=1/1, COM calls=1/1, 1C counters active/expired=1/0, busy status and retry OK", end-start, finished-started)
+
+		// Each database has an independent counter. B has so far only
+		// executed a query. Exercise synchronous code and replay the same
+		// job through the operation endpoint with the reserved key.
+		code := b.scripts["active"].(string)
+		direct := make(chan object, 1)
+		go func() { direct <- b.route.invoke(t.Context(), "execute_code", object{"code": code}) }()
+		req, _ = b.start(t, "execute_code")
+		id := req["operation_id"].(string)
+		b.finish(t, h, req, 90000000)
+		got := <-direct
+		if got["success"] != true || fmt.Sprint(got["data"]) != "90000000" {
+			t.Fatal(got)
+		}
+		key, _ := got["request_id"].(string)
+		if !dvcUUID(key) || got["operation_id"] != id {
+			t.Fatal("no public key")
+		}
+		replay := b.route.invoke(t.Context(), "execute_code_operation", object{"request_id": key, "code": strings.TrimSpace(code)})
+		if replay["operation_id"] != id || replay["status"] != "succeeded" {
+			t.Fatal(replay)
+		}
+		b.ping(t)
+		if calls := b.counts(t, 1); len(calls) != 2 || calls[id] != float64(1) || b.stream.requests.Load() != 2 {
+			t.Fatal("direct execution or retry count", calls)
+		}
+		dispatchCount(t, h.j, "SELECT count(*) FROM dvc_delivery WHERE length(digest)=64", 3)
+		t.Log("B: direct server code=90000000, operation replay, one dispatch, one COM call, 1C counters active/expired=1/0")
 	})
 }

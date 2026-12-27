@@ -1,5 +1,7 @@
-"""Синхронизация встроенного HTTP и выбранных общих методов MCPToolkit."""
+"""Синхронизация каталога, встроенного HTTP и общих методов MCPToolkit."""
 import argparse
+from copy import deepcopy
+from importlib import import_module
 import json
 from pathlib import Path
 import re
@@ -7,7 +9,11 @@ import sys
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
-from onec_mcp_toolkit_proxy.approval_control import SET_APPROVAL_MODE_SCHEMA
+from onec_mcp_toolkit_proxy.catalog import public_schema, read_catalog
+
+catalog_epf = import_module('1c.runtime.catalog_epf')
+CATALOG = ROOT / 'onec_mcp_toolkit_proxy/catalog.json'
+GO_CATALOG = ROOT / 'go-proxy/catalog.json'
 
 RUNTIME = Path(__file__).resolve().parent
 MODULES = ROOT / '1c/MCPToolkit/MCPToolkit'
@@ -30,8 +36,9 @@ BOUNDARY = re.compile(r'(?im)^[ \t]*(?:(?:Асинх[ \t]+)?(?:Функция|П
                       r'|// END GENERATED|Конец(?:Функции|Процедуры)$)')
 
 
-def render(runtime=RUNTIME):
-    approval_schema = json.dumps(SET_APPROVAL_MODE_SCHEMA, ensure_ascii=False, separators=(',', ':')).replace('"', '""')
+def render(runtime=RUNTIME, catalog=None):
+    approval = next(t for t in (catalog if catalog is not None else read_catalog()) if t['scope'] == 'approval')
+    approval_schema = json.dumps(public_schema(approval), ensure_ascii=False, separators=(',', ':')).replace('"', '""')
     text = '&НаКлиенте\nФункция СхемаУправленияРазрешениямиMCP()\n\tВозврат ПрочитатьJSON2("' + approval_schema + '");\nКонецФункции\n'
     for name in ('embedded_lifecycle.bsl', 'embedded_compaction.bsl', 'approval_control.bsl'):
         text += '\n' + (runtime / name).read_text(encoding='utf-8-sig')
@@ -80,7 +87,65 @@ def sources(runtime):
         raise ValueError('Лишний текст в reference_search.bsl')
 
 
-def generate(text, is_form, runtime=RUNTIME):
+def check_catalog(entries):
+    # Only an explicitly declared form reader participates in automatic registration.
+    # Existing server and DVC allowlists remain independent of the public catalog.
+    reserved = {'list_channels', 'get_channel_status', 'request_clock_probe', 'get_operation_by_request_id'}
+    special = {'set_approval_mode': 'approval', 'get_operation': 'operation', 'execute_code_operation': 'operation'}
+    if not special.keys() <= {t['name'] for t in entries}:
+        raise ValueError('Отсутствует описание операции или управления разрешениями')
+    for item in entries:
+        name = item['name']
+        if (not re.fullmatch('[a-z][a-z0-9_]{0,63}', name) or name in reserved or name.startswith('debug_')
+                or not item.get('description') or 'validationSchema' in item):
+            raise ValueError(f'Недопустимое описание команды {name}')
+        scope = special.get(name, 'form_read' if 'handler' in item else 'form')
+        if item.get('scope') != scope or ('handler' in item) != (scope == 'form_read'):
+            raise ValueError(f'Проверьте область выполнения {name}')
+        if scope != 'form_read':
+            continue
+        schema = item['inputSchema']
+        fields = schema.get('properties', {})
+        required = schema.get('required', [])
+        if (schema.get('type') != 'object' or schema.get('additionalProperties') is not False
+                or set(schema) - {'type', 'properties', 'required', 'additionalProperties', 'description', 'title'}
+                or 'properties' not in schema or not isinstance(fields, dict) or not isinstance(required, list)
+                or len(set(required)) != len(required) or not set(required) <= fields.keys()):
+            raise ValueError(f'Ожидалась закрытая схема параметров команды {name}')
+        # 1С Структура ignores case. Reject ambiguous names and unsupported JSON Schema
+        # keywords instead of silently skipping checks on the embedded route.
+        if len({k.casefold() for k in fields}) != len(fields):
+            raise ValueError(f'Совпадающие имена параметров {name}')
+        for key, field in fields.items():
+            allowed = {'type', 'description', 'title', 'enum'}
+            kind = field.get('type')
+            if kind == 'string':
+                allowed.update(('minLength', 'maxLength'))
+            elif kind in ('number', 'integer'):
+                allowed.update(('minimum', 'maximum'))
+            elif kind != 'boolean':
+                raise ValueError(f'Неподдерживаемый тип {name}.{key}')
+            if not re.fullmatch('[a-z][a-z0-9_]*', key) or set(field) - allowed:
+                raise ValueError(f'Неподдерживаемое поле {name}.{key}')
+
+
+def go_catalog(entries):
+    tools = deepcopy(entries)
+    for item in tools:
+        item.pop('handler', None)  # Static dispatch belongs to the EPF.
+        if item['name'] == 'set_approval_mode':
+            # A legacy caller still receives the specific explanation from Go.
+            item['validationSchema'] = deepcopy(item['inputSchema'])
+            item['inputSchema']['properties']['mode']['enum'] = ['deny', 'ask']
+            item['description'] = ('Set deny or ask for this Toolkit session. To allow dangerous '
+                                   'operations for the session, select the mode in the 1C form.')
+    return json.dumps(tools, ensure_ascii=False, indent=2, allow_nan=False) + '\n'
+
+
+def generate(text, is_form, runtime=RUNTIME, catalog=None):
+    if catalog is None:
+        catalog = read_catalog()
+    base = [t for t in catalog if t['scope'] == 'form']
     for name, source, group, directive, export in sources(runtime):
         start, stop = method_span(text, name)
         if is_form:
@@ -100,29 +165,41 @@ def generate(text, is_form, runtime=RUNTIME):
 
     if is_form:
         left, right = marked_block(text, 'EMBEDDED LIFECYCLE')
-        expected = render(runtime)
+        expected = render(runtime, catalog)
         start, stop = marked_block(expected, 'EMBEDDED LIFECYCLE')
         text = text[:left] + expected[start:stop] + text[right:]
+        extensions = [t for t in catalog if t['scope'] == 'form_read']
+        text = catalog_epf.render_form(text, extensions, runtime, base)
+    else:
+        text = catalog_epf.render_object(text, base)
     return text
 
 
-def synchronize(check, form=FORM, obj=OBJECT, runtime=RUNTIME):
+def synchronize(check, form=FORM, obj=OBJECT, runtime=RUNTIME, *, source=CATALOG, go=None):
     changes = []
+    catalog = read_catalog(source)
+    check_catalog(catalog)
     for path, is_form in ((form, True), (obj, False)):
         original = path.read_bytes()
         newline = '\r\n' if b'\r\n' in original else '\n'
         # В форме есть BOM, в объекте его нет. Сохраняем исходный формат каждого файла.
         text = original.decode('utf-8').replace(newline, '\n')
-        result = generate(text, is_form, runtime)
+        result = generate(text, is_form, runtime, catalog)
         if text != result:
             if '\r' in text or (newline == '\r\n' and b'\n' in original.replace(b'\r\n', b'')):
                 raise ValueError(f'Смешанные переводы строк в {path}')
             changes.append((path, original, result.replace('\n', newline).encode('utf-8')))
+    if go is not None:
+        original = go.read_bytes() if go.exists() else None
+        newline = '\r\n' if original and b'\r\n' in original else '\n'
+        result = go_catalog(catalog).replace('\n', newline).encode('utf-8')
+        if original != result:
+            changes.append((go, original, result))
     if check and changes:
         raise ValueError('Запустите python 1c/runtime/generate.py для ' +
                          ', '.join(str(path) for path, _, _ in changes))
     for path, original, result in changes:
-        if path.read_bytes() != original:
+        if (path.read_bytes() if path.exists() else None) != original:
             raise ValueError(f'Файл изменился во время генерации {path}')
         path.write_bytes(result)
 
@@ -132,6 +209,6 @@ if __name__ == '__main__':
     parser.add_argument('--check', action='store_true')
     args = parser.parse_args()
     try:
-        synchronize(args.check)
+        synchronize(args.check, go=GO_CATALOG)
     except ValueError as exc:
         parser.error(str(exc))

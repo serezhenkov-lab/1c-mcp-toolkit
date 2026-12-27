@@ -36,6 +36,7 @@ type monitorSettings struct {
 type channelInfo struct {
 	obsolete   bool
 	dvc        *dvcRoute
+	linkedDVC  *dvcRoute
 	historyKey string
 	linkedKey  string
 	Project    string `json:"project"`
@@ -288,6 +289,10 @@ func (m *proxyMonitor) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	site := r.Header.Get("Sec-Fetch-Site")
 	if o := r.Header.Get("Origin"); r.Host != m.host || len(r.Header.Values("Origin")) > 1 || o != "" && o != "http://"+m.host || (site != "" && site != "none" && site != "same-origin") {
 		w.WriteHeader(403)
+		return
+	}
+	if r.URL.Path == "/ui/agent/summary" || r.URL.Path == "/ui/agent/feedback" {
+		m.agentReport(w, r)
 		return
 	}
 	if r.URL.Path == "/ui/reset" || r.URL.Path == "/ui/delete" || r.URL.Path == "/ui/reconcile" {

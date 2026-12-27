@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -23,6 +24,7 @@ type dbgsFileTransport struct {
 	lane  *lane
 	epoch uint64
 	dir   string
+	done  <-chan struct{}
 }
 
 func (t dbgsFileTransport) RoundTrip(req *http.Request) (*http.Response, error) {
@@ -40,9 +42,18 @@ func (t dbgsFileTransport) RoundTrip(req *http.Request) (*http.Response, error) 
 	defer os.Remove(request)
 	defer os.Remove(response)
 	if t.lane != nil {
+		select {
+		case <-t.done:
+			return nil, errors.New("consumer_changed")
+		default:
+		}
 		t.lane.owner.Lock()
+		if err := ctx.Err(); err != nil {
+			t.lane.owner.Unlock()
+			return nil, err
+		}
 		t.lane.mutex.Lock()
-		stale := t.epoch != t.lane.epoch || t.lane.blocked || t.lane.restricted != ""
+		stale := t.epoch != t.lane.epoch || t.lane.retired || t.lane.parked || t.lane.blocked || t.lane.restricted != ""
 		t.lane.mutex.Unlock()
 		if stale {
 			t.lane.owner.Unlock()
@@ -78,6 +89,8 @@ func (t dbgsFileTransport) RoundTrip(req *http.Request) (*http.Response, error) 
 			return nil, err
 		}
 		select {
+		case <-t.done:
+			return nil, errors.New("consumer_changed")
 		case <-ctx.Done():
 			return nil, ctx.Err()
 		case <-tick.C:
@@ -85,26 +98,89 @@ func (t dbgsFileTransport) RoundTrip(req *http.Request) (*http.Response, error) 
 	}
 }
 
+type fileDebugBinding struct {
+	epoch    uint64
+	route    routeStamp
+	lifetime context.Context
+	cancel   context.CancelFunc
+}
+
 type fileDebugger struct {
 	localDebugger
-	profiles *profileStore
-	timer    *time.Timer
-	recovery [32]byte
 	lane     *lane
 	alias    string
 	endpoint fileDebugEndpoint
 	dir      string
 	number   int
+	binding  *fileDebugBinding // write under both d.mu and lane.mutex; read under either
 }
 
-func (d *fileDebugger) prepare(ctx context.Context) error {
+// Construct once, before publishing this lane. Dynamic names use a separate
+// allowlist so an alias, a dbgs address or a previously deleted static channel
+// cannot grant access to the debugger.
+func (cfg settings) newFileDebugger(l *lane, allowed []string) *fileDebugger {
+	if !cfg.debugFile || !l.fileChannel || !slices.Contains(allowed, l.name) {
+		return nil
+	}
+	d := &fileDebugger{lane: l, alias: cfg.DebugFileAliases[l.name], endpoint: cfg.fileDebugEndpoints[l.name]}
+	d.profiles, d.onTimeout = cfg.fileProfiles, d.removeBinding
+	return d
+}
+
+// Called under lane.mutex. A dbgs exchange may hold d.mu while waiting for
+// the lane, so revoke immediately and clean up without holding lane locks.
+func (l *lane) endFileDebugLocked() {
+	d := l.debugger
+	if d == nil || d.binding == nil || d.binding.lifetime.Err() != nil {
+		return
+	}
+	b := d.binding
+	b.cancel()
+	go d.cleanupBinding(b)
+}
+
+func (d *fileDebugger) cleanupBinding(b *fileDebugBinding) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.binding == b {
+		d.discardBinding()
+	}
+}
+
+// Called under d.mu. A queued cleanup may run after the next MCP call.
+func (d *fileDebugger) staleBinding() bool {
+	b := d.binding
+	if b == nil {
+		return false
+	}
 	l := d.lane
 	l.mutex.Lock()
-	dir, epoch, blocked := l.directory, l.epoch, l.blocked || l.retired || l.restricted != ""
-	l.mutex.Unlock()
-	if dir == "" || blocked {
+	defer l.mutex.Unlock()
+	return b.lifetime.Err() != nil || b.epoch != l.epoch || b.route != l.registration.route || !b.route.current() || l.retired || l.parked
+}
+
+func (d *fileDebugger) discardBinding() {
+	d.binding.cancel()
+	d.finishProfile("consumer_changed")
+	d.release()
+	d.removeBinding()
+}
+
+func (d *fileDebugger) prepare(ctx context.Context, route routeStamp) error {
+	l := d.lane
+	l.mutex.Lock()
+	dir, epoch := l.directory, l.epoch
+	if dir == "" || l.blocked || l.retired || l.parked || l.resetting || l.restricted != "" || route != l.registration.route || !route.current() {
+		l.mutex.Unlock()
 		return errors.New("file channel is unavailable")
 	}
+	d.binding = &fileDebugBinding{epoch: epoch, route: route}
+	d.binding.lifetime, d.binding.cancel = context.WithCancel(context.Background())
+	l.mutex.Unlock()
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	stop := context.AfterFunc(d.binding.lifetime, cancel)
+	defer stop()
 	id := uuid.NewString()
 	binding := filepath.Join(dir, "debug-"+id)
 	if err := os.Mkdir(binding, 0700); err != nil {
@@ -147,13 +223,20 @@ func (d *fileDebugger) prepare(ctx context.Context) error {
 	d.number = int(value)
 	d.client = dbgsClient{endpoint: "http://127.0.0.1/e1crdbg/rdbg", alias: alias,
 		clusterServer: d.endpoint.port != 0 && cluster, http: &http.Client{
-			Transport: dbgsFileTransport{dir: d.dir, lane: l, epoch: epoch}, Timeout: 8 * time.Second,
+			Transport: dbgsFileTransport{dir: d.dir, lane: l, epoch: epoch, done: d.binding.lifetime.Done()}, Timeout: 8 * time.Second,
 		}}
 	return nil
 }
 
 func (d *fileDebugger) removeBinding() {
+	if d.binding != nil {
+		d.binding.cancel()
+		d.lane.mutex.Lock()
+		d.binding = nil
+		d.lane.mutex.Unlock()
+	}
 	if d.dir == "" {
+		d.number = 0
 		return
 	}
 	// Removing the marker stops its remote file worker.
@@ -170,21 +253,81 @@ func (d *fileDebugger) close() {
 	d.removeBinding()
 }
 
-func (d *fileDebugger) call(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-	if t := traceFrom(ctx); t != nil {
-		t.event(callEvent{Tool: req.Params.Name})
+// The SSE owner and its optional recovery credential come from the initial
+// GET. A continuation POST cannot supply either on behalf of another client.
+func debugCaller(ctx context.Context, cancel context.CancelFunc, channel string, req *mcp.CallToolRequest) (string, *mcp.RequestExtra, error) {
+	owner := req.Session.ID()
+	extra := req.Extra
+	if owner == "" {
+		stream, ok := ctx.Value(sseBindingKey{}).(*sseBinding)
+		if !ok || stream.session != req.Session || stream.channel != channel || stream.owner == "" {
+			return "", nil, errors.New("debugging requires a bound MCP session")
+		}
+		if err := stream.lifetime.Err(); err != nil {
+			return "", nil, err
+		}
+		// The SDK keeps context values but detaches RPC cancellation from
+		// the GET. Cancel an in-flight bind or dbgs wait when that GET ends.
+		stop := context.AfterFunc(stream.lifetime, cancel)
+		context.AfterFunc(ctx, func() { stop() })
+		owner = stream.owner
+		extra = nil
+		if stream.profileKey != "" {
+			extra = &mcp.RequestExtra{Header: http.Header{profileKeyHeader: {stream.profileKey}}}
+		}
 	}
+	if err := ctx.Err(); err != nil {
+		return "", nil, err
+	}
+	return owner, extra, nil
+}
+
+func (d *localDebugger) watchDebugOwner(client *mcp.ServerSession, owner string, existing *dbgsSession, previousOwner string, cleanup func()) {
+	if (existing == nil || d.owner != previousOwner) && d.session != nil {
+		session := d.session
+		go func(client *mcp.ServerSession) {
+			_ = client.Wait()
+			d.mu.Lock()
+			defer d.mu.Unlock()
+			if d.session == session && d.owner == owner {
+				if m := session.measure; m != nil && m.active && d.timer != nil {
+					return
+				}
+				d.release()
+				if cleanup != nil {
+					cleanup()
+				}
+			}
+		}(client)
+	}
+}
+
+func (d *fileDebugger) call(ctx context.Context, req *mcp.CallToolRequest, route routeStamp) (*mcp.CallToolResult, error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
 	name := req.Params.Name
-	owner := req.Session.ID()
-	if owner == "" {
-		return fileDebugResult(nil, errors.New("file debugging requires a Streamable HTTP session"))
+	owner, extra, err := debugCaller(ctx, cancel, d.lane.name, req)
+	if err != nil {
+		return fileDebugResult(nil, err)
+	}
+	if d.staleBinding() {
+		d.discardBinding()
+		if name != "debug_attach" && name != "debug_status" {
+			return fileDebugResult(nil, errors.New("consumer_changed"))
+		}
+	}
+	// The receiving middleware may have admitted this call before it
+	// queued behind another MCP session on d.mu.
+	d.lane.mutex.Lock()
+	current := route == d.lane.registration.route && route.current() && !d.lane.retired && !d.lane.parked
+	d.lane.mutex.Unlock()
+	if !current {
+		return fileDebugResult(nil, errors.New("consumer_changed"))
 	}
 	if d.session == nil && (name == "debug_attach" || name == "debug_status") {
-		if err := d.prepare(ctx); err != nil {
+		if err := d.prepare(ctx, route); err != nil {
 			d.removeBinding()
 			if name == "debug_status" {
 				return fileDebugResult(object{"available": false, "reason": err.Error()}, nil)
@@ -199,39 +342,18 @@ func (d *fileDebugger) call(ctx context.Context, req *mcp.CallToolRequest) (*mcp
 	}
 	existing := d.session
 	previousOwner := d.owner
-	var value any
-	var err error
-	if strings.HasPrefix(name, "debug_measure_") {
-		value, err = d.profileCall(ctx, owner, name, req.Params.Arguments, req.Extra)
-	} else if d.session != nil && d.session.measure != nil && name != "debug_status" && name != "debug_detach" {
-		err = errors.New("stop and clear the measurement before using debugger commands")
-	} else {
-		var finalizeErr error
-		if name == "debug_detach" && owner == d.owner {
-			finalizeErr = d.finishProfile("detach")
+	value, err := d.callBound(ctx, owner, d.number, d.lane.name, name, req.Params.Arguments, extra)
+	if d.staleBinding() {
+		d.discardBinding()
+		return fileDebugResult(nil, errors.New("consumer_changed"))
+	}
+	if status, ok := value.(object); ok && name == "debug_status" {
+		if d.endpoint.port != 0 {
+			status["infobase_alias"] = d.client.alias
+			status["session_number"] = d.number
 		}
-		value, err = d.callEmbedded(ctx, owner, d.number, name, req.Params.Arguments)
-		err = errors.Join(finalizeErr, err)
 	}
-	if status, ok := value.(object); ok && name == "debug_status" && d.endpoint.port != 0 {
-		status["infobase_alias"] = d.client.alias
-		status["session_number"] = d.number
-	}
-	if (existing == nil || d.owner != previousOwner) && d.session != nil {
-		session := d.session
-		go func() {
-			_ = req.Session.Wait()
-			d.mu.Lock()
-			defer d.mu.Unlock()
-			if d.session == session && d.owner == owner {
-				if m := session.measure; m != nil && m.active && d.timer != nil {
-					return
-				}
-				d.release()
-				d.removeBinding()
-			}
-		}()
-	}
+	d.watchDebugOwner(req.Session, owner, existing, previousOwner, d.removeBinding)
 	if existing != nil && d.session == nil {
 		d.removeBinding()
 	}
@@ -251,12 +373,29 @@ func fileDebugResult(value any, callErr error) (*mcp.CallToolResult, error) {
 	return &mcp.CallToolResult{Content: []mcp.Content{part}, StructuredContent: value}, nil
 }
 
-func (d *fileDebugger) mount(server *mcp.Server) {
-	for _, tool := range append(measureTools(), profileTools()...) {
-		server.AddTool(tool, d.call)
+func (d *fileDebugger) mount(server *toolRegistration) {
+	d.lane.mutex.Lock()
+	route := d.lane.registration.route
+	d.lane.mutex.Unlock()
+	mountDebugTools(server, d.endpoint.port != 0, true, func(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		return d.call(ctx, req, route)
+	})
+}
+
+func debugTools(clusterServer, profiles bool) []*mcp.Tool {
+	var tools []*mcp.Tool
+	if profiles {
+		tools = append(measureTools(), profileTools()...)
 	}
-	for _, item := range embeddedDebugCatalog(d.endpoint.port != 0)["tools"].([]object) {
-		server.AddTool(&mcp.Tool{Name: item["name"].(string), Description: item["description"].(string),
-			InputSchema: item["inputSchema"]}, d.call)
+	for _, item := range embeddedDebugCatalog(clusterServer)["tools"].([]object) {
+		tools = append(tools, &mcp.Tool{Name: item["name"].(string), Description: item["description"].(string),
+			InputSchema: item["inputSchema"]})
+	}
+	return tools
+}
+
+func mountDebugTools(server *toolRegistration, clusterServer, profiles bool, call mcp.ToolHandler) {
+	for _, tool := range debugTools(clusterServer, profiles) {
+		server.AddTool(tool, call)
 	}
 }

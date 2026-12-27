@@ -16,6 +16,31 @@ import (
 	"golang.org/x/sys/windows"
 )
 
+// The experimental /debug/mcp is separate from the main channel. No dbgs
+// connection is needed to list its tools or refuse an unattached request.
+func TestStandaloneDebugCatalog(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	server := httptest.NewServer(newLocalDebugger(0).handler(ctx))
+	defer server.Close()
+	client := mcp.NewClient(&mcp.Implementation{Name: "catalog", Version: "1"}, nil)
+	session, err := client.Connect(ctx, &mcp.StreamableClientTransport{Endpoint: server.URL + "/debug/mcp"}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer session.Close()
+	list, err := session.ListTools(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	catalogNames(t, list.Tools, strings.Fields(`debug_attach debug_set_breakpoint debug_wait_for_stop
+		debug_get_call_stack debug_get_variables debug_continue debug_clear_breakpoint debug_detach`))
+	reply, err := session.CallTool(ctx, &mcp.CallToolParams{Name: "debug_get_call_stack", Arguments: object{}})
+	if err != nil || !reply.IsError {
+		t.Fatal("unattached debug call", reply, err)
+	}
+}
+
 func TestFileRotationWhileExecutorIsFinishing(t *testing.T) {
 	root := t.TempDir()
 	l := newLane("demo")
@@ -269,9 +294,10 @@ func TestFencedHost(t *testing.T) {
 	if code != 200 || len(listTools()) != 0 {
 		t.Fatal("release")
 	}
-	if !l.legacy() || len(listTools()) != len(defs)+2 {
+	if !l.legacy() {
 		t.Fatal("catalog was not restored for the connected 1C form")
 	}
+	catalogRoute(t, listTools(), defs, routeHTTP, false)
 }
 
 func TestValidationBeforeDelivery(t *testing.T) {
@@ -279,8 +305,12 @@ func TestValidationBeforeDelivery(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(defs) != 15 {
-		t.Fatal(len(defs))
+	for _, name := range strings.Fields(`set_approval_mode execute_query execute_code get_metadata get_event_log
+		get_object_by_link get_link_of_object find_references_to_object get_access_rights get_bsl_syntax_help
+		get_screenshot restart_1c_session close_1c_session get_operation execute_code_operation`) {
+		if defs[name] == nil {
+			t.Errorf("legacy command missing: %s", name)
+		}
 	}
 	l := newLane("test")
 	for name, args := range map[string]object{

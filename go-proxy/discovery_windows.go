@@ -31,7 +31,7 @@ func describeProxy(row object) {
 	row["proxy_capabilities"] = []string{"list_channels", "get_channel_status", "registration", "connection_diagnostics", "presence", "clock_probe"}
 }
 
-func discoverySchema(name string) object {
+func discoverySchema(name string, dvc bool) object {
 	required := []string{"success", "version", "proxy_version", "proxy_capabilities"}
 	props := object{"success": object{"type": "boolean", "const": true}, "version": object{"type": "integer"}, "proxy_version": object{"type": "string"}, "proxy_capabilities": object{"type": "array", "items": object{"type": "string"}}}
 	objects := object{"type": "array", "items": object{"type": "object"}}
@@ -41,13 +41,22 @@ func discoverySchema(name string) object {
 		props["groups"] = object{"type": "array", "items": object{"type": "object", "required": []string{"database_id", "channels"}, "properties": object{"database_id": object{"type": "string"}, "channels": objects}}}
 		props["ungrouped"] = objects
 	} else {
-		required = append(required, "channel", "transport", "presence", "instances", "warnings", "session_count")
+		required = append(required, "channel", "transport", "instances", "session_count")
 		props["channel"] = object{"type": "string"}
-		props["transport"] = object{"enum": []string{"file", "http"}}
-		props["presence"] = object{"type": "object"}
 		props["instances"] = objects
-		props["warnings"] = object{"type": "array", "items": object{"type": "string"}}
 		props["session_count"] = object{"type": []string{"integer", "null"}}
+		if dvc {
+			required = append(required, "link", "form_contact", "can_dispatch")
+			props["transport"] = object{"const": "rdp_dvc"}
+			props["link"] = object{"type": "string"}
+			props["form_contact"] = object{"type": "object"}
+			props["can_dispatch"] = object{"type": "boolean"}
+		} else {
+			required = append(required, "presence", "warnings")
+			props["transport"] = object{"enum": []string{"file", "http"}}
+			props["presence"] = object{"type": "object"}
+			props["warnings"] = object{"type": "array", "items": object{"type": "string"}}
+		}
 	}
 	success := object{"type": "object", "required": required, "properties": props}
 	failure := object{"type": "object", "required": []string{"success", "error"}, "properties": object{"success": object{"const": false}, "error": object{"type": "string"}}}
@@ -90,6 +99,10 @@ func (d *channelDirectory) list(selected *lane) object {
 			grouped[db] = append(grouped[db], row)
 		}
 	}
+	return directoryResponse(count, grouped, ungrouped)
+}
+
+func directoryResponse(count int, grouped map[string][]object, ungrouped []object) object {
 	groups := []object{}
 	for _, db := range slices.Sorted(maps.Keys(grouped)) {
 		groups = append(groups, object{"database_id": db, "channels": grouped[db]})

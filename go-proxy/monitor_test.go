@@ -135,6 +135,7 @@ func TestMonitorAccess(t *testing.T) {
 	}
 	req("GET", "/channels", "", "", 200)
 	req("GET", "/channels?channel=hidden", "", "", 404)
+	req("GET", "/stats?inventory=1&channel=hidden", "", "", 404)
 	req("GET", "/channels", "https://invalid.example", "", 403)
 	req("POST", "/login", "http://"+m.host, "", 403)
 	for _, host := range []string{m.host, "invalid.example"} {
@@ -149,11 +150,13 @@ func TestMonitorAccess(t *testing.T) {
 		}
 	}
 	m.usePassword = true
+	req("GET", "/stats?inventory=1", "", "", 503)
 	for _, path := range []string{"/channels", "/log", "/stats", "/call?id=hidden", "/settings"} {
 		req("GET", path, "", "", 503)
 	}
 	req("POST", "/login", "http://"+m.host, "", 503)
 	m.password = parseMonitorPassword(hashMonitorPassword([]byte(code)))
+	req("GET", "/stats?inventory=1", "", "", 401)
 	for _, path := range []string{"/channels", "/log", "/stats", "/call?id=hidden", "/settings"} {
 		req("GET", path, "", "", 401)
 	}
@@ -170,6 +173,8 @@ func TestMonitorAccess(t *testing.T) {
 	req("GET", "/channels", "", oldToken, 401)
 	req("GET", "/stats", "https://invalid.example", m.token, 403)
 	req("GET", "/channels?channel=hidden", "", m.token, 404)
+	req("GET", "/stats?inventory=1&channel=hidden", "", m.token, 404)
+	req("GET", "/stats?inventory=1&channel=a", "", m.token, 200)
 	req("GET", "/channels", "", m.token, 200)
 	m.configPath = filepath.Join(t.TempDir(), "custom.json")
 	data := req("GET", "/settings", "", m.token, 200)

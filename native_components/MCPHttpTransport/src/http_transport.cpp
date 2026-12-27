@@ -34,6 +34,8 @@ namespace mcp {
 
 namespace {
 constexpr auto debug_path = "/internal/embedded-debug";
+constexpr auto profile_capability = "X-Toolkit-Debug-Profiles";
+constexpr auto profile_key = "X-Toolkit-Profile-Key";
 
 bool DebugAuthorized(const httplib::Request& req, const std::string& token) {
     if (token.empty()) return req.remote_addr == "127.0.0.1" || req.remote_addr == "::1";
@@ -285,6 +287,7 @@ bool HttpTransport::StopLocked() {
         binding = std::move(debug_);
         debug_ = {};
         debug_sessions_.clear();
+        legacy_debug_.clear();
         debug_journal_.clear();
         debug_journal_dropped_ = 0;
     }
@@ -335,6 +338,7 @@ bool HttpTransport::ExpirePendingLocked(PendingRequest& req) {
 }
 
 void HttpTransport::NotifyClosed(const std::string& id) {
+    CloseLegacyDebug(id);
     if (queued_) {
         events_.CloseStream(id); // admission reserved this slot, even if data is full
     } else if (event_callback_) {
@@ -429,14 +433,16 @@ std::string HttpTransport::ConfigureDebug(int proxy_port, int session_number, co
     if (proxy_port < 1 || proxy_port > 65535 || proxy_port == port_ || session_number < 1) return {};
     httplib::Client client("127.0.0.1", proxy_port);
     ConfigureDebugClient(client, 2);
-    auto catalog = client.Get(debug_path);
+    auto catalog = client.Get(debug_path, httplib::Headers{{profile_capability, "1"}});
     if (!catalog || catalog->status != 200) return {};
-    const auto document = nlohmann::json::parse(catalog->body, nullptr, false);
+    auto document = nlohmann::json::parse(catalog->body, nullptr, false);
     if (!document.is_object() || !document.contains("tools") || !document["tools"].is_array()) return {};
     std::lock_guard<std::mutex> lock(debug_mutex_);
     if (stopped_ || debug_.proxy_port) return {};
-    debug_ = {proxy_port, session_number, GenerateUUID(), token};
-    return catalog->body;
+    debug_ = {proxy_port, session_number, GenerateUUID(), token,
+              catalog->get_header_value(profile_capability) == "1"};
+    document["legacy_sse_debug"] = true;
+    return document.dump();
 }
 
 bool HttpTransport::SetDebugToken(const std::string& token) {
@@ -495,15 +501,15 @@ std::string HttpTransport::DrainDebugJournal() {
     return batch;
 }
 
-bool HttpTransport::HandleDebugCall(const httplib::Request& req, httplib::Response& res) {
+bool HttpTransport::HandleDebugCall(const httplib::Request& req, httplib::Response& res, const std::string& legacy_owner) {
     DebugBinding binding;
     bool valid_session = false;
-    const auto session = req.get_header_value("Mcp-Session-Id");
+    const auto session = legacy_owner.empty() ? req.get_header_value("Mcp-Session-Id") : legacy_owner;
     {
         std::lock_guard<std::mutex> lock(debug_mutex_);
         if (!debug_.proxy_port) return false;
         binding = debug_;
-        valid_session = debug_sessions_.count(session) != 0;
+        valid_session = !legacy_owner.empty() || debug_sessions_.count(session) != 0;
     }
     const auto document = nlohmann::json::parse(req.body, nullptr, false);
     if (!document.is_object() || !document.contains("method") || document["method"] != "tools/call"
@@ -540,8 +546,21 @@ bool HttpTransport::HandleDebugCall(const httplib::Request& req, httplib::Respon
     }
     httplib::Client client("127.0.0.1", binding.proxy_port);
     ConfigureDebugClient(client, 23);
-    auto result = client.Post(debug_path, DebugHeaders(binding.session_number, binding.id, session),
-                              req.body, "application/json");
+    auto headers = DebugHeaders(binding.session_number, binding.id, session);
+    // Only the negotiated, local profiling endpoint needs the recovery credential.
+    // Do not forward arbitrary client headers, including the Toolkit bearer token.
+    if (binding.profiles && tool.rfind("debug_measure_", 0) == 0) {
+        headers.emplace(profile_capability, "1");
+        if (req.has_header(profile_key)) {
+            if (req.get_header_value_count(profile_key) != 1) {
+                finish({{"success", false}, {"http_status", 400}, {"error", "Duplicate profile key"}});
+                SendErrorResponse(res, 400, "Duplicate profile key");
+                return true;
+            }
+            headers.emplace(profile_key, req.get_header_value(profile_key));
+        }
+    }
+    auto result = client.Post(debug_path, headers, req.body, "application/json");
     if (!result) {
         finish({{"success", false}, {"http_status", 503}, {"error", "Toolkit debug proxy unavailable"}});
         SendErrorResponse(res, 503, "Toolkit debug proxy unavailable");
@@ -627,9 +646,59 @@ void HttpTransport::HandleMCPGet(const httplib::Request& req, httplib::Response&
     // SSE mode: cleanup (Remove + SSE_CLOSED) happens in content provider's close callback
 }
 
+bool HttpTransport::HandleLegacyDebugCall(const httplib::Request& req, httplib::Response& res) {
+    std::shared_ptr<LegacyDebug> entry;
+    {
+        std::lock_guard<std::mutex> lock(debug_mutex_);
+        auto it = legacy_debug_.find(req.get_param_value("session_id"));
+        if (!debug_.proxy_port || it == legacy_debug_.end()) return false;
+        entry = it->second;
+    }
+    // Serialize release with the last in-flight call. Never hold the
+    // transport-wide debug lock across a proxy request or an SSE write.
+    std::lock_guard<std::mutex> active(entry->mutex);
+    if (entry->closed) {
+        SendErrorResponse(res, 404, "Unknown SSE stream");
+        return true;
+    }
+    httplib::Response response;
+    if (!HandleDebugCall(req, response, "sse-" + entry->stream)) return false;
+    entry->used = true;
+    if (response.status != 200) {
+        res = std::move(response);
+        return true;
+    }
+    if (!SendSSEEvent(entry->stream, response.body, "{}", "message")) {
+        SendErrorResponse(res, 503, "SSE stream unavailable");
+        return true;
+    }
+    res.status = 202;
+    return true;
+}
+
+void HttpTransport::CloseLegacyDebug(const std::string& stream) {
+    std::shared_ptr<LegacyDebug> entry;
+    DebugBinding binding;
+    {
+        std::lock_guard<std::mutex> lock(debug_mutex_);
+        auto it = std::find_if(legacy_debug_.begin(), legacy_debug_.end(),
+            [&](const auto& item) { return item.second->stream == stream; });
+        if (it == legacy_debug_.end()) return;
+        entry = std::move(it->second);
+        legacy_debug_.erase(it);
+        binding = debug_;
+    }
+    std::lock_guard<std::mutex> active(entry->mutex);
+    entry->closed = true;
+    if (!entry->used || !binding.proxy_port) return;
+    httplib::Client client("127.0.0.1", binding.proxy_port);
+    ConfigureDebugClient(client, 9);
+    client.Delete(debug_path, DebugHeaders(binding.session_number, binding.id, "sse-" + stream));
+}
+
 void HttpTransport::HandleLegacySSEMessage(const httplib::Request& req, httplib::Response& res) {
     // Validate session_id query param
-    if (req.params.find("session_id") == req.params.end()) {
+    if (req.params.count("session_id") != 1) {
         SendErrorResponse(res, 400, "session_id is required");
         return;
     }
@@ -645,6 +714,8 @@ void HttpTransport::HandleLegacySSEMessage(const httplib::Request& req, httplib:
         SendErrorResponse(res, 413, "Request body too large");
         return;
     }
+
+    if (HandleLegacyDebugCall(req, res)) return;
 
     // Build event JSON and fire to 1C (fire-and-forget, no store_ entry)
     const auto deadline = EventQueue::Clock::now() + std::chrono::seconds(request_timeout_sec_.load());
@@ -953,7 +1024,18 @@ bool HttpTransport::SendSSEEvent(const std::string& request_id, const std::strin
     }
 
     if (req->state == RequestState::SSE_ACTIVE) {
-        // Subsequent calls: just push event (headers_json ignored)
+        // Enrol only an endpoint issued by this form for an active GET.
+        // The flag is local to this call and never sent as an HTTP header.
+        if (event_type == "endpoint" && req->method == "GET" && headers_json == R"({"legacy_sse_debug":true})") {
+            const std::string prefix = "/mcp/message?session_id=";
+            if (event_data.compare(0, prefix.size(), prefix) != 0 || event_data.size() != prefix.size()+32 ||
+                event_data.find_first_not_of("0123456789abcdefABCDEF", prefix.size()) != std::string::npos)
+                return false;
+            auto entry = std::make_shared<LegacyDebug>();
+            entry->stream = request_id;
+            std::lock_guard<std::mutex> guard(debug_mutex_);
+            if (!legacy_debug_.emplace(event_data.substr(prefix.size()), entry).second) return false;
+        }
         if (req->sse_stream && !event_data.empty()) {
             return req->sse_stream->PushEvent(event_data, event_type);
         }
@@ -1175,7 +1257,8 @@ std::string HttpTransport::HeadersToJson(const httplib::Request& req) {
         std::string lower_key = key;
         std::transform(lower_key.begin(), lower_key.end(), lower_key.begin(),
                        [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-        deduped[lower_key] = value;
+        // The recovery credential must not enter the 1C event queue or logs.
+        if (lower_key != "x-toolkit-profile-key") deduped[lower_key] = value;
     }
 
     std::ostringstream ss;

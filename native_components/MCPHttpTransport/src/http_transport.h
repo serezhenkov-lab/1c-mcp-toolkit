@@ -10,6 +10,7 @@
 #include <atomic>
 #include <mutex>
 #include <memory>
+#include <unordered_map>
 #include <unordered_set>
 #include <deque>
 
@@ -86,7 +87,9 @@ private:
     std::shared_ptr<PendingRequest> Admit(const httplib::Request& req, httplib::Response& res, bool counted);
     // Route handlers
     void HandleMCPPost(const httplib::Request& req, httplib::Response& res);
-    bool HandleDebugCall(const httplib::Request& req, httplib::Response& res);
+    bool HandleDebugCall(const httplib::Request& req, httplib::Response& res, const std::string& legacy_owner = {});
+    bool HandleLegacyDebugCall(const httplib::Request& req, httplib::Response& res);
+    void CloseLegacyDebug(const std::string& stream);
     bool BeginDebugJournal(const std::string& id, std::string event);
     void FinishDebugJournal(const std::string& id, std::string event);
     void TrackDebugSession(const httplib::Request& req, const httplib::Response& res);
@@ -167,10 +170,20 @@ private:
         int session_number = 0;
         std::string id;
         std::string token;
+        bool profiles = false;
     };
     std::mutex debug_mutex_;
     DebugBinding debug_;
     std::unordered_set<std::string> debug_sessions_;
+    // Legacy endpoints are assigned by the form on the open GET, never
+    // inferred from a client header or shared with Streamable HTTP.
+    struct LegacyDebug {
+        std::mutex mutex;
+        std::string stream;
+        bool closed = false;
+        bool used = false;
+    };
+    std::unordered_map<std::string, std::shared_ptr<LegacyDebug>> legacy_debug_;
     struct DebugJournalCall {
         std::string id;
         std::string started;

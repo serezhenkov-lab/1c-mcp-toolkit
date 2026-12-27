@@ -309,7 +309,8 @@ func (r *channelRegistry) bind(name, db, instance, attempt string, file bool, no
 		return b, "channel_conflict"
 	}
 	l.parked = false
-	if l.registration.route != lease.stamp() {
+	changedRoute := l.registration.route != lease.stamp()
+	if changedRoute {
 		l.registration.route = lease.stamp()
 		delete(r.servers, name)
 	}
@@ -319,6 +320,14 @@ func (r *channelRegistry) bind(name, db, instance, attempt string, file bool, no
 	}
 	f.lease = lease
 	l.registration.forms[instance] = f
+	if l.httpDebug != nil && !l.httpDebug.validLocked() {
+		l.dropHTTPDebugLocked()
+		delete(r.servers, name)
+		l.publishLocked(false)
+	}
+	if changedRoute {
+		l.publishLocked(false)
+	}
 	return b, ""
 }
 
@@ -332,7 +341,14 @@ func (f formConnection) release() {
 // pollForm marks delivery while holding the same mutex. A file publication,
 // in contrast, can already be in progress outside this lock.
 func (l *lane) endRegistrationLocked() {
+	l.dropHTTPDebugLocked()
+	if l.monitor != nil {
+		if c, ok := l.monitor.observationSource(l.name); ok && c.linkedDVC != nil && c.dvc == c.linkedDVC {
+			l.monitor.publishCatalog(l.name, c.dvc, catalogObservation{toolPublication: c.dvc.publication})
+		}
+	}
 	l.epoch++
+	l.endFileDebugLocked()
 	close(l.changed)
 	l.changed = make(chan struct{})
 	l.available.Store(false)
@@ -549,6 +565,7 @@ func (r *channelRegistry) attach(name, db, instance, attempt string, file bool, 
 		next.monitor = r.monitor
 		next.fileChannel = file
 		if file {
+			next.debugger = r.cfg.newFileDebugger(next, r.cfg.DebugFileChannels)
 			next.blocked = true
 			next.diag.reason = "initializing"
 		}
@@ -584,7 +601,13 @@ func (r *channelRegistry) attach(name, db, instance, attempt string, file bool, 
 		fileCtx, stop := context.WithCancel(r.ctx)
 		next.stopFiles = stop
 		r.wg.Add(2)
-		go func() { defer r.wg.Done(); next.serveFiles(fileCtx, root, r.j) }()
+		go func() {
+			defer r.wg.Done()
+			if next.debugger != nil {
+				defer next.debugger.close()
+			}
+			next.serveFiles(fileCtx, root, r.j)
+		}()
 		go func() { defer r.wg.Done(); next.observeForms(fileCtx) }()
 	}
 	committed = true
@@ -616,6 +639,9 @@ func (r *channelRegistry) poll(w http.ResponseWriter, req *http.Request, l *lane
 		return false
 	}
 	w.Header().Set("X-Toolkit-Lease", receipt)
+	if r.negotiateHTTPDebug(b, h.Get("X-Toolkit-Instance"), receipt, h) {
+		w.Header().Set(httpDebugHeader, "1")
+	}
 	return true
 }
 

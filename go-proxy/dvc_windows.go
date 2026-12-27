@@ -25,6 +25,7 @@ import (
 // DVC has its own protected MCP handlers. A legacy poll, host or file
 // registration must never obtain a pointer to a DVC queue or journal.
 type dvcHub struct {
+	discovery   []string // immutable MCP scope, independent of monitor visibility
 	removed     map[string]bool
 	owners      *channelOwners
 	monitor     *proxyMonitor
@@ -46,6 +47,9 @@ type dvcRoute struct {
 	name                   string
 	binding, principal, db string
 	handler, localHandler  http.Handler
+	sse                    sync.Map        // SSE sessions for this protected binding only
+	publication            toolPublication // protected by mu
+	legacyPublication      toolPublication // immutable, also used before Ready and after disconnect
 	mu                     sync.Mutex
 	active                 *dvcSession
 	ready                  bool
@@ -70,6 +74,8 @@ type dvcSession struct {
 	w             *dvcWire
 	gen           string
 	tools         []string
+	directCode    bool              // immutable before attach, independent of form reads
+	formServer    *toolRegistration // installed on the first Ready, protected by route.mu
 	submit        chan *dvcCall
 	stopped       chan struct{}
 	current       *dvcCall
@@ -122,8 +128,22 @@ type dvcCall struct {
 var dvcCaps = []string{"binding", "journal", "resume", "approval"}
 var dvcName = regexp.MustCompile("^[A-Za-z0-9_-]{1,64}$")
 
+// This capability is optional on both sides. A new component offers the
+// additional form reads only when the 1C handler also supports them.
+const dvcFormReadsCap = "form_reads_v1"
+const dvcDirectCodeCap = "direct_code_v1"
+
+var dvcFormReads = []string{
+	"get_event_log", "get_object_by_link", "get_link_of_object", "find_references_to_object",
+	"get_access_rights", "get_bsl_syntax_help", "get_screenshot",
+}
+
+func dvcReadTool(name string) bool {
+	return name == "execute_query" || name == "get_metadata" || slices.Contains(dvcFormReads, name)
+}
+
 func dvcUUID(v string) bool { return canonical(v) && v != uuid.Nil.String() }
-func (m *dvcHello) negotiate() string {
+func (m *dvcHello) negotiate(index map[string]*definition) string {
 	if m.Minor == nil || *m.Minor != 0 {
 		return "incompatible_version"
 	}
@@ -158,8 +178,12 @@ func (m *dvcHello) negotiate() string {
 	if !m.Limits.negotiate() {
 		return "limits_mismatch"
 	}
+	// The native peer validates the complete v1 list when it offers it.
+	// Fall back to the legacy set if this build lacks a required schema.
+	extended := slices.Contains(m.Caps, dvcFormReadsCap) &&
+		!slices.ContainsFunc(dvcFormReads, func(name string) bool { return index[name] == nil })
 	m.Tools = slices.DeleteFunc(m.Tools, func(v string) bool {
-		return v != "execute_query" && v != "get_metadata" && v != "execute_code"
+		return v != "execute_query" && v != "get_metadata" && v != "execute_code" && !(extended && slices.Contains(dvcFormReads, v))
 	})
 	if len(m.Tools) == 0 {
 		return "tool_unavailable"
@@ -236,7 +260,7 @@ func openDVC(cfg settings, router *sync.Mutex, lanes map[string]*lane, r *channe
 	}
 	j.interval = time.Duration(cfg.JournalCleanupInterval)
 	j.dvc = true
-	h := &dvcHub{router: router, lanes: lanes, registry: r, index: index, routes: map[string]*dvcRoute{}, j: j}
+	h := &dvcHub{discovery: slices.Clone(cfg.DiscoveryChannels), router: router, lanes: lanes, registry: r, index: index, routes: map[string]*dvcRoute{}, j: j}
 	h.removed = cfg.removedChannels
 	if r != nil {
 		h.owners = &r.owners
@@ -577,10 +601,13 @@ func (s *dvcSession) release() {
 	s.released = true
 	r := s.route
 	if s.current != nil {
+		lost := callEvent{Stage: "delivery_unknown"}
 		if r.h.j.abandon(s.current.key.Operation, "reconciling") != nil {
 			s.failure = "storage_unavailable"
+		} else {
+			lost.ResultReason = "reconciling"
 		}
-		s.record(callEvent{Stage: "delivery_unknown"})
+		s.record(lost)
 		if s.failure == "" {
 			s.failure = "reconciliation_required"
 		}
@@ -605,6 +632,10 @@ func (s *dvcSession) release() {
 		}
 		if r.refreshReviewLocked() != nil {
 			r.reason = "storage_unavailable"
+		}
+		if !slices.Equal(r.publication.Names, r.legacyPublication.Names) {
+			r.publication = r.legacyPublication
+			r.publishLocked(false)
 		}
 	}
 	close(s.stopped)
@@ -638,11 +669,14 @@ func (h *dvcHub) serve(ctx context.Context, p dvcStream) {
 		s.error("protocol_error")
 		return
 	}
-	if why := m.negotiate(); why != "" {
+	if why := m.negotiate(h.index); why != "" {
 		s.error(why)
 		return
 	}
 	s.tools = m.Tools
+	// A legacy peer also offers execute_code on the wire for operations.
+	// Its presence alone does not opt in to the synchronous MCP entry.
+	s.directCode = slices.Contains(m.Caps, dvcDirectCodeCap) && slices.Contains(s.tools, "execute_code") && h.index["execute_code"] != nil
 	if why := h.attach(m, s); why != "" {
 		s.error(why)
 		return
@@ -666,6 +700,12 @@ func (h *dvcHub) serve(ctx context.Context, p dvcStream) {
 	s.recovery = slices.Contains(m.Caps, "recovery_v1")
 	if s.recovery {
 		caps = append(slices.Clone(caps), "recovery_v1")
+	}
+	if slices.ContainsFunc(s.tools, func(name string) bool { return slices.Contains(dvcFormReads, name) }) {
+		caps = append(slices.Clone(caps), dvcFormReadsCap)
+	}
+	if s.directCode {
+		caps = append(slices.Clone(caps), dvcDirectCodeCap)
 	}
 	if w.send(dWelcome, object{"generation": s.gen, "binding_id": m.Binding, "attempt": m.Attempt, "proxy_id": h.proxy,
 		"minor": 0, "caps": caps, "required": dvcCaps, "tools": s.tools, "limits": m.Limits}) != nil {
@@ -894,7 +934,7 @@ func (s *dvcSession) loop(ctx context.Context) {
 					return
 				}
 				next = s.submit
-				s.route.setState("idle", "")
+				s.readyForCalls()
 			case dState:
 				if s.current == nil || s.current.key != m.dvcKey {
 					s.error("reconciliation_required")
@@ -997,15 +1037,18 @@ func (s *dvcSession) loop(ctx context.Context) {
 }
 func (r *dvcRoute) setState(stage, reason string) {
 	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.setStateLocked(stage, reason)
+}
+
+func (r *dvcRoute) setStateLocked(stage, reason string) {
 	if r.resetting {
-		r.mu.Unlock()
 		return
 	}
 	r.revision++
 	r.stage = stage
 	r.ready = reason == ""
 	r.reason = reason
-	r.mu.Unlock()
 }
 
 func (s *dvcSession) reserve(c *dvcCall) string {
@@ -1044,7 +1087,7 @@ func (s *dvcSession) reserve(c *dvcCall) string {
 	k := c.key
 	key := c.request
 	if c.internalRead {
-		if c.tool != "execute_query" && c.tool != "get_metadata" {
+		if !dvcReadTool(c.tool) {
 			return "invalid_params"
 		}
 		if why := readQuota(tx, s.route.name, required); why != "" {

@@ -22,6 +22,14 @@ type localDebugger struct {
 	session    *dbgsSession
 	breakpoint debugBreakpoint
 	frames     []dbgsFrame
+
+	// A measurement belongs to the attached target. Both transports use
+	// the same timer and journal, but give saved profiles different scopes.
+	profiles       *profileStore
+	profileChannel string
+	timer          *time.Timer
+	recovery       [32]byte
+	onTimeout      func()
 }
 
 const (
@@ -196,6 +204,11 @@ func (s *dbgsSession) findTarget(ctx context.Context, number int, options debugT
 		return dbgsTarget{}, fmt.Errorf("expected exactly one client debug target for session %d, found %d", number, len(selected))
 	}
 	target := selected[0]
+	if s.client.checkClient != nil {
+		if err := s.client.checkClient(target); err != nil {
+			return dbgsTarget{}, err
+		}
+	}
 	if options.TargetType != "" {
 		sessionID, sessionErr := uuid.Parse(target.SessionID)
 		baseID, baseErr := uuid.Parse(target.BaseID)
@@ -377,6 +390,7 @@ func (d *localDebugger) release() {
 func (d *localDebugger) close() {
 	d.mu.Lock()
 	defer d.mu.Unlock()
+	d.finishProfile("shutdown")
 	d.release()
 	d.client.http.CloseIdleConnections()
 }

@@ -134,6 +134,49 @@ func TestClockFileProbe(t *testing.T) {
 	}
 }
 
+func TestClockCompactSignal(t *testing.T) {
+	l, _ := dispatchFixture(t, t.TempDir())
+	dir := l.directory
+	id, attempt := uuid.NewString(), uuid.NewString()
+	path := filepath.Join(filepath.Dir(dir), "presence", id+".json.ready")
+	var r presenceReader
+	send := func(seq int, ref string) formObservation {
+		t.Helper()
+		r.scanWithClock(dir, l.name, time.Now(), true)
+		stamp := clockStamp(time.Now())
+		body := object{"version": 1, "channel": l.name, "instance": id, "session": r.session,
+			"seq": seq, "state": "idle", "probe": r.probe,
+			"clock": object{"id": r.clock.id, "session": r.session, "client": stamp, "server": stamp}}
+		if ref == "" {
+			body["build"], body["capabilities"] = "26.D23.K50", []string{"clock_probe"}
+			body["connection"] = object{"form_attempt": attempt}
+		} else {
+			body["details_ref"] = ref
+		}
+		if err := publish(path, body); err != nil {
+			t.Fatal(err)
+		}
+		r.scan(dir, l.name, time.Now())
+		f := r.forms[id]
+		if f.Seq != uint64(seq) {
+			t.Fatal("signal not read", seq)
+		}
+		return f
+	}
+	first := send(1, "")
+	if first.measurement.id != r.clock.id {
+		t.Fatal("full signal did not establish clock support")
+	}
+	next := send(2, attempt)
+	if next.measurement.id == first.measurement.id || next.measurement.id != r.clock.id ||
+		next.measurement.client["state"] != "ok" || next.measurement.server["state"] != "ok" {
+		t.Fatal("compact signal lost the new clock sample")
+	}
+	if other := send(3, uuid.NewString()); other.measurement.id != "" || len(other.Capabilities) != 0 {
+		t.Fatal("a different form attempt inherited clock support")
+	}
+}
+
 func TestRegistrationProbeUsesClientClock(t *testing.T) {
 	before := time.Now()
 	reg := testRegistry(t, t.TempDir(), nil)

@@ -202,6 +202,19 @@ func TestDVCMonitorLifecycle(t *testing.T) {
 		if view["link"] != link || view["stage"] != stage || view["can_dispatch"] != ready || view["lastSeen"] == nil {
 			t.Fatal(view)
 		}
+		// Compare the MCP handler directly here: recording another SDK call
+		// would replace the in-flight operation in the browser's "last" column.
+		status := r.invoke(t.Context(), "get_channel_status", object{})
+		for _, key := range []string{"transport", "link", "reason", "dispatch_reason", "can_dispatch", "session_count"} {
+			if status[key] != view[key] {
+				t.Fatalf("%s: %s differs between MCP and the monitor", stage, key)
+			}
+		}
+		for _, key := range []string{"transport_contact", "form_contact"} {
+			if status[key].(object)["state"] != view[key].(object)["state"] {
+				t.Fatalf("%s: different %s freshness", stage, key)
+			}
+		}
 		browser(stage)
 	}
 	check("online", "idle", true)
@@ -272,4 +285,92 @@ func TestDVCMonitorLifecycle(t *testing.T) {
 	if len(stats) != 1 || stats[hello.Channel] == nil || stats[hello.Channel].Count != 1 || readMonitor(t, m.history, "log", url.Values{"channel": {hello.Channel}})["count"] != 1 {
 		t.Fatal(stats)
 	}
+}
+
+func TestDVCMonitorOfflineLookup(t *testing.T) {
+	m, r, id, _ := offlineMonitorOperation(t)
+	sdk := clientDVC(t, r.h, r.name)
+	reply, err := sdk.CallTool(t.Context(), &mcp.CallToolParams{Name: "get_operation", Arguments: object{"operation_id": id}})
+	if err != nil || reply.IsError {
+		t.Fatal(err, reply)
+	}
+	status := reply.StructuredContent.(object)["result"].(object)
+	if status["success"] != true || status["status"] != "unknown" || status["result_available"] != false ||
+		status["result_unavailable_reason"] != "reconciling" {
+		t.Fatal("unexpected offline status", status)
+	}
+	for until := time.Now().Add(4 * time.Second); time.Now().Before(until); time.Sleep(20 * time.Millisecond) {
+		calls := readMonitor(t, m.history, "log", nil)["calls"].([]callRecord)
+		if len(calls) != 2 || calls[0].MCP == "" || calls[1].MCP == "" {
+			continue
+		}
+		for _, c := range calls {
+			if c.Operation != id || c.MCP != "success" || c.ExecutionOutcome != status["execution_outcome"] ||
+				c.DeliveryStatus != status["delivery_status"] || c.ResultReason != status["result_unavailable_reason"] ||
+				c.ResultAvailable == nil || *c.ResultAvailable {
+				t.Fatalf("%s: monitor receipt differs from MCP: %+v", c.Tool, c.operationView)
+			}
+		}
+		dispatchCount(t, r.h.j, "SELECT count(*) FROM dvc_delivery", 1)
+		return
+	}
+	t.Fatal("missing operation or offline lookup")
+}
+
+func TestDVCMonitorReceiptReplayDisconnect(t *testing.T) {
+	h := testDVCHub(t)
+	m := testDVCMonitor(t, true, nil)
+	h.connectMonitor(m)
+	hello := testHello()
+	hello.Tools = append(hello.Tools, "execute_code")
+	w := localDVC(t, h)
+	gen := boundDVC(t, h, w, hello, nil)
+	readyDVC(t, h, w, gen)
+	r := h.routes[hello.Channel]
+	closeStream := func() {
+		r.mu.Lock()
+		stopped := r.active.stopped
+		r.mu.Unlock()
+		w.pipe.Close()
+		<-stopped
+	}
+	sdk := clientDVC(t, h, hello.Channel)
+	reply, err := sdk.CallTool(t.Context(), &mcp.CallToolParams{Name: "execute_code_operation", Arguments: object{
+		"request_id": "replay", "code": "test", "wait_timeout_ms": 0}})
+	if err != nil || reply.IsError {
+		t.Fatal(err, reply)
+	}
+	req := receiveDVC(t, w, dRequest)
+	event := keyDVC(req)
+	event["generation"], event["state"] = gen, "running"
+	sendDVC(t, w, dState, event)
+	resultDVC(t, w, gen, req, "saved")
+	receiveDVC(t, w, dSynced)
+	closeStream() // Ready never arrived.
+	*hello.Resume, hello.Attempt = true, uuid.NewString()
+	w = localDVC(t, h)
+	boundDVC(t, h, w, hello, keyDVC(req))
+	receiveDVC(t, w, dResume)
+	closeStream() // The terminal lost the link again while replaying the receipt.
+	status := r.snapshot(req["operation_id"].(string))
+	if status["status"] != "succeeded" || status["result_available"] != true || status["ack_pending"] != true {
+		t.Fatal("lost stored body", status)
+	}
+	for until := time.Now().Add(4 * time.Second); time.Now().Before(until); time.Sleep(20 * time.Millisecond) {
+		last := m.history.last(hello.Channel)
+		if last == nil {
+			continue
+		}
+		c := readMonitor(t, m.history, "call", url.Values{"id": {last.(object)["ID"].(string)}})["call"].(callRecord)
+		if c.Times["delivery_unknown"].IsZero() {
+			continue
+		}
+		if c.Operation != req["operation_id"] || c.OperationState != status["status"] ||
+			c.ExecutionOutcome != status["execution_outcome"] || c.DeliveryStatus != status["delivery_status"] || c.ResultReason != "" {
+			t.Fatalf("disconnect replaced committed outcome: %+v", c.operationView)
+		}
+		dispatchCount(t, h.j, "SELECT count(*) FROM dvc_delivery", 1)
+		return
+	}
+	t.Fatal("missing replay interruption")
 }

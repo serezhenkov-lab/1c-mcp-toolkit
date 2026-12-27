@@ -24,6 +24,7 @@ type channelOwner struct {
 	mu         sync.Mutex
 	binding    channelBinding
 	generation uint64
+	lastLocal  uint64 // last committed HTTP/file route generation, retained across DVC reconnects
 	transport  routeTransport
 	pending    *formLease
 	forms      map[string]*formLease
@@ -135,6 +136,9 @@ func (f *formLease) commit() bool {
 	}
 	c.pending = nil
 	c.transport = f.transport
+	if f.transport == routeHTTP || f.transport == routeFile {
+		c.lastLocal = f.generation
+	}
 	c.draining = false
 	c.recovery = nil
 	delete(c.ended, f.attempt)

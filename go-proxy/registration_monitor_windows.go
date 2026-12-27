@@ -87,6 +87,7 @@ func (m *proxyMonitor) includeChannel(name string, file bool) {
 		old = m.configured[name]
 		if previous.dvc.linkedLocalJournal() != nil {
 			old.linkedKey = previous.historyKey
+			old.linkedDVC = previous.dvc
 		}
 	}
 	scope := maps.Clone(m.visible())
@@ -98,6 +99,10 @@ func (m *proxyMonitor) includeChannel(name string, file bool) {
 func (l *lane) describeRegistration(row object, now time.Time) bool {
 	l.mutex.Lock()
 	defer l.mutex.Unlock()
+	return l.describeRegistrationLocked(row, now)
+}
+
+func (l *lane) describeRegistrationLocked(row object, now time.Time) bool {
 	c := &l.registration
 	if l.retired || l.parked || !c.available(now) {
 		return false

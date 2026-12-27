@@ -11,6 +11,36 @@ template<class F> void reject(F attempt) {
 }
 
 static void negotiation() {
+    Json reportFields={{"form_reads_v1",true},{"build","26.D26.P06"}};
+    check(takeFormFlag(reportFields,"form_reads_v1") && reportFields.size()==1 && !takeFormFlag(reportFields,"form_reads_v1"));
+    reportFields["form_reads_v1"]="true";
+    check(!takeFormFlag(reportFields,"form_reads_v1"));
+    reportFields["direct_code_v1"]=true;
+    check(takeFormFlag(reportFields,"direct_code_v1") && reportFields.size()==1);
+    auto codeCaps=capabilities;
+    codeCaps.push_back("direct_code_v1");
+    check(Features::offer(true,false,true).back()=="direct_code_v1");
+    reject([&]{Features::select(codeCaps,true,true,false);});
+    auto codeOnly=Features::select(codeCaps,true,false,true);
+    check(codeOnly.directCode && !codeOnly.acceptsTools(readTools) && codeOnly.acceptsTools(allowedTools));
+    check(!Features::select(capabilities,true,true,true).directCode);
+    auto upgraded=capabilities;
+    upgraded.push_back("form_reads_v1");
+    check(Features::offer(true,true).back()=="form_reads_v1");
+    reject([&]{Features::select(upgraded,true,false);});
+    auto oldProxy=Features::select(capabilities,true,true);
+    check(oldProxy.acceptsTools(allowedTools) && oldProxy.acceptsTools(readTools) && !oldProxy.acceptsTools(formTools));
+    auto current=Features::select(upgraded,true,true);
+    auto combined=upgraded;
+    combined.push_back("direct_code_v1");
+    check(Features::select(combined,true,true,true).acceptsTools(formTools));
+    check(current.acceptsTools(formTools) && !current.acceptsTools(allowedTools));
+    auto changed=formTools;
+    changed.back()="catalog_probe";
+    check(!current.acceptsTools(changed));
+    changed=formTools;
+    changed.push_back("close_1c_session");
+    check(!current.acceptsTools(changed));
     for(bool report:{false,true}) {
         auto offered=Features::offer(report);
         check(offered.back()=="recovery_v1" && offered[offered.size()-2]=="short_result_v1");

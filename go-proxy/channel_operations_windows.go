@@ -72,15 +72,29 @@ func (r *dvcRoute) linkedLocalJournal() *journal {
 }
 
 func (r *dvcRoute) linkedLocalJournalContext(ctx context.Context) *journal {
-	if !r.matchesEndpointContext(ctx) {
-		return nil
+	j, _ := r.lookupLocalJournal(ctx)
+	return j
+}
+
+// Check both sides of the link in one snapshot. A missing link excludes the
+// other journal, but a failed check cannot rule out an ambiguous request key.
+func (r *dvcRoute) lookupLocalJournal(ctx context.Context) (*journal, error) {
+	if r.h.registry == nil {
+		return nil, nil
 	}
 	j := r.h.registry.j
 	var found int
-	if err := j.db.QueryRowContext(ctx, "SELECT 1 FROM channel_binding WHERE name=? COLLATE BINARY AND database_id=?", r.name, r.db).Scan(&found); err != nil {
-		return nil
+	err := j.db.QueryRowContext(ctx, `SELECT 1 FROM channel_endpoint e JOIN channel_binding b
+		ON b.name=e.name COLLATE BINARY AND b.database_id=e.database_id
+		WHERE e.name=? COLLATE BINARY AND e.database_id=? AND e.profile=? AND e.binding=? AND e.principal=?`,
+		r.name, r.db, r.h.proxy, r.binding, r.principal).Scan(&found)
+	if err == sql.ErrNoRows {
+		return nil, nil
 	}
-	return j
+	if err != nil {
+		return nil, err
+	}
+	return j, nil
 }
 
 func (r *dvcRoute) localRetry(ctx context.Context, key string, args object, lookup bool) object {

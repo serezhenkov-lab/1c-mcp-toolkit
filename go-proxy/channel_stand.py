@@ -27,15 +27,17 @@ FIXTURE_HASH = "45b004dfb50c7f4c9ffcaa6d8ffab48d6230ca5fe26decf8564fc64625adb01a
 
 
 @contextmanager
-def form(work, epf, key, channel, address, user="MVPTester", *, embedded_port=None):
+def form(work, epf, key, channel, address, user="MVPTester", *, embedded_port=None, debug_proxy_port=None, visible=False):
     params = f"startup;channel={channel}"
     if embedded_port is not None:
         params += f";mode=embedded;port={embedded_port}"
+        if debug_proxy_port is not None:
+            params += f";debug_proxy_port={debug_proxy_port}"
     elif address:
         params += f";mode=proxy;url={address}"
     startup = subprocess.STARTUPINFO()
     startup.dwFlags |= subprocess.STARTF_USESHOWWINDOW
-    startup.wShowWindow = subprocess.SW_HIDE
+    startup.wShowWindow = win32con.SW_SHOWNORMAL if visible else subprocess.SW_HIDE
     child = subprocess.Popen([
         CLIENT, "ENTERPRISE", "/F", work / key, "/N", user, "/Execute", epf,
         "/C", params, "/DisableStartupDialogs", "/DisableStartupMessages",

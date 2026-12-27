@@ -16,24 +16,32 @@ type totals struct {
 }
 
 func (s *totals) add(state string, ms sql.NullInt64) {
-	s.Count++
+	measured := 0
+	if ms.Valid {
+		measured = 1
+	}
+	s.addCounts(state, 1, measured, ms.Int64)
+}
+
+func (s *totals) addCounts(state string, count, measured int, milliseconds int64) {
+	s.Count += count
 	switch state {
 	case "success":
-		s.Success++
+		s.Success += count
 	case "error":
-		s.Errors++
+		s.Errors += count
 	case "active":
-		s.Active++
+		s.Active += count
 	case "unknown":
-		s.Unknown++
+		s.Unknown += count
 	case "denied":
-		s.Denied++
+		s.Denied += count
 	case "cancelled":
-		s.Cancelled++
+		s.Cancelled += count
 	}
-	if ms.Valid && (state == "success" || state == "error") {
-		s.Measured++
-		s.Milliseconds += ms.Int64
+	if measured > 0 && (state == "success" || state == "error") {
+		s.Measured += measured
+		s.Milliseconds += milliseconds
 	}
 }
 func (s totals) MarshalJSON() ([]byte, error) {
@@ -119,8 +127,15 @@ func (h *callHistory) read(ctx context.Context, path string, q url.Values) (obje
 	if tx.QueryRow("SELECT since,version FROM coverage").Scan(&since, &version) != nil {
 		return nil, 503
 	}
+	daily := q.Get("daily") == "1"
+	if daily {
+		version = dailyReportVersion(version, scope)
+	}
 	if v := q.Get("version"); v != "" && v != version {
 		return nil, 409
+	}
+	if daily {
+		return h.readDaily(tx, path, q, names, version)
 	}
 	args := []any{}
 	for channel := range names {
@@ -149,6 +164,7 @@ func (h *callHistory) read(ctx context.Context, path string, q url.Values) (obje
 		where += " AND duration IS NOT NULL AND outcome IN ('success','error')"
 	}
 	partial := false
+	var from, to int64
 	for _, key := range []string{"from", "to"} {
 		if value := q.Get(key); value != "" {
 			stamp, e := time.Parse(time.RFC3339Nano, value)
@@ -156,9 +172,11 @@ func (h *callHistory) read(ctx context.Context, path string, q url.Values) (obje
 				return nil, 400
 			}
 			if key == "from" {
+				from = stamp.UnixNano()
 				partial = stamp.UnixNano() < since
 				where += " AND started>=?"
 			} else {
+				to = stamp.UnixNano()
 				where += " AND started<?"
 			}
 			args = append(args, stamp.UnixNano())
@@ -166,39 +184,18 @@ func (h *callHistory) read(ctx context.Context, path string, q url.Values) (obje
 	}
 	res := object{"since": time.Unix(0, since).UTC(), "version": version, "gap": h.gapTime(), "partial": partial}
 	if path == "/ui/log" {
-		const size = 25
-		page := 0
-		if q.Get("page") != "" {
-			page, err = strconv.Atoi(q.Get("page"))
-			if err != nil || page < 0 || page > 100000 {
-				return nil, 400
-			}
+		return readCallPage(tx, q, res, " FROM calls"+where, args)
+	}
+	var inventory *catalogReport
+	if q.Get("inventory") == "1" {
+		if len(q.Get("tool")) > 128 {
+			return nil, 400
 		}
-		var count int
-		if tx.QueryRow("SELECT count(*) FROM calls"+where, args...).Scan(&count) != nil {
+		inventory, err = readInventory(tx, scope, names, q, from, to, since, h.gap.Load())
+		if err != nil {
 			return nil, 503
 		}
-		rows, e := tx.Query("SELECT record FROM calls"+where+" ORDER BY started DESC,id DESC LIMIT ? OFFSET ?", append(args, size, page*size)...)
-		if e != nil {
-			return nil, 503
-		}
-		defer rows.Close()
-		calls := []callRecord{}
-		for rows.Next() {
-			var raw []byte
-			var r callRecord
-			if rows.Scan(&raw) != nil || json.Unmarshal(raw, &r) != nil {
-				return nil, 503
-			}
-			r.Limit, r.Rows, r.Times, r.Order = nil, nil, nil, nil
-			r.expire(time.Now())
-			calls = append(calls, r)
-		}
-		if rows.Err() != nil {
-			return nil, 503
-		}
-		res["calls"], res["count"], res["size"] = calls, count, size
-		return res, 200
+		res["inventory"] = inventory
 	}
 	rows, e := tx.Query("SELECT channel,project,tool,outcome,duration,started FROM calls"+where, args...)
 	if e != nil {
@@ -213,6 +210,9 @@ func (h *callHistory) read(ctx context.Context, path string, q url.Values) (obje
 		var start int64
 		if rows.Scan(&channel, &project, &tool, &state, &duration, &start) != nil {
 			return nil, 503
+		}
+		if inventory != nil {
+			inventory.addCall(channel, project, tool, start)
 		}
 		if project == "" {
 			project = "~"
@@ -237,5 +237,42 @@ func (h *callHistory) read(ctx context.Context, path string, q url.Values) (obje
 		}
 		res["diagnostics"] = sample
 	}
+	return res, 200
+}
+
+func readCallPage(tx *sql.Tx, q url.Values, res object, source string, args []any) (object, int) {
+	const size = 25
+	page := 0
+	if q.Get("page") != "" {
+		var err error
+		page, err = strconv.Atoi(q.Get("page"))
+		if err != nil || page < 0 || page > 100000 {
+			return nil, 400
+		}
+	}
+	var count int
+	if tx.QueryRow("SELECT count(*)"+source, args...).Scan(&count) != nil {
+		return nil, 503
+	}
+	rows, err := tx.Query("SELECT calls.record"+source+" ORDER BY calls.started DESC,calls.id DESC LIMIT ? OFFSET ?", append(args, size, page*size)...)
+	if err != nil {
+		return nil, 503
+	}
+	defer rows.Close()
+	calls := []callRecord{}
+	for rows.Next() {
+		var raw []byte
+		var r callRecord
+		if rows.Scan(&raw) != nil || json.Unmarshal(raw, &r) != nil {
+			return nil, 503
+		}
+		r.Limit, r.Rows, r.Times, r.Order = nil, nil, nil, nil
+		r.expire(time.Now())
+		calls = append(calls, r)
+	}
+	if rows.Err() != nil {
+		return nil, 503
+	}
+	res["calls"], res["count"], res["size"] = calls, count, size
 	return res, 200
 }

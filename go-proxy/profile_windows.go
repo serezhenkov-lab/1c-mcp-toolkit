@@ -9,9 +9,12 @@ import (
 	"fmt"
 	"log"
 	"strings"
+	"sync"
 	"time"
 	"unicode/utf8"
 
+	"github.com/google/jsonschema-go/jsonschema"
+	"github.com/google/uuid"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
@@ -48,14 +51,64 @@ func profileKey(extra *mcp.RequestExtra) [32]byte {
 	return [32]byte{}
 }
 
-func (d *fileDebugger) cancelTimer() {
+// Neither the low-level SDK AddTool nor the native HTTP bridge validates the
+// advertised input schema. Compile the very same definitions for both paths.
+var profileValidators = sync.OnceValues(func() (map[string]*jsonschema.Resolved, error) {
+	validators := map[string]*jsonschema.Resolved{}
+	for _, tool := range append(measureTools(), profileTools()...) {
+		b, err := json.Marshal(tool.InputSchema)
+		if err != nil {
+			return nil, err
+		}
+		var schema jsonschema.Schema
+		if err := json.Unmarshal(b, &schema); err != nil {
+			return nil, err
+		}
+		validators[tool.Name], err = schema.Resolve(nil)
+		if err != nil {
+			return nil, err
+		}
+	}
+	return validators, nil
+})
+
+func (d *localDebugger) callBound(ctx context.Context, owner string, number int, channel, name string, raw json.RawMessage, extra *mcp.RequestExtra) (any, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if strings.HasPrefix(name, "debug_measure_") {
+		validators, err := profileValidators()
+		if err != nil {
+			return nil, err
+		}
+		if len(raw) == 0 {
+			raw = json.RawMessage("{}")
+		}
+		var args any
+		if validators[name] == nil || json.Unmarshal(raw, &args) != nil || validators[name].Validate(args) != nil {
+			return nil, errors.New("invalid measurement command or arguments")
+		}
+		return d.profileCall(ctx, owner, number, channel, name, raw, extra)
+	}
+	if d.session != nil && d.session.measure != nil && name != "debug_status" && name != "debug_detach" {
+		return nil, errors.New("stop and clear the measurement before using debugger commands")
+	}
+	var finalizeErr error
+	if name == "debug_detach" && owner == d.owner && d.session != nil && d.session.target.Number == number {
+		finalizeErr = d.finishProfile("detach")
+	}
+	value, err := d.callEmbedded(ctx, owner, number, name, raw)
+	return value, errors.Join(finalizeErr, err)
+}
+
+func (d *localDebugger) cancelTimer() {
 	if d.timer != nil {
 		d.timer.Stop()
 		d.timer = nil
 	}
 }
 
-func (d *fileDebugger) schedule(m *measurement) {
+func (d *localDebugger) schedule(m *measurement) {
 	d.cancelTimer()
 	deadline := m.meta.Deadline
 	d.timer = time.AfterFunc(time.Until(deadline), func() {
@@ -66,12 +119,14 @@ func (d *fileDebugger) schedule(m *measurement) {
 		}
 		d.finishProfile("timeout")
 		d.release()
-		d.removeBinding()
+		if d.onTimeout != nil {
+			d.onTimeout()
+		}
 	})
 }
 
 // Only called under d.mu. Complete even if the requesting HTTP client went away.
-func (d *fileDebugger) finalize(m *measurement, reason string) (object, error) {
+func (d *localDebugger) finalize(m *measurement, reason string) (object, error) {
 	d.cancelTimer()
 	ctx, cancel := context.WithTimeout(context.Background(), 16*time.Second)
 	defer cancel()
@@ -90,7 +145,7 @@ func (d *fileDebugger) finalize(m *measurement, reason string) (object, error) {
 		m.meta.Finished = &now
 		m.meta.Reason = reason
 	}
-	if saveErr := d.profiles.save(d.lane.name, m); saveErr != nil {
+	if saveErr := d.profiles.save(d.profileChannel, m); saveErr != nil {
 		m.persistFailed = true
 		return nil, fmt.Errorf("cannot save profile; cached data may still be available: %w", saveErr)
 	}
@@ -100,7 +155,7 @@ func (d *fileDebugger) finalize(m *measurement, reason string) (object, error) {
 	}
 	return m.page(measureQuery{})
 }
-func (d *fileDebugger) finishProfile(reason string) error {
+func (d *localDebugger) finishProfile(reason string) error {
 	d.cancelTimer()
 	if d.session == nil || d.session.measure == nil || !d.session.measure.active {
 		return nil
@@ -112,11 +167,11 @@ func (d *fileDebugger) finishProfile(reason string) error {
 	return nil
 }
 
-func (d *fileDebugger) profileCall(ctx context.Context, owner, name string, raw json.RawMessage, extra *mcp.RequestExtra) (any, error) {
+func (d *localDebugger) profileCall(ctx context.Context, owner string, number int, channel, name string, raw json.RawMessage, extra *mcp.RequestExtra) (any, error) {
 	if d.profiles == nil {
 		return nil, errors.New("profile journal unavailable")
 	}
-	if owner == "" {
+	if owner == "" || channel == "" {
 		return nil, errors.New("missing owner")
 	}
 	var a struct {
@@ -138,7 +193,9 @@ func (d *fileDebugger) profileCall(ctx context.Context, owner, name string, raw 
 	if d.session != nil {
 		current = d.session.measure
 	}
-	channel := d.lane.name
+	if current != nil && (channel != d.profileChannel || d.session.target.Number != number) {
+		return nil, errors.New("profile unavailable for this debugger binding")
+	}
 	switch name {
 	case "debug_measure_list":
 		return d.profiles.list(channel, a.Offset, a.Limit)
@@ -185,13 +242,15 @@ func (d *fileDebugger) profileCall(ctx context.Context, owner, name string, raw 
 		return compareProfiles(before, after, a.Offset, a.Limit)
 	case "debug_measure_recover":
 		key := profileKey(extra)
-		if current == nil || !current.active || a.ID != current.id || key == [32]byte{} || subtle.ConstantTimeCompare(key[:], d.recovery[:]) != 1 {
+		// The timeout callback may still be waiting for d.mu at the deadline.
+		if current == nil || !current.active || a.ID != current.id || key == [32]byte{} ||
+			subtle.ConstantTimeCompare(key[:], d.recovery[:]) != 1 || !time.Now().Before(current.meta.Deadline) {
 			return nil, errors.New("active measurement unavailable or recovery not authorized")
 		}
 		d.owner = owner
 		return current.meta, nil
 	}
-	if d.session == nil || d.owner != owner {
+	if d.session == nil || d.owner != owner || d.session.target.Number != number {
 		return nil, errors.New("debug_attach or recover from this session first")
 	}
 	if current != nil && current.deleted && name != "debug_measure_clear" {
@@ -208,7 +267,12 @@ func (d *fileDebugger) profileCall(ctx context.Context, owner, name string, raw 
 		if a.Timeout < 1 || a.Timeout > 86400 || utf8.RuneCountInString(a.Scenario) > 256 {
 			return nil, errors.New("invalid timeout or scenario")
 		}
-		v, err := d.callMeasure(ctx, owner, d.number, name, raw)
+		for _, id := range []string{d.session.target.BaseID, d.session.target.SessionID} {
+			if value, err := uuid.Parse(id); err != nil || value == uuid.Nil {
+				return nil, errors.New("debug target did not report a valid session and infobase")
+			}
+		}
+		v, err := d.callMeasure(ctx, owner, number, name, raw)
 		if err != nil {
 			if current == nil && d.session.measure != nil {
 				d.release()
@@ -219,6 +283,7 @@ func (d *fileDebugger) profileCall(ctx context.Context, owner, name string, raw 
 		now := time.Now().UTC()
 		m.meta = profileMeta{ID: m.id, Scenario: strings.TrimSpace(a.Scenario), Base: d.session.target.BaseID, Started: now, Deadline: now.Add(time.Duration(a.Timeout) * time.Second), Reason: "active", Collection: "recording", Partial: true}
 		d.recovery = profileKey(extra)
+		d.profileChannel = channel
 		m.checkpoint = func() error { return d.profiles.save(channel, m) }
 		if err := m.checkpoint(); err != nil {
 			d.release()
@@ -230,7 +295,7 @@ func (d *fileDebugger) profileCall(ctx context.Context, owner, name string, raw 
 		out["recoverable"] = d.recovery != [32]byte{}
 		return out, nil
 	case "debug_measure_extend":
-		if current == nil || !current.active || current.id != a.ID || a.Timeout < 1 || a.Timeout > 86400 || time.Now().After(current.meta.Deadline) {
+		if current == nil || !current.active || current.id != a.ID || a.Timeout < 1 || a.Timeout > 86400 || !time.Now().Before(current.meta.Deadline) {
 			return nil, errors.New("invalid extension or expired measurement")
 		}
 		prev := current.meta.Deadline
@@ -253,5 +318,5 @@ func (d *fileDebugger) profileCall(ctx context.Context, owner, name string, raw 
 		}
 		return d.finalize(current, "manual")
 	}
-	return d.callMeasure(ctx, owner, d.number, name, raw)
+	return d.callMeasure(ctx, owner, number, name, raw)
 }

@@ -1,7 +1,9 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"path/filepath"
 	"strings"
@@ -9,6 +11,100 @@ import (
 
 	"github.com/google/uuid"
 )
+
+func TestOperationStoreUnavailable(t *testing.T) {
+	defs, err := loadCatalog()
+	if err != nil {
+		t.Fatal(err)
+	}
+	l := newLane("offline")
+	l.legacy()
+	for _, mode := range []string{"absent", "closed", "read-only"} {
+		t.Run(mode, func(t *testing.T) {
+			var j *journal
+			if mode != "absent" {
+				j = admissionJournal(t)
+			}
+			if mode == "closed" {
+				if err := j.db.Close(); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if mode == "read-only" {
+				if _, err := j.db.Exec("PRAGMA query_only=ON"); err != nil {
+					t.Fatal(err)
+				}
+			}
+			client := catalogClient(t, toolServer(l, j, defs, nil))
+			reply := catalogCall(t, client, "execute_code_operation", object{"request_id": "new", "code": "test"})
+			if reply["success"] != false || reply["error"] != "operation_store_unavailable" || reply["operation_id"] != nil {
+				t.Fatal(reply)
+			}
+			want := "operation_store_unavailable"
+			if mode == "read-only" {
+				want = "operation_not_found"
+				dispatchCount(t, j, "SELECT count(*) FROM operations", 0)
+				ctx, cancel := context.WithCancel(t.Context())
+				cancel()
+				if _, err := j.snapshotContext(ctx, l.name, "test"); !errors.Is(err, context.Canceled) {
+					t.Fatal("caller cancellation lost", err)
+				}
+			}
+			reply = catalogCall(t, client, "get_operation", object{"operation_id": uuid.NewString()})
+			if reply["success"] != false || reply["error"] != want || len(l.slot) != 0 || l.status()["queued_count"] != 0 {
+				t.Fatal("unexpected dispatch or status", reply)
+			}
+		})
+	}
+}
+
+func TestLegacyOperationReceipts(t *testing.T) {
+	j := admissionJournal(t)
+	for _, item := range []struct{ state, reason, delivery, expected string }{
+		{"result_expired", "", "expired", "unknown"},
+		{"failed", "message_too_large", "summary_only", "unknown"},
+		{"failed", "result_storage_quota", "summary_only", "unknown"},
+		{"failed", "result_serialization_failed", "summary_only", "unknown"},
+		{"failed", startExpired, "not_dispatched", "not_dispatched"},
+		{"failed", "not_dispatched", "not_dispatched", "not_dispatched"},
+		{"unknown", "executor_restarted", "pending", "unknown"},
+	} {
+		id := uuid.NewString()
+		_, err := j.db.Exec(`INSERT INTO operations(id,channel,request_key,fingerprint,tool,state,created,updated,error_code)
+ VALUES(?,'legacy',?,'fp','execute_code',?,1,1,nullif(?,''))`, id, id, item.state, item.reason)
+		if err != nil {
+			t.Fatal(err)
+		}
+		snap, err := j.snapshot("legacy", id)
+		reason := item.reason
+		if reason == "" {
+			reason = "result_expired"
+		}
+		if err != nil || snap["success"] != true || snap["status"] != item.state || snap["result_available"] != false ||
+			snap["execution_outcome"] != item.expected || snap["delivery_status"] != item.delivery || snap["result_unavailable_reason"] != reason {
+			t.Fatal(snap, err)
+		}
+		if item.delivery == "summary_only" {
+			if snap["result"].(object)["lifecycle_outcome"] != "unknown" {
+				t.Fatal("old summary inferred execution", snap)
+			}
+			if _, err := j.db.Exec("UPDATE operations SET expires=0 WHERE id=?", id); err != nil {
+				t.Fatal(err)
+			}
+			for _, sweep := range []bool{false, true} {
+				if sweep {
+					if _, err := j.sweep(); err != nil {
+						t.Fatal(err)
+					}
+				}
+				got, err := j.snapshot("legacy", id)
+				if err != nil || got["delivery_status"] != "expired" || got["execution_outcome"] != "unknown" || got["result"] != nil {
+					t.Fatal("expiry inferred execution", got, err)
+				}
+			}
+		}
+	}
+}
 
 func boundaryBody(t *testing.T, size int, id string) object {
 	t.Helper()
@@ -126,21 +222,41 @@ func TestReceiptXMLAndReplay(t *testing.T) {
 		t.Fatal(e)
 	}
 	snap, e := h.j.snapshot("test", m.Operation)
-	if e != nil || snap["result"].(object)["data"] != data {
+	if e != nil || snap["result"].(object)["data"] != data || snap["ack_pending"] != true {
 		t.Fatal("XML lost", e)
 	}
 	if _, e = s.save(m, b); e != nil {
 		t.Fatal(e)
 	}
 	after, _ := h.j.snapshot("test", m.Operation)
-	if snap["result_expires_at"] != after["result_expires_at"] {
-		t.Fatal("TTL extended")
+	if snap["result_expires_at"] != after["result_expires_at"] || after["ack_pending"] != true {
+		t.Fatal("replay changed TTL or acknowledged the result")
+	}
+	// A different binding with the same channel name cannot read a prior
+	// operation by ID or recover its result by request key.
+	other := &dvcRoute{h: h, name: s.route.name, binding: uuid.NewString()}
+	for _, v := range []object{
+		other.invoke(t.Context(), "get_operation", object{"operation_id": m.Operation}),
+		other.invoke(t.Context(), "get_operation_by_request_id", object{"request_id": c.request}),
+	} {
+		if v["error"] != "operation_not_found" || v["operation_id"] != nil || v["result"] != nil {
+			t.Fatal("DVC binding leaked a receipt")
+		}
+	}
+	s.ackID = m.Operation
+	if err := s.confirmReady(); err != nil {
+		t.Fatal(err)
+	}
+	confirmed := s.route.snapshot(m.Operation)
+	if confirmed["ack_pending"] == true || confirmed["result_available"] != true || confirmed["result_expires_at"] != snap["result_expires_at"] {
+		t.Fatal("confirmation changed receipt availability or TTL")
 	}
 	changed, _ := json.Marshal(object{"id": m.Operation, "success": false})
 	if _, e = s.save(receiptMessage(c, changed), changed); e == nil {
 		t.Fatal("conflict accepted")
 	}
 	dispatchCount(t, h.j, "SELECT count(*) FROM dvc_delivery WHERE digest IS NULL", 0)
+	dispatchCount(t, h.j, "SELECT count(*) FROM dvc_delivery", 1)
 }
 
 func TestReceiptStorageFailureAndRestart(t *testing.T) {

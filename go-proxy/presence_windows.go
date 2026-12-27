@@ -272,8 +272,6 @@ func (r *presenceReader) scanWithClock(sessionDir, channel string, now time.Time
 			// A scheduled window passed without a response, or contact was lost.
 			prior = clockSample{}
 		}
-		sample := q.accept(s, prior, time.Now())
-		s.Clock = nil
 		if s.DetailsRef != "" {
 			s.monitor.attempt = s.DetailsRef
 			if previous.monitor.attempt == s.DetailsRef && previous.Build != "" {
@@ -282,6 +280,9 @@ func (r *presenceReader) scanWithClock(sessionDir, channel string, now time.Time
 				s.Connection, _ = s.monitor.diagnostics(s.Enabled, s.ApprovalMode)
 			}
 		}
+		// Compact signals advertise clock support through the cached form details.
+		sample := q.accept(s, prior, time.Now())
+		s.Clock = nil
 		if previous.fresh(now) && previous.monitor.attempt == s.monitor.attempt {
 			s.monitor.started = previous.monitor.started
 		} else if s.Seq == 1 || s.firstReport || (known && s.monitor.attempt != "" && previous.monitor.attempt != s.monitor.attempt) {

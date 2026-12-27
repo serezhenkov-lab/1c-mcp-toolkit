@@ -24,6 +24,12 @@ const (
 	livePayload    = hasPayload + " AND NOT (" + expiredResult + ")"
 )
 
+// Older rows may only have a terminal state. A delivery error alone cannot
+// establish execution. Use the same interpretation before and after cleanup.
+const receiptOutcome = `coalesce(execution_outcome, CASE
+ WHEN error_code IN ('result_storage_quota','message_too_large','result_serialization_failed') THEN 'unknown'
+ WHEN ` + terminalStates + ` THEN state END)`
+
 // Keep the existing unique (channel, request_key) constraint as the permanent
 // identity store. No second source of truth or copy of the business result.
 const retentionSchema = `
@@ -209,7 +215,7 @@ const expireBatch = `WITH candidates AS MATERIALIZED (
 ), bounded AS (
  SELECT rid,coalesce(sum(bytes) OVER (ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING),0) AS prior FROM candidates
 )
-UPDATE operations SET execution_outcome=coalesce(execution_outcome,state),state='result_expired',error_code='result_expired',
+UPDATE operations SET execution_outcome=` + receiptOutcome + `,state='result_expired',error_code='result_expired',
  result=NULL,result_bytes=0,progress=NULL,progress_bytes=0
  WHERE rowid IN (SELECT rid FROM bounded WHERE prior<?) AND ` + expiredResult
 

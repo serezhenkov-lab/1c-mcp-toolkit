@@ -14,7 +14,9 @@ import (
 // SDK requests, result maps, caller-supplied keys, error strings or closures.
 type callEvent struct {
 	operationView
+	catalog                                 *catalogObservation
 	sourceConnection                        string
+	taskHash                                string
 	sourceKey                               string
 	ID, Channel, Tool, Transport            string
 	Job, Session, Operation, OperationState string
@@ -48,6 +50,11 @@ func (l *lane) fileEvent(d evidence, e callEvent) {
 		return
 	}
 	e.Channel, e.Job, e.Session = l.name, d.id, d.sid
+	if d.tracked && e.Receipt != "" {
+		// A restart may have lost the MCP return with the operation ID.
+		// The file receipt still describes the operation, not that return.
+		e.Operation = d.id
+	}
 	e.sourceKey = l.name
 	l.monitor.history.enqueue(e)
 }
@@ -133,14 +140,13 @@ func committedReceipt(body object, tracked bool) callEvent {
 	e.ExecutionOutcome = executionOutcome(body)
 	return e
 }
-func (m *proxyMonitor) observe(ctx context.Context, channel string, route *dvcRoute, req *mcp.CallToolRequest, index map[string]*definition, next mcp.MethodHandler) (result mcp.Result, err error) {
-	c, ok := m.visible()[channel]
+func (m *proxyMonitor) observe(ctx context.Context, channel string, route *dvcRoute, req *mcp.CallToolRequest, known bool, next mcp.MethodHandler) (result mcp.Result, err error) {
+	c, ok := m.observationSource(channel)
 	if !ok || c.dvc != route {
 		return next(ctx, "tools/call", req)
 	}
 	start := time.Now()
 	name := req.Params.Name
-	known := index[name] != nil || discoveryTool(name) || route != nil && name == "get_operation_by_request_id"
 	if !known {
 		name = "unknown_tool"
 	}
@@ -149,18 +155,23 @@ func (m *proxyMonitor) observe(ctx context.Context, channel string, route *dvcRo
 		transport = "SSE"
 	}
 	t := &callTrace{id: uuid.NewString(), channel: channel, h: m.history, details: c.Details, sourceKey: c.storageKey(channel)}
-	t.event(callEvent{Stage: "started", Tool: name, Transport: transport, At: start, sourceConnection: c.Connection})
+	var task string
+	if known && m.usePassword && m.password != nil {
+		raw, _ := req.Params.Meta[taskMetaKey].(string)
+		task = taskDigest(raw)
+	}
+	t.event(callEvent{Stage: "started", Tool: name, Transport: transport, At: start, sourceConnection: c.Connection, taskHash: task})
 	defer func() {
 		ms := time.Since(start).Milliseconds()
 		e := callEvent{Stage: "returned", Duration: &ms, Outcome: "error", Reason: "tool_error", Limit: t.limit}
 		if r, ok := result.(*mcp.CallToolResult); ok && r != nil && !r.IsError && err == nil {
 			wrapper, _ := r.StructuredContent.(object)
 			out, _ := wrapper["result"].(object)
-			if !known {
+			if _, wrapped := wrapper["result"]; !wrapped {
 				out = wrapper
 			}
 			e.Outcome, e.Reason = classify(out)
-			if name == "execute_code_operation" || name == "get_operation" || name == "get_operation_by_request_id" {
+			if (name == "execute_code" && route != nil && out["status"] != nil) || name == "execute_code_operation" || name == "get_operation" || name == "get_operation_by_request_id" {
 				if id, _ := out["operation_id"].(string); canonical(id) {
 					e.Operation = id
 					e.operationView = projectOperation(out)
@@ -216,7 +227,9 @@ func projectOperation(out object) operationView {
 		v.ResultAvailable = &available
 	}
 	switch reason, _ := out["result_unavailable_reason"].(string); reason {
-	case "message_too_large", "result_storage_quota", "result_serialization_failed", "result_expired", "start_deadline_exceeded", "not_dispatched", "reconciled_unknown":
+	case "message_too_large", "result_storage_quota", "result_serialization_failed", "result_expired",
+		"start_deadline_exceeded", "not_dispatched", "reconciled_unknown", "reconciling",
+		"executor_restarted", "delivery_unknown", "consumer_changed":
 		v.ResultReason = reason
 	}
 	if at, ok := out["result_expires_at"].(float64); ok && at > 0 {
@@ -298,9 +311,11 @@ func (r *callRecord) apply(e callEvent) {
 			r.OperationState = "awaiting_approval"
 		}
 	}
-	if e.Stage == "delivery_unknown" && r.Operation != "" {
+	// A disconnect during a receipt replay is not a new execution.
+	// Preserve the committed outcome when only its confirmation is missing.
+	if e.Stage == "delivery_unknown" && r.Operation != "" && r.Receipt == "" {
 		r.OperationState = "unknown"
-		r.operationView = operationView{ExecutionOutcome: "unknown", DeliveryStatus: "pending", ResultAvailable: new(bool)}
+		r.operationView = operationView{ExecutionOutcome: "unknown", DeliveryStatus: "pending", ResultAvailable: new(bool), ResultReason: e.ResultReason}
 	}
 	if e.Stage == "withdrawn" && r.Operation != "" {
 		r.OperationState = "failed"

@@ -13,12 +13,17 @@ def failure(code):
     return {'success': False, 'error': code}
 
 
-async def operation_status(channel, operation_id):
+async def operation_status(channel, operation_id=None, *, request_id=None):
     """Read without waiting for a consumer and without enqueueing database code."""
     try:
         store = channel_command_queue.operation_store()
-        row = store.get(channel, operation_id)
-        result = store.snapshot(channel, operation_id)
+        if request_id is None:
+            row = store.get(channel, operation_id)
+        else:
+            row = store.find_by_request_id(channel, request_id)
+            if row is None:
+                return failure('operation_not_found')
+        result = store.snapshot_row(row)
         owner = consumer_registry.consumers.get(channel)
         if row['tool'] == 'execute_code':
             enabled = (owner.diagnostics_enabled if owner and not owner.retired and owner.connection_details
@@ -27,6 +32,8 @@ async def operation_status(channel, operation_id):
         result['success'] = True  # status read succeeded, not necessarily execution
         return result
     except OperationError as exc:
+        if request_id is not None and exc.code == 'operation_store_not_configured':
+            return failure('operation_store_unavailable')
         return failure(exc.code)
     except Exception:
         return failure('operation_result_unavailable')

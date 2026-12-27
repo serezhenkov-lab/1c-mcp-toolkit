@@ -17,6 +17,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"slices"
 	"sync"
 
 	"strconv"
@@ -121,8 +122,7 @@ func run() error {
 	}()
 	workers.Add(1)
 	go func() { defer workers.Done(); j.maintain(ctx) }()
-	fileDebuggers := map[string]*fileDebugger{}
-	if cfg.debugFile {
+	if cfg.debugFile || cfg.debugPort != 0 || len(cfg.DebugHTTPChannels) != 0 {
 		profiles, err = openProfiles(filepath.Dir(cfg.journal), time.Now)
 		if err != nil {
 			log.Printf("profile journal unavailable: %v", err)
@@ -131,18 +131,17 @@ func run() error {
 			go func() { defer workers.Done(); profiles.maintain(ctx) }()
 		}
 	}
+	cfg.fileProfiles = profiles
 	for _, l := range lanes {
+		l.debugger = cfg.newFileDebugger(l, cfg.Channels)
+		if l.debugger != nil {
+			defer l.debugger.close()
+		}
 		fileCtx, stopFiles := context.WithCancel(ctx)
 		l.stopFiles = stopFiles
 		workers.Add(2)
 		go func() { defer workers.Done(); l.serveFiles(fileCtx, cfg.exchange, j) }()
 		go func() { defer workers.Done(); l.observeForms(fileCtx) }()
-		if cfg.debugFile {
-			d := &fileDebugger{lane: l, profiles: profiles, alias: cfg.DebugFileAliases[l.name], endpoint: cfg.fileDebugEndpoints[l.name]}
-			fileDebuggers[l.name] = d
-			l.debugger = d
-			defer d.close()
-		}
 	}
 	if cfg.localReview {
 		h, owner, err := reviewPipe()
@@ -224,8 +223,7 @@ func run() error {
 		}
 		return l
 	}
-	serverFor := func(r *http.Request) *mcp.Server {
-		l := laneFor(r)
+	serverForLane := func(l *lane) *mcp.Server {
 		mu.Lock()
 		defer mu.Unlock()
 		if current := lanes[l.name]; current != nil {
@@ -235,17 +233,28 @@ func run() error {
 		}
 		s := servers[l.name]
 		if s == nil {
-			s = toolServer(l, j, index, overview)
-			if d := fileDebuggers[l.name]; d != nil && d.lane == l {
-				d.mount(s)
-			}
+			s = toolServerWithDebugger(l, j, index, overview, l.debugger)
 			servers[l.name] = s
 		}
 		return s
 	}
-	mcpHandler := channelMCPHandler(serverFor)
+	if monitor != nil && monitor.history.db != nil {
+		// Register configured routes even if no client ever asks for tools/list.
+		// Never create a lane from a monitor label or a dormant binding.
+		for name, c := range monitor.visible() {
+			if c.dvc == nil && !c.obsolete && (name == cfg.httpChannel || slices.Contains(cfg.Channels, name)) {
+				if l := monitor.lookup(name); l != nil {
+					serverForLane(l)
+				}
+			}
+		}
+		workers.Add(1)
+		go func() { defer workers.Done(); monitor.sampleCatalogs(ctx) }()
+	}
+	mcpHandler := channelMCPHandler(func(r *http.Request) *mcp.Server { return serverForLane(laneFor(r)) })
 	if cfg.debugPort != 0 {
 		debugger := newLocalDebugger(cfg.debugPort)
+		debugger.profiles = profiles
 		defer debugger.close()
 		mux.Handle("/debug/mcp", debugger.handler(ctx))
 		mux.HandleFunc("/internal/embedded-debug", debugger.embeddedHTTP(ctx))

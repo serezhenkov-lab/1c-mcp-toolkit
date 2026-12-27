@@ -52,6 +52,7 @@ type lane struct {
 	legacyInstance, legacyAttempt string
 
 	debugger       *fileDebugger
+	httpDebug      *httpDebugger       // protected by mutex, scoped to a single form lease
 	registration   channelRegistration // protected by mutex
 	configuredHTTP bool
 	pendingHTTP    string
@@ -66,7 +67,8 @@ type lane struct {
 	lastReset     string
 	stopFiles     context.CancelFunc
 	monitor       *proxyMonitor
-	fileChannel   bool // immutable once published to the router
+	publication   toolPublication // protected by mutex
+	fileChannel   bool            // immutable once published to the router
 	diag          fileDiagnostics
 	presence      presenceSnapshot
 	clockRequest  *clockRequest // protected by mutex, serviced by observeForms
@@ -464,10 +466,7 @@ func (l *lane) finishHTTPResult(body object, lease, receipt string, rawDigest []
 	}
 
 	j.trace.event(committedReceipt(body, j.journal != nil))
-	if ms, ok := body["execution_ms"]; ok {
-		body["diagnostics"] = object{"execution_ms": ms}
-		delete(body, "execution_ms")
-	}
+	formatExecutionTime(body)
 	j.done <- body
 	l.removeLocked(j)
 	return true

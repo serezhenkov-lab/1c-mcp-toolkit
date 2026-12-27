@@ -22,13 +22,15 @@ var catalogJSON []byte
 const proxyVersion = "0.2.0"
 
 type definition struct {
-	Name             string
-	Description      string
-	InputSchema      json.RawMessage
-	OutputSchema     json.RawMessage
-	ValidationSchema *jsonschema.Schema
-	compiled         *jsonschema.Resolved
-	hostInput        *jsonschema.Schema
+	Name              string
+	Scope             string
+	Description       string
+	ServerDescription string
+	InputSchema       json.RawMessage
+	OutputSchema      json.RawMessage
+	ValidationSchema  *jsonschema.Schema
+	compiled          *jsonschema.Resolved
+	hostInput         *jsonschema.Schema
 }
 
 func loadCatalog() (map[string]*definition, error) {
@@ -38,6 +40,20 @@ func loadCatalog() (map[string]*definition, error) {
 	}
 	index := make(map[string]*definition, len(definitions))
 	for _, d := range definitions {
+		if d == nil || d.Name == "" {
+			return nil, errors.New("missing catalog name")
+		}
+		if index[d.Name] != nil || discoveryTool(d.Name) || d.Name == "get_operation_by_request_id" {
+			return nil, fmt.Errorf("duplicate or reserved catalog name %q", d.Name)
+		}
+		if d.ValidationSchema == nil {
+			if err := json.Unmarshal(d.InputSchema, &d.ValidationSchema); err != nil {
+				return nil, fmt.Errorf("%s: %w", d.Name, err)
+			}
+			if d.ValidationSchema == nil {
+				return nil, fmt.Errorf("%s: missing input schema", d.Name)
+			}
+		}
 		var err error
 		d.compiled, err = d.ValidationSchema.Resolve(nil)
 		if err != nil {
@@ -85,10 +101,13 @@ func schemaInstance(v any) any {
 	}
 }
 func (d *definition) prepare(args object) object {
-	// The EPF distinguishes a missing optional key from a JSON null.
-	for key, v := range args {
-		if v == nil {
-			delete(args, key)
+	// Preserve null-as-omitted only for legacy tools. New form reads
+	// must reject invalid properties before any normalisation.
+	if d.Scope != "form_read" {
+		for key, v := range args {
+			if v == nil {
+				delete(args, key)
+			}
 		}
 	}
 	if err := d.compiled.Validate(schemaInstance(args)); err != nil {
@@ -110,6 +129,11 @@ func (d *definition) prepare(args object) object {
 	if err := normalize(d.Name, args); err != nil {
 		return failure("invalid_params: " + err.Error())
 	}
+	if d.Name == "get_screenshot" {
+		if args["form_name"] != nil && args["link"] != nil || args["page_name"] != nil && args["form_name"] == nil && args["link"] == nil || args["target"] != nil && (args["form_name"] != nil || args["link"] != nil || args["page_name"] != nil) {
+			return failure("invalid_params: incompatible screenshot selectors")
+		}
+	}
 	return nil
 }
 
@@ -122,6 +146,9 @@ func (d *definition) execute(ctx context.Context, l *lane, j *journal, args obje
 	}
 	switch d.Name {
 	case "get_operation":
+		if j == nil || j.db == nil {
+			return failure("operation_store_unavailable"), nil
+		}
 		id := args["operation_id"].(string)
 		out, err := j.snapshotContext(ctx, l.name, id)
 		if err == nil && out["error"] == "operation_not_found" {
@@ -141,6 +168,9 @@ func (d *definition) execute(ctx context.Context, l *lane, j *journal, args obje
 			if !ok {
 				return failure("invalid_wait_timeout"), nil
 			}
+			if j == nil || j.db == nil {
+				return failure("operation_store_unavailable"), nil
+			}
 			return j.submit(ctx, l, lookupArgs{RequestID: args["request_id"].(string), Code: code, ExecutionContext: args["execution_context"].(string), WaitTimeoutMS: int(wait)})
 		}
 	case "execute_query":
@@ -155,10 +185,6 @@ func (d *definition) execute(ctx context.Context, l *lane, j *journal, args obje
 		if args["params"] == nil {
 			args["params"] = object{}
 		}
-	case "get_screenshot":
-		if args["form_name"] != nil && args["link"] != nil || args["page_name"] != nil && args["form_name"] == nil && args["link"] == nil || args["target"] != nil && (args["form_name"] != nil || args["link"] != nil || args["page_name"] != nil) {
-			return failure("invalid_params: incompatible screenshot selectors"), nil
-		}
 	case "set_approval_mode":
 		if args["mode"] == "session_allow" {
 			return failure("Для разрешения на весь сеанс выберите режим в форме обработки 1С."), nil
@@ -172,6 +198,15 @@ func (d *definition) execute(ctx context.Context, l *lane, j *journal, args obje
 		return failure(reason), nil
 	}
 	return l.send(ctx, cmd)
+}
+
+// Only format the client copy after the wire receipt and its timing
+// have been recorded. Status lookups retain the original result.
+func formatExecutionTime(out object) {
+	if ms, ok := out["execution_ms"]; ok {
+		out["diagnostics"] = object{"execution_ms": ms}
+		delete(out, "execution_ms")
+	}
 }
 
 func textPart(v any) (*mcp.TextContent, error) {
@@ -229,25 +264,41 @@ func asMCP(name string, out object) (*mcp.CallToolResult, error) {
 }
 
 func toolServer(l *lane, j *journal, index map[string]*definition, overview *channelDirectory) *mcp.Server {
+	return toolServerWithDebugger(l, j, index, overview, nil)
+}
+
+func toolServerWithDebugger(l *lane, j *journal, index map[string]*definition, overview *channelDirectory, debugger *fileDebugger) *mcp.Server {
 	l.mutex.Lock()
 	stamp := l.registration.route
+	direct := l.httpDebug
 	l.mutex.Unlock()
-	server := mcp.NewServer(&mcp.Implementation{Name: "toolkit-proxy", Version: proxyVersion}, nil)
+	server := newToolRegistration("http")
+	if l.fileChannel {
+		server.publication.Mode = "file"
+	}
 	server.AddReceivingMiddleware(func(next mcp.MethodHandler) mcp.MethodHandler {
 		return func(ctx context.Context, method string, req mcp.Request) (mcp.Result, error) {
-			if method == "tools/call" {
-				if call, ok := req.(*mcp.CallToolRequest); ok && call.Params != nil && call.Params.Name != "get_channel_status" && call.Params.Name != "list_channels" {
-					l.mutex.Lock()
-					valid := !l.retired && !l.parked && stamp == l.registration.route && stamp.current()
-					l.mutex.Unlock()
-					if !valid {
-						return asMCP(call.Params.Name, failure("consumer_changed"))
-					}
+			if call, ok := req.(*mcp.CallToolRequest); ok && method == "tools/call" && call.Params != nil {
+				name := call.Params.Name
+				diagnostic := name == "get_channel_status" || name == "list_channels"
+				l.mutex.Lock()
+				valid := diagnostic || !l.retired && !l.parked && !l.hostReleased && stamp == l.registration.route && stamp.current()
+				if direct != nil && strings.HasPrefix(name, "debug_") {
+					valid = valid && direct.validLocked()
 				}
-			}
-			if method == "tools/call" && l.monitor != nil {
-				if call, ok := req.(*mcp.CallToolRequest); ok && call.Params != nil {
-					return l.monitor.observe(ctx, l.name, nil, call, index, next)
+				allowed := l.host == nil || l.host.tools[name]
+				published := !l.hostReleased && allowed
+				l.mutex.Unlock()
+				if !valid {
+					return asMCP(name, failure("consumer_changed"))
+				}
+				// A direct tools/call can skip tools/list. In particular,
+				// status lookups have no 1C dispatch to enforce admission.
+				if !diagnostic && !allowed {
+					return asMCP(name, failure("tool_unavailable"))
+				}
+				if l.monitor != nil {
+					return l.monitor.observe(ctx, l.name, nil, call, published && server.publication.contains(name), next)
 				}
 			}
 			result, err := next(ctx, method, req)
@@ -256,23 +307,40 @@ func toolServer(l *lane, j *journal, index map[string]*definition, overview *cha
 			}
 			l.mutex.Lock()
 			defer l.mutex.Unlock()
-			if l.host == nil && !l.hostReleased {
-				return result, nil
-			}
-			list := *result.(*mcp.ListToolsResult)
-			list.Tools = []*mcp.Tool{}
-			if l.host != nil {
+			if direct != nil && (!direct.validLocked() || !direct.freshLocked()) {
+				visible := server.publication.filterHTTPDebug(direct.validLocked(), direct.freshLocked())
+				list := *result.(*mcp.ListToolsResult)
+				list.Tools = []*mcp.Tool{}
 				for _, tool := range result.(*mcp.ListToolsResult).Tools {
-					if l.host.tools[tool.Name] {
+					if visible.contains(tool.Name) {
+						list.Tools = append(list.Tools, tool)
+					}
+				}
+				result = &list
+			}
+			if l.host != nil || l.hostReleased {
+				list := *result.(*mcp.ListToolsResult)
+				list.Tools = []*mcp.Tool{}
+				for _, tool := range result.(*mcp.ListToolsResult).Tools {
+					if l.host != nil && l.host.tools[tool.Name] {
 						entry := *tool
-						if schema := index[tool.Name].hostInput; schema != nil {
-							entry.InputSchema = schema
+						d := index[tool.Name]
+						if d.ServerDescription != "" {
+							entry.Description = d.ServerDescription
+						}
+						if d.hostInput != nil {
+							entry.InputSchema = d.hostInput
 						}
 						list.Tools = append(list.Tools, &entry)
 					}
 				}
+				result = &list
 			}
-			return &list, nil
+			if l.monitor != nil && !l.retired && !l.parked && stamp == l.registration.route && stamp.current() && direct == l.httpDebug {
+				l.publication = server.publication
+				l.publishLocked(true)
+			}
+			return result, nil
 		}
 	})
 	diagnostics := map[string]string{
@@ -286,7 +354,7 @@ func toolServer(l *lane, j *journal, index map[string]*definition, overview *cha
 		server.AddTool(&mcp.Tool{
 			Name: name, Description: description,
 			InputSchema:  object{"type": "object", "properties": object{}, "additionalProperties": false},
-			OutputSchema: discoverySchema(name),
+			OutputSchema: discoverySchema(name, false),
 		}, func(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 			var args object
 			if len(req.Params.Arguments) > 0 && (json.Unmarshal(req.Params.Arguments, &args) != nil || args == nil || len(args) > 0) {
@@ -311,6 +379,24 @@ func toolServer(l *lane, j *journal, index map[string]*definition, overview *cha
 			return asMCP(name, row)
 		})
 	}
+	if index["execute_code_operation"] != nil && index["get_operation"] != nil {
+		tool := operationLookupTool(index)
+		server.AddTool(tool, func(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+			args := object{}
+			if raw := req.Params.Arguments; len(raw) != 0 && (!dvcJSON(raw) || dvcDecode(raw, &args) != nil) {
+				return asMCP(tool.Name, failure("invalid_params"))
+			}
+			var route *dvcRoute
+			if j != nil {
+				route, _ = ctx.Value(protectedReader{}).(*dvcRoute)
+			}
+			out, err := lookupByRequestID(ctx, l.name, j, route, args)
+			if err != nil {
+				return nil, err
+			}
+			return asMCP(tool.Name, out)
+		})
+	}
 	for _, d := range index {
 		server.AddTool(&mcp.Tool{Name: d.Name, Description: d.Description, InputSchema: d.InputSchema, OutputSchema: d.OutputSchema}, func(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 			var args object
@@ -328,5 +414,19 @@ func toolServer(l *lane, j *journal, index map[string]*definition, overview *cha
 			return asMCP(d.Name, out)
 		})
 	}
-	return server
+	if debugger != nil && debugger.lane == l {
+		debugger.mount(server)
+		server.publication.Mode = "file_debug"
+	} else if direct != nil {
+		mountDebugTools(server, false, direct.profiles != nil, direct.call)
+		server.publication.Mode = "http_debug"
+	}
+	publication := server.finish()
+	l.mutex.Lock()
+	if !l.retired && !l.parked && stamp == l.registration.route && stamp.current() && direct == l.httpDebug {
+		l.publication = publication
+		l.publishLocked(false)
+	}
+	l.mutex.Unlock()
+	return server.Server
 }
