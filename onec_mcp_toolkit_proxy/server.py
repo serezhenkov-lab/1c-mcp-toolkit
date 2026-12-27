@@ -15,7 +15,7 @@ import logging
 import math
 import os
 import time
-from contextlib import asynccontextmanager
+from contextlib import AsyncExitStack, asynccontextmanager
 
 from starlette.applications import Starlette
 from starlette.responses import JSONResponse, Response
@@ -38,6 +38,7 @@ from .file_transport import configured_channels
 from .file_runtime import file_runtime
 from .result_models import CommandResult
 from .mcp_handler import get_mcp_server
+from .go_debug import DebugMCP, SETTING, bindings, gateway
 from .channel_registry import channel_registry, ChannelRegistry, DEFAULT_CHANNEL, CHANNEL_ID_PATTERN
 from .channel_middleware import ChannelMiddleware
 from .mcp_request_ids import McpRequestIdMiddleware
@@ -100,11 +101,12 @@ def _is_streamable_get(headers: dict) -> bool:
 
 
 async def legacy_sse_asgi(scope, receive, send) -> None:
+    server = scope["app"].state.debug_server if scope.get("go_debug") else mcp_server
     async with legacy_sse_transport.connect_sse(scope, receive, send) as streams:
-        await mcp_server._mcp_server.run(
+        await server._mcp_server.run(
             streams[0],
             streams[1],
-            mcp_server._mcp_server.create_initialization_options(),
+            server._mcp_server.create_initialization_options(),
         )
 
 
@@ -125,7 +127,7 @@ class McpUnifiedApp:
         # Safe raw-body logging for MCP requests in DEBUG mode.
         # We do not pre-read or replay the body. Instead, we wrap `receive`
         # and log payload chunks as they are consumed by downstream handlers.
-        if settings.log_level.upper() == "DEBUG" and method in ("POST", "DELETE"):
+        if not scope.get("go_debug") and settings.log_level.upper() == "DEBUG" and method in ("POST", "DELETE"):
             body_parts: list[bytes] = []
             body_logged = False
             original_receive = receive
@@ -160,17 +162,18 @@ class McpUnifiedApp:
 
             receive = logging_receive
 
+        stream = scope["app"].state.debug_app if scope.get("go_debug") else streamable_app
         if method == "GET" and _wants_sse(headers):
             if _is_streamable_get(headers):
                 logger.info("Routing to Streamable HTTP GET (new)")
-                await streamable_app(scope, receive, send)
+                await stream(scope, receive, send)
             else:
                 logger.info("Routing to Legacy SSE GET (old)")
                 await legacy_sse_asgi(scope, receive, send)
             return
 
         logger.info(f"Routing to Streamable HTTP (new): {method}")
-        await streamable_app(scope, receive, send)
+        await stream(scope, receive, send)
 
 
 class MCPLoggingMiddleware(BaseHTTPMiddleware):
@@ -179,7 +182,6 @@ class MCPLoggingMiddleware(BaseHTTPMiddleware):
     async def dispatch(self, request: Request, call_next):
         if request.url.path.startswith("/mcp"):
             logger.info(f"MCP Request: {request.method} {request.url.path}")
-            logger.info(f"Headers: {dict(request.headers)}")
         
         response = await call_next(request)
         
@@ -198,13 +200,21 @@ async def lifespan(app: Starlette):
     logger.info(f"Command timeout: {settings.timeout}s")
     logger.info("MCP server available at /mcp endpoint")
     
-    async with mcp_server.session_manager.run():
-        async with file_runtime(configured_channels(), os.getenv("FILE_BRIDGE_ROOT")) as runtime:
+    files = configured_channels()
+    gateway.bindings = bindings(os.getenv(SETTING), settings.port, files)
+    async with mcp_server.session_manager.run(), AsyncExitStack() as stack:
+        if gateway.bindings:
+            debug_server = DebugMCP(name="1C MCP Toolkit — registered GoProxy channel")
+            app.state.debug_server = debug_server
+            app.state.debug_app = McpRequestIdMiddleware(debug_server.streamable_http_app())
+            await stack.enter_async_context(debug_server.session_manager.run())
+        async with file_runtime(files, os.getenv("FILE_BRIDGE_ROOT")) as runtime:
             app.state.file_bridges = runtime.bridges
             app.state.file_recovery = runtime.recovery
             try:
                 yield
             finally:
+                await gateway.shutdown()
                 app.state.file_bridges = {}
                 app.state.file_recovery = {}
 

@@ -128,6 +128,17 @@ func (s *dvcSession) readyForCalls() {
 	if s.directCode {
 		names = append(names, "execute_code")
 	}
+	for _, name := range dvcControls {
+		if slices.Contains(s.tools, name) {
+			names = append(names, name)
+		}
+	}
+	if s.debug != nil {
+		names = append(names, "debug_status")
+		if s.debug.profiles != nil {
+			names = append(names, "debug_measure_list")
+		}
+	}
 	server := r.mcpServer(names, s.gen)
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -165,7 +176,13 @@ func (r *dvcRoute) mcpServer(names []string, generation string) *toolRegistratio
 			return result, err
 		}
 	})
+	if slices.Contains(names, "debug_status") {
+		mountDebugTools(server, false, slices.Contains(names, "debug_measure_list"), r.debugHandler(generation))
+	}
 	for _, name := range names {
+		if strings.HasPrefix(name, "debug_") {
+			continue
+		}
 		def := r.h.index[name]
 		schema := object{"type": "object", "properties": object{}, "additionalProperties": false}
 		var output any
@@ -193,6 +210,18 @@ func (r *dvcRoute) mcpServer(names []string, generation string) *toolRegistratio
 			description += "\nDVC accepts only code and execution_context. Each direct call creates a new operation. " +
 				"Use the returned operation_id or request_id to check the result. Never retry after losing a response without reconciliation. " +
 				"For retryable work use execute_code_operation with a stable request_id from the start."
+		}
+		if name == "set_approval_mode" {
+			// This server is reachable only with the credential for this
+			// binding. The ordinary HTTP/file publications remain restricted.
+			schema["properties"].(object)["mode"] = def.ValidationSchema.Properties["mode"]
+			description = "Set deny, ask or session_allow on the bound 1C form. session_allow permits dangerous operations for all clients of this form until disconnect. Only enable it at the user's explicit request."
+		}
+		if dvcExit(name) {
+			schema["additionalProperties"] = false
+			description = "Request " + name + " on the selected remote 1C form only when explicitly instructed. " +
+				"Success confirms saved acceptance, not process exit or startup. Check the original operation and the remote session before any further action. " +
+				"Never retry automatically. No remote launcher or credentials are returned."
 		}
 		if name == "get_operation" {
 			// This route looks up only a single canonical, nonzero UUID.
@@ -331,19 +360,32 @@ func (r *dvcRoute) invokeOn(ctx context.Context, name string, args object, gener
 		}
 		return out
 	}
-	// Direct code uses durable receipts, with no caller-supplied
+	// Controls and direct code use durable receipts, with no caller-supplied
 	// idempotency key or short wait. Never treat these calls as private reads.
 	direct := name == "execute_code"
-	if direct {
+	control := slices.Contains(dvcControls, name)
+	if direct || control {
 		r.mu.Lock()
 		session := r.active
-		enabled := session != nil && session.formServer != nil && slices.Contains(session.tools, name) && session.directCode
+		enabled := session != nil && session.formServer != nil && slices.Contains(session.tools, name) && (!direct || session.directCode)
 		r.mu.Unlock()
 		if generation != session.generation() {
 			return failure("consumer_changed")
 		}
 		if !enabled {
 			return failure("tool_unavailable")
+		}
+	}
+	if control {
+		if name == "set_approval_mode" {
+			if len(args) != 1 || args["mode"] == nil {
+				return failure("invalid_params")
+			}
+		} else if len(args) != 0 {
+			return failure("invalid_params")
+		}
+		if invalid := r.h.index[name].prepare(args); invalid != nil {
+			return invalid
 		}
 	}
 	if direct {
@@ -361,7 +403,7 @@ func (r *dvcRoute) invokeOn(ctx context.Context, name string, args object, gener
 		}
 	}
 	operation := name == "execute_code_operation"
-	durable := direct || operation
+	durable := direct || operation || control
 	var waitMS int64
 	if operation {
 		if invalid := r.h.index[name].prepare(args); invalid != nil {
@@ -544,6 +586,8 @@ func (r *dvcRoute) invokeOn(ctx context.Context, name string, args object, gener
 	syncReply := func(reply object) object {
 		if direct {
 			formatExecutionTime(reply)
+		}
+		if direct || control {
 			// The ordinary result stays flat. Expose the two identifiers
 			// from the durable reservation, never from the executor.
 			reply["operation_id"], reply["request_id"] = id, key
@@ -573,7 +617,7 @@ func (r *dvcRoute) invokeOn(ctx context.Context, name string, args object, gener
 	if ctx.Err() != nil {
 		code = "timeout"
 	}
-	if direct {
+	if direct || control {
 		// Losing the wait cannot cancel an issued job. Expose only the
 		// receipt fields needed to look it up, never resubmit it here.
 		out := object{"success": false, "error": code, "operation_id": id, "request_id": key,

@@ -31,6 +31,8 @@ const (
 	dProgress
 	dBound
 	dReconciled
+	dDebugRequest
+	dDebugResponse
 )
 
 type dvcLimits struct {
@@ -59,6 +61,10 @@ func (l dvcLimits) limit(kind byte) int {
 		return l.Result + 4096
 	case dRequest:
 		return l.Request
+	case dDebugRequest:
+		return 400 << 10
+	case dDebugResponse:
+		return 4 << 20
 	}
 	return l.Control
 }
@@ -69,6 +75,7 @@ type dvcStream interface {
 	SetWriteDeadline(time.Time) error
 }
 type dvcWire struct {
+	debugRelay         bool
 	pipe               dvcStream
 	lim                dvcLimits
 	incoming, outgoing uint32
@@ -131,7 +138,8 @@ func (w *dvcWire) read(until time.Time) (byte, []byte, error) {
 		if err := get(b); err != nil {
 			return 0, nil, err
 		}
-		if string(header[:4]) != "MCPD" || header[4] != 1 || header[5] < 1 || header[5] > dReconciled || header[6] != 0 || header[7] != 0 {
+		if string(header[:4]) != "MCPD" || header[4] != 1 || header[5] < 1 || header[5] > dDebugResponse ||
+			header[5] > dReconciled && !w.debugRelay || header[6] != 0 || header[7] != 0 {
 			return 0, nil, errDVCProtocol
 		}
 		u := binary.BigEndian.Uint32
@@ -313,7 +321,7 @@ func dvcShape(kind byte, raw []byte) bool {
 		var b struct {
 			Pending json.RawMessage `json:"pending"`
 		}
-		return dvcFields(raw, "generation binding_id proxy_id", "pending", "details") && json.Unmarshal(raw, &b) == nil && (b.Pending == nil || dvcFields(b.Pending, dvcKeyNames))
+		return dvcFields(raw, "generation binding_id proxy_id", "pending", "details", "debug") && json.Unmarshal(raw, &b) == nil && (b.Pending == nil || dvcFields(b.Pending, dvcKeyNames))
 	case dReady, dClose, dClosed:
 		return dvcFields(raw, "generation")
 	case dPing, dPong:

@@ -21,6 +21,49 @@ const readline=require('node:readline');
     const url=process.argv[2]+'/ui';
     let card;
     for await(const step of readline.createInterface({input:process.stdin})){
+      if(step==='debug'){
+        await page.goto(url);
+        await page.getByLabel('Пароль монитора').fill('fixture');
+        await page.getByRole('button',{name:'Войти'}).click();
+        await check('test-a');
+        await view.getByRole('link',{name:'test-a'}).click();
+        await check('Отладка DVC','Согласована. Проверьте цель через debug_status','Подключён');
+        await page.goto(url+'#log?channel=test-a');
+        const log=page.locator('#view[data-route="log"]');
+        await log.getByRole('link',{name:'debug_measure_stop',exact:true}).click();
+        await page.locator('#view[data-route="call"]').getByText('debug_measure_stop',{exact:true}).first().waitFor();
+        await check('Виртуальный канал RDP','SSE');
+        await page.goto(url+'#stats?channel=test-a');
+        await page.locator('#view[data-route="stats"]').getByText('debug_measure_stop',{exact:true}).first().waitFor();
+        assert.deepEqual(errors,[]);
+        console.log(step);
+        continue;
+      }
+      if(step.startsWith('control ')){
+        const [,name,number]=step.split(' ');
+        await page.goto(url);
+        await page.getByLabel('Пароль монитора').fill('fixture');
+        await page.getByRole('button',{name:'Войти'}).click();
+        await check('test-a');
+        assert.match(await view.innerText(),/Виртуальный канал RDP/);
+        await page.goto(url+'#log?channel=test-a');
+        await page.locator('#view[data-route="log"]').getByRole('link',{name,exact:true}).first().waitFor();
+        assert.equal(await view.locator('tbody tr').count(),Number(number));
+        const links=await view.getByRole('link',{name,exact:true}).evaluateAll(nodes=>nodes.map(n=>n.href));
+        assert.equal(new Set(links).size,Number(number));
+        for(const link of links){
+          await page.goto(link);
+          await page.locator('#view[data-route="call"]').getByText(name,{exact:true}).first().waitFor();
+          await check('Виртуальный канал RDP','SSE','Ответ получен');
+        }
+        await page.goto(url+'#stats?channel=test-a');
+        const stats=page.locator('#view[data-route="stats"]');
+        await stats.getByText(name,{exact:true}).first().waitFor();
+        assert.equal(await stats.locator('.metrics strong').first().textContent(),number);
+        assert.deepEqual(errors,[]);
+        console.log(step);
+        continue;
+      }
       if(step==='idle' && !card){
         await page.goto(url);
         await page.getByLabel('Пароль монитора').fill('fixture');

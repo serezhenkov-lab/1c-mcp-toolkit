@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"slices"
 	"strconv"
 	"time"
 )
@@ -142,6 +143,9 @@ func (s *dvcSession) prepareDispatch(c *dvcCall) ([]byte, string) {
 	current := !s.route.resetting && s.route.active == s && c.key.Origin == s.gen
 	s.route.mu.Unlock()
 	if !current || s.lease != nil && !s.lease.current() {
+		return nil, "not_dispatched"
+	}
+	if slices.Contains(dvcControls, c.tool) && !s.route.credentialValid() {
 		return nil, "not_dispatched"
 	}
 	ms := time.Until(c.deadline).Milliseconds()

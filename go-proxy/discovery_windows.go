@@ -164,6 +164,15 @@ func (l *lane) channelStatusLocked() object {
 	if db := l.registration.database; db != "" {
 		row["database_id"] = db
 	}
+	// Report only the configured checks for this live registration. Calls
+	// still have to prove the actual target and present their own credential.
+	if d := l.httpDebug; d != nil && d.validLocked() && d.freshLocked() {
+		row["debug_target_bound"] = true
+		row["debug_profile_key_bound"] = d.profiles != nil
+	} else if d := l.debugger; d != nil && d.profileConfig.ShareFileProfiles && d.profileLeaseLocked(false) != nil {
+		row["debug_target_bound"] = true
+		row["debug_profile_key_bound"] = d.profiles != nil
+	}
 	now := time.Now()
 	l.addPresenceLocked(row, now, true)
 	l.readinessLocked(row, now)

@@ -1,5 +1,9 @@
 #include "dvc_result.h"
+#include "dvc_debug_ui.h"
 #include "dvc.h"
+#include "dbgs_limits.h"
+#include <functional>
+#include <future>
 #include <iostream>
 
 using namespace mcp::dvc;
@@ -8,6 +12,28 @@ template<class F> void reject(F attempt) {
     try { attempt(); }
     catch(const Rejected&) { return; }
     throw std::runtime_error("invalid response accepted");
+}
+
+static void debugCleanup() {
+    DebugUI ui;
+    const auto id=uuid();
+    const auto body="<request><infoBaseAlias>DefAlias</infoBaseAlias><idOfDebuggerUI>"+id+"</idOfDebuggerUI>";
+    Json attach={{"cmd","attachDebugUI"},{"body",body+"<options><foregroundAbility>true</foregroundAbility></options></request>"}};
+    Json ok={{"status",200},{"body","<result>registered</result>"}};
+    ui.observed(attach,{{"status",200},{"body","<result>ibInDebug</result>"}});
+    check(ui.cleanup().is_null());
+    ui.observed(attach,ok);
+    check(ui.cleanup().at("cmd")=="detachDebugUI" && ui.cleanup().at("body")==body+"</request>");
+    auto other=body;
+    other.replace(other.find(id),id.size(),uuid());
+    ui.observed({{"cmd","detachDebugUI"},{"body",other+"</request>"}},ok);
+    check(!ui.cleanup().is_null());
+    ui.observed({{"cmd","setMeasureMode"},{"body",body+"</request>"},{"retain",true}},ok);
+    check(ui.cleanup().is_null());
+    ui.observed({{"cmd","setMeasureMode"},{"body",body+"</request>"}},ok);
+    check(!ui.cleanup().is_null());
+    ui.observed({{"cmd","detachDebugUI"},{"body",body+"</request>"}},ok);
+    check(ui.cleanup().is_null());
 }
 
 static void negotiation() {
@@ -73,6 +99,73 @@ static void negotiation() {
     caps.push_back("short_result_v1");
     reject([&]{Features::select(caps,false);});
     reject([]{Features::select({"short_result_v1"},false);});
+}
+
+static void controls() {
+    const Json names={"set_approval_mode","restart_1c_session","close_1c_session"};
+    const Json flags={"set_approval_mode_v1","restart_1c_session_v1","close_1c_session_v1"};
+    for(unsigned form=0; form<8; ++form) {
+        Json details={{"build","test"}};
+        auto offered=Features::offer(true,true,true);
+        auto expected=Json::array();
+        for(unsigned i=0;i<3;++i) {
+            details[flags[i].get<std::string>()]=(form&(1<<i)) ? Json(true) : Json("true");
+            if(form&(1<<i)) {
+                offered.push_back(flags[i]);
+                expected.push_back(names[i]);
+            }
+        }
+        auto local=takeControls(details);
+        check(details==Json{{"build","test"}} && local==expected && Features::offer(true,true,true,local)==offered);
+        for(unsigned proxy=0;proxy<8;++proxy) {
+            auto caps=capabilities;
+            if(proxy&6) {
+                caps.push_back("close_ack");
+                caps.push_back("recovery_v1");
+            }
+            auto enabled=Json::array();
+            for(unsigned i=0;i<3;++i) if(proxy&(1<<i)) {
+                caps.push_back(flags[i]);
+                enabled.push_back(names[i]);
+            }
+            if(proxy&~form) {
+                reject([&]{Features::select(caps,true,true,true,local);});
+                continue;
+            }
+            auto selected=Features::select(caps,true,true,true,local);
+            check(selected.controls==enabled && selected.acceptsTools(withControls(allowedTools,enabled)));
+            check(selected.acceptsTools(withControls(readTools,enabled)));
+            check(selected.acceptsTools(allowedTools)==enabled.empty());
+            check(!selected.acceptsTools(withControls(formTools,enabled)));
+            auto wrong=withControls(allowedTools,enabled);
+            wrong.push_back("close_1c_session");
+            check(!selected.acceptsTools(wrong));
+            auto full=capabilities;
+            full.push_back("close_ack");
+            full.push_back("recovery_v1");
+            full.push_back("form_reads_v1");
+            full.push_back("direct_code_v1");
+            for(unsigned i=0;i<3;++i) if(proxy&(1<<i)) full.push_back(flags[i]);
+            selected=Features::select(full,true,true,true,local);
+            check(selected.acceptsTools(withControls(formTools,enabled)));
+            check(!selected.acceptsTools(withControls(allowedTools,enabled)));
+        }
+    }
+    for(auto mode:{"deny","ask","session_allow"}) validateControl(names[0],Json{{"mode",mode}});
+    for(auto args:{Json::object(),Json{{"MODE","ask"}},Json{{"mode",true}},Json{{"mode","ask "}},
+                   Json{{"mode","allow"}},Json{{"mode","deny"},{"extra",1}}})
+        reject([&]{validateControl(names[0],args);});
+    for(unsigned i:{1,2}) {
+        validateControl(names[i],Json::object());
+        reject([&]{validateControl(names[i],Json{{"mode","ask"}});});
+        reject([&]{validateControl(names[i],Json::array());});
+        for(const auto* dependency:{"","close_ack","recovery_v1"}) {
+            auto caps=capabilities;
+            if(*dependency) caps.push_back(dependency);
+            caps.push_back(flags[i]);
+            reject([&]{Features::select(caps,true,false,false,names);});
+        }
+    }
 }
 
 static void boundaries() {
@@ -212,6 +305,8 @@ static void missingResult() {
     unsupported.stream=link.bytes;
     unsupported.stream[5]=18;
     reject([&]{unsupported.next(type,raw);});
+    unsupported.debugRelay=true;
+    check(unsupported.next(type,raw) && type==DebugRequest);
 
     // After a failed durable write the next worker repeats only the review.
     MissingResult restarted(store.disk);
@@ -231,11 +326,155 @@ static void missingResult() {
 
 #ifdef MCPHTTPTRANSPORT_DVC_TEST
 namespace mcp {
+void disconnectDuringDebug(std::future<std::string>,std::function<void()>);
+
 // Inject only the worker boundary. This uses the real queue and persistence
 // checks with an in-memory profile. No WTS channel or user profile is opened.
 struct DvcQueueTest {
+    static void debugDisconnect() {
+        for(bool exit:{false,true}) {
+            DvcTransport t;
+            const auto id=uuid();
+            t.id_=id;
+            t.deadline_=GetTickCount64()+60000;
+            t.phase_=exit?DvcTransport::Phase::Replied:DvcTransport::Phase::Offered;
+            if(exit) check(t.HoldReady(id) && t.Next()==":exit_saved:"+id);
+            std::promise<void> invalidated;
+            auto done=invalidated.get_future();
+            bool revokedBeforeJoin=false;
+            // Hold the mock ping until revocation. A join in the wrong order
+            // fails this test after a bounded wait instead of deadlocking.
+            auto ping=std::async(std::launch::async,[&] {
+                revokedBeforeJoin=done.wait_for(std::chrono::seconds(3))==std::future_status::ready &&
+                                  !t.Mark(id,exit?"commit_exit":"running");
+                return std::string();
+            });
+            std::string body;
+            try {
+                disconnectDuringDebug(std::move(ping),[&] {
+                    bool shortened;
+                    body=t.TakeReply(true,shortened);
+                    invalidated.set_value();
+                });
+                check(false);
+            } catch(const Disconnected&) {}
+            check(revokedBeforeJoin && t.Next()==":permissions_reset");
+            if(exit) check(body.empty());
+            else check(parse(body).at("error")=="approval_stale");
+        }
+    }
+
+    static void exits() {
+        const auto id=uuid();
+        const Json key={{"operation_id",id},{"origin",uuid()},{"delivery_id",uuid()},{"fp",sha("request")}};
+        const Json initial={{"pending",key}};
+        for(const auto* command:{"close_1c_session","restart_1c_session"}) {
+            const Json ok={{"id",id},{"success",true},{"session_action",command},
+                           {"action_status","accepted"},{"action_outcome","unknown"}};
+            auto ack=key;
+            ack["generation"]=key.at("origin");
+            ack["digest"]=sha(ok.dump());
+            Profile pending{initial,initial};
+            persistReply(pending,ok.dump(),false);
+            auto failed=pending;
+            failed.writeError=true;
+            reject([&]{persistAck(failed,ack,ack,command);});
+            check(failed.disk==pending.disk);
+            for(const auto* field:{"operation_id","origin","generation","delivery_id","fp","digest"}) {
+                auto wrong=ack;
+                wrong[field]=uuid();
+                reject([&]{persistAck(pending,ack,wrong,command);});
+                check(pending.disk==pending.data);
+            }
+            for(const auto* field:{"success","session_action","action_status","action_outcome"}) {
+                auto invalid=ok;
+                if(std::string(field)=="success") invalid[field]=false;
+                else invalid.erase(field);
+                Profile bad{initial,initial};
+                persistReply(bad,invalid.dump(),false);
+                auto current=ack;
+                current["digest"]=sha(invalid.dump());
+                check(persistAck(bad,current,current,command).empty());
+            }
+            auto resumed=ack;
+            resumed["generation"]=uuid();
+            auto replay=pending;
+            check(persistAck(replay,resumed,resumed,command).empty() && !replay.disk.contains("pending"));
+            replay=pending;
+            check(persistAck(replay,ack,ack,"").empty());
+            replay=pending;
+            check(persistAck(replay,ack,ack,std::string(command)=="close_1c_session"?
+                             "restart_1c_session":"close_1c_session").empty());
+            for(const std::string fault:{"","expired","disconnected","before_synced","stopped","early","late","wrong_id","missing_start"}) {
+                DvcTransport t;
+                t.phase_=DvcTransport::Phase::Offered;
+                t.id_=id;
+                t.deadline_=GetTickCount64()+60000;
+                t.job_=command;
+                check(!t.Mark(id,"running") && t.Next()==command);
+                if(fault!="missing_start") check(t.Mark(id,"running") && !t.Mark(id,"running"));
+                check(t.Reply(id,ok.dump())==ReplyStatus::Full && t.Next().empty());
+                bool shortened;
+                Profile profile{initial,initial};
+                persistReply(profile,t.TakeReply(false,shortened),false);
+                check(!shortened && t.Next().empty() && !t.Mark(id,"commit_exit"));
+                auto grant=persistAck(profile,ack,ack,command);
+                check(grant==id && profile.disk.at("last")==id && t.Next().empty());
+                if(fault=="early") t.deadline_=0;
+                if(fault=="wrong_id") grant=uuid();
+                if(fault=="before_synced") {
+                    t.TakeReply(true,shortened);
+                    check(t.Next()==":permissions_reset");
+                }
+                if(fault=="early" || fault=="wrong_id" || fault=="missing_start" || fault=="before_synced") {
+                    check(!t.HoldReady(grant) && t.Next().empty() && !t.Mark(id,"commit_exit"));
+                    continue;
+                }
+                check(t.HoldReady(grant) && !t.Mark(id,"commit_exit"));
+                if(fault=="expired") {
+                    t.deadline_=0;
+                    check(t.Next().empty() && !t.HoldReady(grant));
+                    continue;
+                }
+                check(t.Next()==":exit_saved:"+id && t.Next().empty() && t.HoldReady(grant));
+                check(!t.Mark(uuid(),"commit_exit") && t.Reply(id,ok.dump())==ReplyStatus::Unavailable);
+                if(fault=="late") t.deadline_=0;
+                if(fault=="disconnected") {
+                    t.TakeReply(true,shortened);
+                    check(t.Next()==":permissions_reset" && !t.HoldReady(grant));
+                }
+                if(fault=="stopped") t.CloseQueue();
+                check(t.Mark(id,"commit_exit")==fault.empty());
+                check(!t.Mark(id,"commit_exit"));
+                if(fault.empty()) {
+                    t.deadline_=0;
+                    check(t.HoldReady(grant) && t.Next().empty());
+                }
+            }
+        }
+        for(bool disconnected:{true,false}) {
+            DvcTransport t;
+            t.id_=id;
+            t.phase_=DvcTransport::Phase::Offered;
+            t.deadline_=disconnected?GetTickCount64()+60000:0;
+            bool shortened;
+            auto denied=parse(t.TakeReply(disconnected,shortened));
+            check(!t.Mark(id,"running") && denied.at("success")==false && denied.at("id")==id);
+        }
+    }
+
     static void run() {
         const auto id=uuid();
+        DvcTransport replacement;
+        replacement.Status("ready");
+        replacement.id_=id;
+        replacement.job_="first";
+        replacement.deadline_=GetTickCount64()+60000;
+        check(replacement.Next()==":ready" && replacement.Next()=="first" && replacement.Next().empty());
+        replacement.Status("ready");
+        bool ignored;
+        replacement.TakeReply(true,ignored);
+        check(replacement.Next()==":permissions_reset" && replacement.Next().empty());
         const Json pending={{"pending",{{"operation_id",id}}}};
         const auto reply=Json{{"id",id},{"success",true}}.dump();
         for(bool shortBody:{false,true}) for(bool rejected:{false,true}) {
@@ -311,14 +550,117 @@ struct DvcQueueTest {
 }
 #endif
 
-int main() {
+// Exercise the real header/body callbacks without opening a listening port.
+struct DebugResponseStub {
+    size_t length=0;
+    int status=200;
+    uint64_t get_header_value_u64(const char*) const { return length; }
+};
+struct DebugRequestStub {
+    std::function<bool(const DebugResponseStub&)> response_handler;
+    std::function<bool(const char*,size_t,uint64_t,uint64_t)> content_receiver;
+};
+struct DebugClientStub {
+    DebugResponseStub response;
+    size_t bytes=0,delivered=0;
+    bool waitForHeaders=false,stopped=false;
+    std::promise<void> shutdown;
+    std::future<void> interrupted=shutdown.get_future();
+    const DebugResponseStub* send(const DebugRequestStub& request) {
+        if(waitForHeaders) {
+            interrupted.wait_for(std::chrono::seconds(3));
+            return nullptr;
+        }
+        if(response.status==204) return &response;
+        if(!request.response_handler(response)) return nullptr;
+        const std::string block(65536,'x');
+        while(delivered<bytes) {
+            const auto count=std::min(bytes-delivered,block.size());
+            if(!request.content_receiver(block.data(),count,0,count)) return nullptr;
+            delivered+=count;
+        }
+        return &response;
+    }
+    void stop() {
+        if(!stopped) shutdown.set_value();
+        stopped=true;
+    }
+};
+
+static void debugResponseLimits() {
+    for(bool ping:{false,true}) for(bool dvc:{false,true}) {
+        const auto limit=mcp::dbgsResponseLimit(ping,dvc);
+        check(limit==(ping && !dvc?16u:4u)*1024*1024);
+        for(bool declared:{false,true}) for(size_t size:{limit-1,limit,limit+1}) {
+            DebugClientStub client;
+            client.bytes=size;
+            if(declared) client.response.length=size;
+            auto answer=mcp::receiveDBGS(client,DebugRequestStub{},limit);
+            if(size<=limit) {
+                check(answer.status==200 && !answer.tooLarge && answer.body.size()==size);
+            } else {
+                check(!answer.status && answer.tooLarge && answer.body.empty());
+                check(client.delivered==(declared?0:limit));
+            }
+        }
+    }
+    DebugClientStub empty;
+    empty.response.status=204;
+    check(mcp::receiveDBGS(empty,DebugRequestStub{},256).status==204);
+    DebugClientStub blocked;
+    blocked.waitForHeaders=true;
+    auto answer=mcp::receiveDBGS(blocked,DebugRequestStub{},256,std::chrono::milliseconds(100));
+    check(blocked.stopped && !answer.status && !answer.tooLarge && answer.body.empty());
+}
+
+static void debugNegotiation() {
+    auto caps=Features::offer(true,true,true,controlTools,true);
+    // Welcome selects only one of monitor_details and status_version_v1.
+    caps.erase(caps.begin()+capabilities.size()+1);
+    reject([&]{Features::select(caps,true,true,true,controlTools);});
+    check(Features::select(caps,true,true,true,controlTools,true).debugRelay);
+    check(!Features::select(capabilities,true,true,true,controlTools,true).debugRelay);
+    for(auto invalid:{Json{{"port",-1},{"number",2}},Json{{"port",65536},{"number",1}},
+                      Json{{"port",1550},{"number",0}},Json{{"port","1550"},{"number",1}},
+                      Json{{"port",1550},{"number",1},{"host","other"}}}) {
+        Json report={{"debug_relay_v1",invalid}};
+        check(takeDebugEndpoint(report).is_null() && report.empty());
+    }
+    Json valid={{"port",1550},{"number",42}},report={{"debug_relay_v1",valid}};
+    check(takeDebugEndpoint(report)==valid && report.empty());
+    valid["instance"]=uuid();
+    report["debug_relay_v1"]=valid;
+    check(takeDebugEndpoint(report)==valid && report.empty());
+    valid["instance"]="invalid";
+    report["debug_relay_v1"]=valid;
+    check(takeDebugEndpoint(report).is_null() && report.empty());
+}
+
+int main() try {
+    debugResponseLimits();
+    std::cout<<"DBGS response headers, chunks, empty ping and total timeout OK\n";
+    debugNegotiation();
+    debugCleanup();
+    std::cout<<"DVC owned UI cleanup and explicit profile handoff OK\n";
     negotiation();
+    controls();
     boundaries();
     recovery();
     missingResult();
 #ifdef MCPHTTPTRANSPORT_DVC_TEST
     mcp::DvcQueueTest::run();
+    mcp::DvcQueueTest::exits();
+    mcp::DvcQueueTest::debugDisconnect();
+    std::cout<<"DVC admission revoked before pending debugger join OK\n";
+    std::cout<<"DVC control negotiation, one-shot exit, expiry and ACK faults OK\n";
     std::cout<<"DVC reply queue closure and final drain OK\n";
 #endif
     std::cout<<"DVC negotiation, limits, receipt replay and missing result recovery OK\n";
+    return 0;
+} catch(const Rejected& e) {
+    std::cerr<<"Unexpected rejection: "<<e.reason<<"\n";
+    return 1;
+} catch(const std::exception& e) {
+    std::cerr<<e.what()<<"\n";
+    return 1;
 }

@@ -24,6 +24,7 @@ import mcp.types as types
 from mcp.shared.message import ServerMessageMetadata, SessionMessage
 
 from .channel_registry import channel_registry, ChannelRegistry, DEFAULT_CHANNEL
+from .go_debug import gateway
 
 logger = logging.getLogger(__name__)
 
@@ -129,12 +130,17 @@ class ChannelAwareSseTransport:
         async with anyio.create_task_group() as tg:
             async def response_wrapper(scope: Scope, receive: Receive, send: Send):
                 """EventSourceResponse + cleanup on disconnect."""
-                await EventSourceResponse(
-                    content=sse_stream_reader, 
-                    data_sender_callable=sse_writer
-                )(scope, receive, send)
-                await read_stream_writer.aclose()
-                await write_stream_reader.aclose()
+                try:
+                    await EventSourceResponse(
+                        content=sse_stream_reader,
+                        data_sender_callable=sse_writer
+                    )(scope, receive, send)
+                finally:
+                    # Cancellation on disconnect can stop the SSE iterator
+                    # before it reads EOF. Close all transport-owned ends.
+                    read_stream_writer.close()
+                    write_stream_reader.close()
+                    sse_stream_reader.close()
                 logger.debug(f"Client session disconnected {session_id.hex[:8]}...")
             
             tg.start_soon(response_wrapper, scope, receive, send)
@@ -145,6 +151,7 @@ class ChannelAwareSseTransport:
                 # Cleanup
                 self._read_stream_writers.pop(session_id, None)
                 channel_registry.unregister(session_id.hex)
+                await gateway.close(session_id.hex)
     
     async def handle_post_message(self, scope: Scope, receive: Receive, send: Send) -> None:
         """

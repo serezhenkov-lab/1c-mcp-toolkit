@@ -34,7 +34,8 @@ private:
         CloseQueue();
         collect(true);
     }
-    void ExpireCode(bool disconnected);
+    void Expire(bool disconnected);
+    bool HoldReady(const std::string& savedExit);
     void Run(std::string channel, std::string database, std::string user, std::string details);
     void Status(const std::string& value);
     std::thread worker_;
@@ -42,7 +43,7 @@ private:
     bool closed_=false; // read only after joining the worker
     std::mutex lifecycle_, mutex_;
     std::string status_, job_, id_, response_;
-    enum class Phase { None, Offered, Awaiting, Running, Finished };
+    enum class Phase { None, Offered, Awaiting, Running, Finished, Replied, ExitSaved, ExitTaken, ExitCommitted };
     Phase phase_=Phase::None;
     bool notifyApproval_=false, notifyRunning_=false, invalidate_=false;
     bool shortAllowed_=false, shortQueued_=false;

@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/google/uuid"
@@ -12,9 +13,10 @@ import (
 // The dbgs host is always loopback. Bind the Toolkit registration and the
 // dbgs infobase independently: neither identifier can substitute for the other.
 type httpDebugConfig struct {
-	DatabaseID string `json:"database_id"`
-	Port       int    `json:"port"`
-	InfobaseID string `json:"infobase_id"`
+	DatabaseID        string `json:"database_id"`
+	Port              int    `json:"port"`
+	InfobaseID        string `json:"infobase_id"`
+	ShareFileProfiles bool   `json:"share_file_profiles,omitempty"`
 }
 
 func (cfg settings) validateDebugHTTPChannels() error {
@@ -41,6 +43,13 @@ func (cfg settings) validateDebugHTTPChannels() error {
 		}
 		if !canonical(entry.InfobaseID) || entry.InfobaseID == uuid.Nil.String() {
 			return fmt.Errorf("invalid infobase_id for HTTP channel %q", name)
+		}
+		if entry.ShareFileProfiles {
+			endpoint, err := parseFileDebugEndpoint(cfg.DebugFileEndpoints[name])
+			if !slices.Contains(cfg.DebugFileChannels, name) || err != nil ||
+				endpoint.host != "127.0.0.1" || endpoint.port != entry.Port {
+				return fmt.Errorf("share_file_profiles requires debug_file_channels and the same loopback dbgs in debug_file_endpoints for %q", name)
+			}
 		}
 	}
 	// A channel may change transports, but its registered spelling must match.

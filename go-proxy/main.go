@@ -122,7 +122,7 @@ func run() error {
 	}()
 	workers.Add(1)
 	go func() { defer workers.Done(); j.maintain(ctx) }()
-	if cfg.debugFile || cfg.debugPort != 0 || len(cfg.DebugHTTPChannels) != 0 {
+	if cfg.debugFile || cfg.debugPort != 0 || len(cfg.DebugHTTPChannels) != 0 || len(cfg.DebugDVCChannels) != 0 {
 		profiles, err = openProfiles(filepath.Dir(cfg.journal), time.Now)
 		if err != nil {
 			log.Printf("profile journal unavailable: %v", err)

@@ -101,18 +101,21 @@ func (t dbgsFileTransport) RoundTrip(req *http.Request) (*http.Response, error) 
 type fileDebugBinding struct {
 	epoch    uint64
 	route    routeStamp
+	lease    *formLease
 	lifetime context.Context
 	cancel   context.CancelFunc
 }
 
 type fileDebugger struct {
 	localDebugger
-	lane     *lane
-	alias    string
-	endpoint fileDebugEndpoint
-	dir      string
-	number   int
-	binding  *fileDebugBinding // write under both d.mu and lane.mutex; read under either
+	lane          *lane
+	alias         string
+	endpoint      fileDebugEndpoint
+	dir           string
+	number        int
+	binding       *fileDebugBinding // write under both d.mu and lane.mutex; read under either
+	profileConfig httpDebugConfig
+	profileTarget fileProfileTarget
 }
 
 // Construct once, before publishing this lane. Dynamic names use a separate
@@ -123,7 +126,15 @@ func (cfg settings) newFileDebugger(l *lane, allowed []string) *fileDebugger {
 		return nil
 	}
 	d := &fileDebugger{lane: l, alias: cfg.DebugFileAliases[l.name], endpoint: cfg.fileDebugEndpoints[l.name]}
+	d.profileConfig = cfg.DebugHTTPChannels[l.name]
 	d.profiles, d.onTimeout = cfg.fileProfiles, d.removeBinding
+	if d.profileConfig.ShareFileProfiles {
+		d.transferRoute = func() (profileRoute, bool) {
+			p := d.profileTarget
+			return profileRoute{channel: l.name, lease: p.lease, config: d.profileConfig, number: p.number, client: p.target, session: p.session},
+				p.target != uuid.Nil && d.validProfileTarget(p, false)
+		}
+	}
 	return d
 }
 
@@ -161,8 +172,10 @@ func (d *fileDebugger) staleBinding() bool {
 
 func (d *fileDebugger) discardBinding() {
 	d.binding.cancel()
-	d.finishProfile("consumer_changed")
-	d.release()
+	if !d.parkMeasurement() {
+		d.finishProfile("consumer_changed")
+		d.release()
+	}
 	d.removeBinding()
 }
 
@@ -174,7 +187,15 @@ func (d *fileDebugger) prepare(ctx context.Context, route routeStamp) error {
 		l.mutex.Unlock()
 		return errors.New("file channel is unavailable")
 	}
-	d.binding = &fileDebugBinding{epoch: epoch, route: route}
+	var lease *formLease
+	if d.profileConfig.ShareFileProfiles {
+		lease = d.profileLeaseLocked(false)
+		if lease == nil {
+			l.mutex.Unlock()
+			return errors.New("shared profiles require one current registered file form")
+		}
+	}
+	d.binding = &fileDebugBinding{epoch: epoch, route: route, lease: lease}
 	d.binding.lifetime, d.binding.cancel = context.WithCancel(context.Background())
 	l.mutex.Unlock()
 	ctx, cancel := context.WithCancel(ctx)
@@ -225,6 +246,9 @@ func (d *fileDebugger) prepare(ctx context.Context, route routeStamp) error {
 		clusterServer: d.endpoint.port != 0 && cluster, http: &http.Client{
 			Transport: dbgsFileTransport{dir: d.dir, lane: l, epoch: epoch, done: d.binding.lifetime.Done()}, Timeout: 8 * time.Second,
 		}}
+	if d.profileConfig.ShareFileProfiles {
+		d.client.checkClient = d.pinProfileTarget
+	}
 	return nil
 }
 
@@ -248,8 +272,10 @@ func (d *fileDebugger) removeBinding() {
 func (d *fileDebugger) close() {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	d.finishProfile("shutdown")
-	d.release()
+	if !d.parkMeasurement() {
+		d.finishProfile("shutdown")
+		d.release()
+	}
 	d.removeBinding()
 }
 
@@ -258,6 +284,7 @@ func (d *fileDebugger) close() {
 func debugCaller(ctx context.Context, cancel context.CancelFunc, channel string, req *mcp.CallToolRequest) (string, *mcp.RequestExtra, error) {
 	owner := req.Session.ID()
 	extra := req.Extra
+	invalidKey := false
 	if owner == "" {
 		stream, ok := ctx.Value(sseBindingKey{}).(*sseBinding)
 		if !ok || stream.session != req.Session || stream.channel != channel || stream.owner == "" {
@@ -271,10 +298,17 @@ func debugCaller(ctx context.Context, cancel context.CancelFunc, channel string,
 		stop := context.AfterFunc(stream.lifetime, cancel)
 		context.AfterFunc(ctx, func() { stop() })
 		owner = stream.owner
+		invalidKey = stream.invalidKey
 		extra = nil
 		if stream.profileKey != "" {
 			extra = &mcp.RequestExtra{Header: http.Header{profileKeyHeader: {stream.profileKey}}}
 		}
+	} else if extra != nil {
+		keys := extra.Header.Values(profileKeyHeader)
+		invalidKey = len(keys) > 1 || len(keys) == 1 && len(keys[0]) < 32
+	}
+	if invalidKey && strings.HasPrefix(req.Params.Name, "debug_measure_") {
+		return "", nil, errors.New("expected one profile recovery key of at least 32 bytes")
 	}
 	if err := ctx.Err(); err != nil {
 		return "", nil, err
@@ -326,6 +360,9 @@ func (d *fileDebugger) call(ctx context.Context, req *mcp.CallToolRequest, route
 	if !current {
 		return fileDebugResult(nil, errors.New("consumer_changed"))
 	}
+	if name == "debug_attach" && d.profiles.hasTransfer(d.lane.name) {
+		return fileDebugResult(nil, errors.New("recover the active measurement first"))
+	}
 	if d.session == nil && (name == "debug_attach" || name == "debug_status") {
 		if err := d.prepare(ctx, route); err != nil {
 			d.removeBinding()
@@ -342,7 +379,40 @@ func (d *fileDebugger) call(ctx context.Context, req *mcp.CallToolRequest, route
 	}
 	existing := d.session
 	previousOwner := d.owner
-	value, err := d.callBound(ctx, owner, d.number, d.lane.name, name, req.Params.Arguments, extra)
+	scope := d.lane.name
+	if d.profileConfig.ShareFileProfiles && strings.HasPrefix(name, "debug_measure_") {
+		if key := profileKey(extra); key != [32]byte{} {
+			scope, err = d.sharedProfileScope(ctx, owner, name, key)
+			if err != nil {
+				return fileDebugResult(nil, err)
+			}
+			if name == "debug_measure_recover" && d.session == nil {
+				// debug_status confirmed the original target. Fence
+				// the resumed direct dbgs session with that same registration.
+				p := d.profileTarget
+				d.lane.mutex.Lock()
+				d.binding = &fileDebugBinding{epoch: p.epoch, route: p.lease.stamp(), lease: p.lease}
+				d.binding.lifetime, d.binding.cancel = context.WithCancel(context.Background())
+				d.lane.mutex.Unlock()
+				d.number = p.number
+				defer func() {
+					if d.session == nil {
+						d.removeBinding()
+					}
+				}()
+			}
+		}
+	}
+	var value any
+	if name == "debug_status" && d.session == nil && d.transferRoute != nil && d.profiles.hasTransfer(d.lane.name) {
+		route := profileRoute{channel: d.lane.name, lease: d.binding.lease, config: d.profileConfig, number: d.number}
+		value = d.profiles.pendingStatus(ctx, route, profileKey(extra), req.Params.Arguments, d.pinProfileTarget)
+	} else {
+		value, err = d.callBound(ctx, owner, d.number, scope, name, req.Params.Arguments, extra)
+	}
+	if d.binding == nil && scope != d.lane.name && !d.validProfileTarget(d.profileTarget, false) {
+		return fileDebugResult(nil, errors.New("consumer_changed"))
+	}
 	if d.staleBinding() {
 		d.discardBinding()
 		return fileDebugResult(nil, errors.New("consumer_changed"))
@@ -351,6 +421,15 @@ func (d *fileDebugger) call(ctx context.Context, req *mcp.CallToolRequest, route
 		if d.endpoint.port != 0 {
 			status["infobase_alias"] = d.client.alias
 			status["session_number"] = d.number
+		}
+		if d.profiles == nil {
+			status["profiles_available"] = false
+			status["profiles_reason"] = "profile journal unavailable"
+		} else if key := profileKey(extra); d.profileConfig.ShareFileProfiles && key != [32]byte{} && status["available"] == true {
+			if _, err := d.sharedProfileScope(ctx, owner, name, key); err != nil {
+				status["profiles_available"] = false
+				status["profiles_reason"] = err.Error()
+			}
 		}
 	}
 	d.watchDebugOwner(req.Session, owner, existing, previousOwner, d.removeBinding)
@@ -395,7 +474,14 @@ func debugTools(clusterServer, profiles bool) []*mcp.Tool {
 }
 
 func mountDebugTools(server *toolRegistration, clusterServer, profiles bool, call mcp.ToolHandler) {
+	// Reject malformed calls before a file binding, target probe or recovery.
+	checked := func(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		if err := validateDebugArguments(req.Params.Name, req.Params.Arguments, clusterServer); err != nil {
+			return fileDebugResult(nil, err)
+		}
+		return call(ctx, req)
+	}
 	for _, tool := range debugTools(clusterServer, profiles) {
-		server.AddTool(tool, call)
+		server.AddTool(tool, checked)
 	}
 }

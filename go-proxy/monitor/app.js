@@ -402,6 +402,10 @@ function channels(d,p) {
       facts({'База':prev.base,'Конфигурация':prev.configuration,'Релиз':prev.release,'Платформа':prev.platform_version,
         'Версия EPF':prev.epf_version,'Хост клиента':prev.client_host,'IP клиента':prev.client_ips?.join(', ')}));
     if(c.transport==='rdp_dvc'){
+      if(c.debug_relay) result.append(facts({
+        'Отладка DVC':c.debug_relay==='negotiated'?'Согласована. Проверьте цель через debug_status':'Не согласована с текущей формой',
+        'Журнал замеров':c.debug_relay==='negotiated'?(c.debug_profiles?'Подключён':'Недоступен'):undefined
+      }));
       result.append(facts({'База':c.base,'Конфигурация':c.configuration,'Релиз':c.release,'Платформа':c.platform_version,
         'Версия EPF':c.epf_version,'Хост клиента':c.client_host,'IP клиента':c.client_ips?.join(', ')}));
       result.append(facts({'Версия прокси':proxyBuild(d),'Регистрация DVC · UTC':date(c.registered_at),'Длительность':duration(c.connected_seconds)}),dvcFacts(c),small('Привязка сохраняется после разрыва RDP. Для выдачи новой команды дождитесь готовности 1С.'));

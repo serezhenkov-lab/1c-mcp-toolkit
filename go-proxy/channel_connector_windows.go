@@ -85,6 +85,7 @@ type sseBinding struct {
 	lifetime       context.Context
 	session        *mcp.ServerSession // assigned before ready permits the first POST
 	profileKey     string
+	invalidKey     bool
 }
 
 func channelAdapterHandler(get func(*http.Request) *mcp.Server, binding *dvcRoute, local bool) http.Handler {
@@ -180,6 +181,9 @@ func channelAdapterHandler(get func(*http.Request) *mcp.Server, binding *dvcRout
 		// for the normal profile check, never an identity from the client.
 		if keys := req.Header.Values(profileKeyHeader); len(keys) == 1 && len(keys[0]) >= 32 {
 			stream.profileKey = keys[0]
+		} else if len(keys) != 0 {
+			// A malformed credential is never a request for keyless history.
+			stream.invalidKey = true
 		}
 		sessions.Store(id, sseSession{stream, tr, ready})
 		defer sessions.Delete(id)

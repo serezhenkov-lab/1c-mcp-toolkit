@@ -11,7 +11,8 @@
 namespace mcp::dvc {
 enum Kind : unsigned char {
     Hello=1, Welcome, Resume, State, Synced, Ready, Request, Result,
-    Ack, Ping, Pong, Error, Close, Closed, Progress, Bound, Reconciled=17
+    Ack, Ping, Pong, Error, Close, Closed, Progress, Bound, Reconciled=17,
+    DebugRequest, DebugResponse
 };
 constexpr unsigned fragment=16384, maxRequest=1<<20, maxResult=4<<20;
 struct Disconnected { DWORD error; };
@@ -130,6 +131,7 @@ inline void put(std::string& out,uint32_t v) {
 }
 
 struct Wire {
+    bool debugRelay=false;
     uint32_t incoming=0, outgoing=0, total=0;
     unsigned char kind=0;
     std::string stream, partial;
@@ -137,7 +139,8 @@ struct Wire {
 
     template<class Sink>
     void send(Sink& channel,Kind type,const std::string& json) {
-        check(!json.empty() && json.size()<=(type==Result?maxResult+4096:fragment) && ++outgoing);
+        const auto limit=type==DebugResponse?maxResult:(type==Result?maxResult+4096:fragment);
+        check(!json.empty() && json.size()<=limit && ++outgoing);
         auto until=GetTickCount64()+30000;
         for(unsigned offset=0;offset<json.size();offset+=fragment) {
             unsigned size=std::min(fragment,unsigned(json.size())-offset);
@@ -159,9 +162,9 @@ struct Wire {
             auto h=stream.data();
             unsigned char k=h[5];
             unsigned t=word(h+12),off=word(h+16),n=word(h+20);
-            check(!memcmp(h,"MCPD\1",5) && k>=1 && k<=Reconciled && !h[6] && !h[7]);
+            check(!memcmp(h,"MCPD\1",5) && k>=1 && k<=(debugRelay?DebugRequest:Reconciled) && !h[6] && !h[7]);
             check(incoming!=UINT32_MAX && word(h+8)==incoming+1 &&
-                  t<=(k==Request?maxRequest:fragment) && off==partial.size() && off<t &&
+                  t<=(k==DebugRequest?400u*1024:(k==Request?maxRequest:fragment)) && off==partial.size() && off<t &&
                   n==std::min(fragment,t-off) && (!off || (k==kind && t==total)),"bad_fragment");
             if(stream.size()<24+n) return false;
             kind=k;

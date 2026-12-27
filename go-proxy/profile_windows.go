@@ -53,40 +53,71 @@ func profileKey(extra *mcp.RequestExtra) [32]byte {
 
 // Neither the low-level SDK AddTool nor the native HTTP bridge validates the
 // advertised input schema. Compile the very same definitions for both paths.
-var profileValidators = sync.OnceValues(func() (map[string]*jsonschema.Resolved, error) {
-	validators := map[string]*jsonschema.Resolved{}
-	for _, tool := range append(measureTools(), profileTools()...) {
-		b, err := json.Marshal(tool.InputSchema)
-		if err != nil {
-			return nil, err
+func debugValidators(clusterServer bool) func() (map[string]*jsonschema.Resolved, error) {
+	return sync.OnceValues(func() (map[string]*jsonschema.Resolved, error) {
+		validators := map[string]*jsonschema.Resolved{}
+		for _, tool := range debugTools(clusterServer, true) {
+			b, err := json.Marshal(tool.InputSchema)
+			if err != nil {
+				return nil, err
+			}
+			var schema jsonschema.Schema
+			if err := json.Unmarshal(b, &schema); err != nil {
+				return nil, err
+			}
+			// jsonschema-go treats format as an annotation. In particular,
+			// an explicit empty measurement_id must not mean "current".
+			for _, field := range schema.Properties {
+				if field.Format == "uuid" && field.Pattern == "" {
+					field.Pattern = `(?i)^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$`
+				}
+			}
+			validators[tool.Name], err = schema.Resolve(nil)
+			if err != nil {
+				return nil, err
+			}
 		}
-		var schema jsonschema.Schema
-		if err := json.Unmarshal(b, &schema); err != nil {
-			return nil, err
-		}
-		validators[tool.Name], err = schema.Resolve(nil)
-		if err != nil {
-			return nil, err
-		}
+		return validators, nil
+	})
+}
+
+var localDebugValidators = debugValidators(false)
+var clusterDebugValidators = debugValidators(true)
+
+func validateDebugArguments(name string, raw json.RawMessage, clusterServer bool) error {
+	resolve := localDebugValidators
+	if clusterServer {
+		resolve = clusterDebugValidators
 	}
-	return validators, nil
-})
+	validators, err := resolve()
+	if err != nil {
+		return err
+	}
+	if len(raw) == 0 {
+		raw = json.RawMessage("{}")
+	}
+	var args any
+	if validators[name] == nil || json.Unmarshal(raw, &args) != nil || validators[name].Validate(args) != nil {
+		if strings.HasPrefix(name, "debug_measure_") {
+			return errors.New("invalid measurement command or arguments")
+		}
+		return errors.New("invalid debug command or arguments")
+	}
+	return nil
+}
 
 func (d *localDebugger) callBound(ctx context.Context, owner string, number int, channel, name string, raw json.RawMessage, extra *mcp.RequestExtra) (any, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
+	// The native HTTP adapter enters here without the MCP registration
+	// wrapper. Validate before debug_detach can finish an active profile.
+	if err := validateDebugArguments(name, raw, d.client.clusterServer); err != nil {
+		return nil, err
+	}
 	if strings.HasPrefix(name, "debug_measure_") {
-		validators, err := profileValidators()
-		if err != nil {
-			return nil, err
-		}
 		if len(raw) == 0 {
 			raw = json.RawMessage("{}")
-		}
-		var args any
-		if validators[name] == nil || json.Unmarshal(raw, &args) != nil || validators[name].Validate(args) != nil {
-			return nil, errors.New("invalid measurement command or arguments")
 		}
 		return d.profileCall(ctx, owner, number, channel, name, raw, extra)
 	}
@@ -130,13 +161,30 @@ func (d *localDebugger) finalize(m *measurement, reason string) (object, error) 
 	d.cancelTimer()
 	ctx, cancel := context.WithTimeout(context.Background(), 16*time.Second)
 	defer cancel()
-	_, err := d.session.stopMeasure(ctx)
-	if err != nil && m.active && reason == "manual" {
+	guard := d.transfer
+	if guard == nil {
+		guard = d.parked
+	}
+	var err error
+	if guard != nil && m.active && !guard.targetsMatch(ctx, d.session) {
+		// Never send a stop or a detach to a replacement target.
+		err = errors.New("measurement target unavailable or changed")
+		d.session = nil
+	} else {
+		_, err = d.session.stopMeasure(ctx)
+	}
+	if err != nil && m.active && reason == "manual" && guard == nil {
 		// Keep the deadline alive while stop acknowledgement is uncertain.
 		d.schedule(m)
 		return nil, err
 	}
+	defer d.endTransfer()
 	if err != nil {
+		if guard != nil && m.active {
+			// A lost stop reply is not permission to stop the session again.
+			m.active = false
+			d.session = nil
+		}
 		m.problem = "stop or delivery unconfirmed: " + err.Error()
 		m.meta.Collection = "unknown"
 	}
@@ -242,10 +290,16 @@ func (d *localDebugger) profileCall(ctx context.Context, owner string, number in
 		return compareProfiles(before, after, a.Offset, a.Limit)
 	case "debug_measure_recover":
 		key := profileKey(extra)
+		if d.session == nil {
+			return d.reclaimMeasurement(ctx, owner, channel, a.ID, key)
+		}
 		// The timeout callback may still be waiting for d.mu at the deadline.
 		if current == nil || !current.active || a.ID != current.id || key == [32]byte{} ||
 			subtle.ConstantTimeCompare(key[:], d.recovery[:]) != 1 || !time.Now().Before(current.meta.Deadline) {
-			return nil, errors.New("active measurement unavailable or recovery not authorized")
+			return nil, errProfileRecovery
+		}
+		if d.transfer != nil && (!d.transfer.targetsMatch(ctx, d.session) || !time.Now().Before(current.meta.Deadline)) {
+			return nil, errProfileRecovery
 		}
 		d.owner = owner
 		return current.meta, nil
@@ -272,8 +326,13 @@ func (d *localDebugger) profileCall(ctx context.Context, owner string, number in
 				return nil, errors.New("debug target did not report a valid session and infobase")
 			}
 		}
+		key := profileKey(extra)
+		if err := d.beginTransfer(channel, key); err != nil {
+			return nil, err
+		}
 		v, err := d.callMeasure(ctx, owner, number, name, raw)
 		if err != nil {
+			d.endTransfer()
 			if current == nil && d.session.measure != nil {
 				d.release()
 			}
@@ -282,10 +341,12 @@ func (d *localDebugger) profileCall(ctx context.Context, owner string, number in
 		m := d.session.measure
 		now := time.Now().UTC()
 		m.meta = profileMeta{ID: m.id, Scenario: strings.TrimSpace(a.Scenario), Base: d.session.target.BaseID, Started: now, Deadline: now.Add(time.Duration(a.Timeout) * time.Second), Reason: "active", Collection: "recording", Partial: true}
-		d.recovery = profileKey(extra)
+		d.recovery = key
 		d.profileChannel = channel
-		m.checkpoint = func() error { return d.profiles.save(channel, m) }
+		store := d.profiles
+		m.checkpoint = func() error { return store.save(channel, m) }
 		if err := m.checkpoint(); err != nil {
+			d.endTransfer()
 			d.release()
 			return nil, fmt.Errorf("cannot persist profile start: %w", err)
 		}

@@ -8,6 +8,7 @@ inline const Json allowedTools={"execute_query","get_metadata","execute_code"};
 inline const Json formTools={"execute_query","get_metadata","execute_code","get_event_log",
     "get_object_by_link","get_link_of_object","find_references_to_object",
     "get_access_rights","get_bsl_syntax_help","get_screenshot"};
+inline const Json controlTools={"set_approval_mode","restart_1c_session","close_1c_session"};
 
 // The DLL may be newer than the form. Only the form can opt into the
 // extended dispatcher. Strip the local marker before sending diagnostics.
@@ -18,10 +19,51 @@ inline bool takeFormFlag(Json& report,const char* name) {
     return enabled;
 }
 
-struct Features {
-    bool monitor=false, versions=false, closeAck=false, shortResult=false, recovery=false, formReads=false, directCode=false;
+inline Json takeControls(Json& report) {
+    auto enabled=Json::array();
+    for(const auto& name:controlTools)
+        if(takeFormFlag(report,(name.get<std::string>()+"_v1").c_str())) enabled.push_back(name);
+    return enabled;
+}
 
-    static Json offer(bool hasReport,bool extended=false,bool direct=false) {
+inline Json withControls(Json tools,const Json& controls) {
+    for(const auto& name:controls) tools.push_back(name);
+    return tools;
+}
+
+inline bool isExit(const Json& name) {
+    return name=="restart_1c_session" || name=="close_1c_session";
+}
+
+inline void validateControl(const Json& name,const Json& args) {
+    if(isExit(name)) check(args.is_object() && args.empty(),"invalid_job");
+    if(name=="set_approval_mode")
+        check(args.is_object() && args.size()==1 && args.contains("mode") &&
+              (args.at("mode")=="deny" || args.at("mode")=="ask" || args.at("mode")=="session_allow"),"invalid_job");
+}
+
+inline Json takeDebugEndpoint(Json& report) {
+    if(!report.is_object() || !report.contains("debug_relay_v1")) return nullptr;
+    auto endpoint=std::move(report["debug_relay_v1"]);
+    report.erase("debug_relay_v1");
+    if(!endpoint.is_object()) return nullptr;
+    if(endpoint.contains("instance")) {
+        if(endpoint.size()!=3 || !endpoint.at("instance").is_string() ||
+           !validUuid(endpoint.at("instance"))) return nullptr;
+    } else if(endpoint.size()!=2) return nullptr;
+    for(auto name:{"port","number"}) {
+        if(!endpoint.contains(name) || !endpoint.at(name).is_number_integer() ||
+           endpoint.at(name)<1 || endpoint.at(name)>2147483647) return nullptr;
+    }
+    return endpoint.at("port")<=65535?endpoint:Json(nullptr);
+}
+
+struct Features {
+    bool debugRelay=false;
+    bool monitor=false, versions=false, closeAck=false, shortResult=false, recovery=false, formReads=false, directCode=false;
+    Json controls=Json::array();
+
+    static Json offer(bool hasReport,bool extended=false,bool direct=false,const Json& controls=Json::array(),bool debug=false) {
         auto caps=capabilities;
         if(hasReport) {
             caps.push_back("monitor_details");
@@ -32,10 +74,12 @@ struct Features {
         caps.push_back("recovery_v1");
         if(extended) caps.push_back("form_reads_v1");
         if(direct) caps.push_back("direct_code_v1");
+        for(const auto& name:controls) caps.push_back(name.get<std::string>()+"_v1");
+        if(debug) caps.push_back("debug_relay_v1");
         return caps;
     }
 
-    static Features select(const Json& caps,bool hasReport,bool extended=false,bool direct=false) {
+    static Features select(const Json& caps,bool hasReport,bool extended=false,bool direct=false,const Json& controls=Json::array(),bool debug=false) {
         check(caps.is_array());
         Features f;
         auto expected=capabilities;
@@ -51,13 +95,19 @@ struct Features {
         f.recovery=take("recovery_v1");
         f.formReads=extended && take("form_reads_v1");
         f.directCode=direct && take("direct_code_v1");
+        for(const auto& name:controls) {
+            if(!take((name.get<std::string>()+"_v1").c_str())) continue;
+            check(!isExit(name) || (f.closeAck && f.recovery));
+            f.controls.push_back(name);
+        }
+        f.debugRelay=debug && take("debug_relay_v1");
         check(caps==expected);
         return f;
     }
 
     bool acceptsTools(const Json& tools) const {
-        return formReads ? tools==formTools :
-            (tools==allowedTools || (!directCode && tools==readTools));
+        return formReads ? tools==withControls(formTools,controls) :
+            (tools==withControls(allowedTools,controls) || (!directCode && tools==withControls(readTools,controls)));
     }
 
     void addDetails(Json& bound,const Json& report) const {
@@ -124,6 +174,24 @@ inline void acknowledge(Json& state,const Json& receipt,const Json& ack) {
     state.erase("pending");
     state.erase("body");
     state.erase("short_body");
+}
+
+// Only an exit prepared on this live link can become actionable. A replay
+// acknowledges the original response but must never authorize its execution.
+template<class Profile>
+std::string persistAck(Profile& profile,const Json& receipt,const Json& ack,const std::string& action) {
+    auto& state=profile.data;
+    std::string saved;
+    if(!action.empty() && isExit(action) && receipt.at("origin")==receipt.at("generation") &&
+       state.contains("body") && !state.contains("short_body")) {
+        auto reply=parse(state.at("body").get_ref<const std::string&>());
+        if(reply.at("id")==receipt.at("operation_id") && reply.at("success")==true &&
+           reply["session_action"]==action && reply["action_status"]=="accepted" &&
+           reply["action_outcome"]=="unknown") saved=receipt.at("operation_id");
+    }
+    acknowledge(state,receipt,ack);
+    profile.save();
+    return saved;
 }
 
 // Snapshot once per worker, not once per link. A live form may still return a

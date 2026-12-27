@@ -1,8 +1,91 @@
 #include "dvc.h"
 #include "dvc_result.h"
+#include "dvc_debug_ui.h"
+#include <functional>
+#include <future>
 
 namespace mcp {
 using namespace dvc;
+
+Json ContactLocalDBGS(int port,const Json& request);
+
+// Keep HTTP work off the form thread and the wire pump. Futures belong to
+// one connection. A late reply cannot reach the next generation.
+class DebugRelay {
+    DebugUI ui;
+    int endpoint=0;
+    std::vector<std::future<std::string>> pending;
+#ifdef MCPHTTPTRANSPORT_DVC_TEST
+    friend void disconnectDuringDebug(std::future<std::string>,std::function<void()>);
+#endif
+public:
+    ~DebugRelay() {
+        // Join before inspecting ownership, including a late attach response.
+        // A forced drop has already revoked the form queue in run().
+        pending.clear();
+        try {
+            auto cleanup=ui.cleanup();
+            if(endpoint && !cleanup.is_null()) ContactLocalDBGS(endpoint,cleanup);
+        } catch(...) {} // best effort if the local service is already gone
+    }
+
+    template<class Serve,class Revoke>
+    static void run(Serve serve,Revoke revoke) {
+        DebugRelay relay;
+        try { serve(relay); }
+        catch(...) {
+            // Destroying the last async future can wait for a long dbgs ping.
+            // Revoke form admission first, while this generation is still ours.
+            revoke();
+            throw;
+        }
+    }
+
+    void submit(int port,Json request) {
+        const bool retain=request.contains("retain");
+        check(request.size()==(retain?6:5) && validUuid(request.at("id")) &&
+              (!retain || (request.at("cmd")=="setMeasureMode" && request.at("retain")==true)) &&
+              request.at("cmd").is_string() && request.at("dbgui").is_string() &&
+              request.at("body").is_string() && pending.size()<3);
+        endpoint=port;
+        pending.push_back(std::async(std::launch::async,[this,port,m=std::move(request)] {
+            Json reply={{"generation",m.at("generation")},{"id",m.at("id")}};
+            try {
+                auto result=ContactLocalDBGS(port,m);
+                ui.observed(m,result);
+                if(result.contains("status")) {
+                    reply["status"]=result.at("status");
+                    reply["body"]=std::move(result.at("body"));
+                    auto encoded=reply.dump();
+                    if(encoded.size()<=maxResult) return encoded;
+                    reply["error"]="debug_response_too_large";
+                } else if(result.contains("error") && result.at("error")=="debug_response_too_large") {
+                    reply["error"]="debug_response_too_large";
+                } else reply["error"]="debug_service_unavailable";
+            } catch(...) { reply["error"]="debug_service_unavailable"; }
+            reply.erase("status");
+            reply.erase("body");
+            return reply.dump();
+        }));
+    }
+
+    void flush(Wire& wire,Channel& link) {
+        for(auto it=pending.begin();it!=pending.end();) {
+            if(it->wait_for(std::chrono::milliseconds(0))!=std::future_status::ready) {++it;continue;}
+            wire.send(link,DebugResponse,it->get());
+            it=pending.erase(it);
+        }
+    }
+};
+
+#ifdef MCPHTTPTRANSPORT_DVC_TEST
+void disconnectDuringDebug(std::future<std::string> ping,std::function<void()> revoke) {
+    DebugRelay::run([&](DebugRelay& relay) {
+        relay.pending.push_back(std::move(ping));
+        throw Disconnected{ERROR_BROKEN_PIPE};
+    },revoke);
+}
+#endif
 
 // The profile follows the logical database, never its current location.
 static std::string logicalDatabase(const std::string& value) {
@@ -51,7 +134,7 @@ void DvcTransport::CloseQueue() {
 
 std::string DvcTransport::TakeReply(bool disconnected,bool& shortened) {
     std::lock_guard<std::mutex> lock(mutex_);
-    ExpireCode(disconnected);
+    Expire(disconnected);
     shortened=std::exchange(shortQueued_,false);
     return std::exchange(response_,{});
 }
@@ -65,7 +148,14 @@ std::string DvcTransport::Next() {
     std::lock_guard<std::mutex> lock(mutex_);
     if(std::exchange(invalidate_,false)) return ":permissions_reset";
     if(stop_) return std::exchange(status_,{});
-    ExpireCode(false);
+    Expire(false);
+    // A replacement client needs proof of registration before its first job.
+    // Never leave an old ready event behind that job.
+    if(status_==":ready") return std::exchange(status_,{});
+    if(phase_==Phase::ExitSaved) {
+        phase_=Phase::ExitTaken;
+        return ":exit_saved:"+id_;
+    }
     if(!job_.empty()) {
         if(GetTickCount64()<deadline_) return std::exchange(job_,{});
         job_.clear();
@@ -76,12 +166,13 @@ std::string DvcTransport::Next() {
 
 ReplyStatus DvcTransport::Reply(const std::string& id,std::string body,const std::string& outcome) {
     std::lock_guard<std::mutex> lock(mutex_);
-    if(stop_ || id.empty() || id_!=id || !job_.empty() || !response_.empty() || body.empty() || phase_==Phase::Finished)
+    if(stop_ || id.empty() || id_!=id || !job_.empty() || !response_.empty() || body.empty() ||
+       (phase_!=Phase::None && phase_!=Phase::Offered && phase_!=Phase::Awaiting && phase_!=Phase::Running))
         return ReplyStatus::Unavailable;
     const auto status=limitReply(id,body,shortAllowed_,outcome);
     shortQueued_=status==ReplyStatus::Short;
     response_=std::move(body);
-    phase_=Phase::Finished;
+    phase_=phase_==Phase::Running ? Phase::Replied : Phase::Finished;
     return status;
 }
 
@@ -89,8 +180,12 @@ ReplyStatus DvcTransport::Reply(const std::string& id,std::string body,const std
 // current form already took from the queue can advance to running.
 bool DvcTransport::Mark(const std::string& id,const std::string& state) {
     std::lock_guard<std::mutex> lock(mutex_);
-    if(stop_ || id.empty() || id!=id_ || !job_.empty() || !response_.empty() ||
-       GetTickCount64()>=deadline_ || (phase_!=Phase::Offered && phase_!=Phase::Awaiting)) return false;
+    if(stop_ || id.empty() || id!=id_ || !job_.empty() || !response_.empty() || GetTickCount64()>=deadline_) return false;
+    if(state=="commit_exit" && phase_==Phase::ExitTaken) {
+        phase_=Phase::ExitCommitted;
+        return true;
+    }
+    if(phase_!=Phase::Offered && phase_!=Phase::Awaiting) return false;
     if(state=="current") return phase_==Phase::Awaiting;
     if(state=="awaiting_approval" && phase_==Phase::Offered) {
         phase_=Phase::Awaiting;
@@ -102,14 +197,37 @@ bool DvcTransport::Mark(const std::string& id,const std::string& state) {
     return true;
 }
 
-void DvcTransport::ExpireCode(bool disconnected) {
-    if(disconnected) invalidate_=true;
-    if(phase_!=Phase::Offered && phase_!=Phase::Awaiting) return;
+void DvcTransport::Expire(bool disconnected) {
+    if(disconnected) {
+        invalidate_=true;
+        if(status_==":ready") status_.clear();
+        if(phase_==Phase::Replied) phase_=Phase::Finished;
+    }
     if(!disconnected && GetTickCount64()<deadline_) return;
+    if(phase_==Phase::ExitSaved || phase_==Phase::ExitTaken) {
+        phase_=Phase::Finished;
+        return;
+    }
+    if(phase_!=Phase::Offered && phase_!=Phase::Awaiting) return;
     phase_=Phase::Finished;
     job_.clear();
     response_=Json{{"success",false},{"id",id_},{"error","approval_stale"},
                    {"lifecycle_outcome","rejected"},{"rejection_reason","approval_stale"}}.dump();
+}
+
+// Synced follows the matching durable ACK. Do not send Ready while the form
+// is deciding whether to leave, even after it takes the one-shot notification.
+// The worker keeps servicing the wire, so a disconnect can revoke the grant.
+bool DvcTransport::HoldReady(const std::string& savedExit) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if(stop_ || phase_==Phase::ExitCommitted) return true;
+    if(!savedExit.empty() && id_==savedExit && GetTickCount64()<deadline_) {
+        if(phase_==Phase::Replied) phase_=Phase::ExitSaved;
+        if(phase_==Phase::ExitSaved || phase_==Phase::ExitTaken) return true;
+    }
+    id_.clear();
+    phase_=Phase::None;
+    return false;
 }
 
 namespace {
@@ -153,9 +271,14 @@ void DvcTransport::Run(std::string channel,std::string database,std::string user
             report=Json::parse(details,nullptr,false);
         const bool extended=takeFormFlag(report,"form_reads_v1");
         const bool direct=takeFormFlag(report,"direct_code_v1");
-        const auto offered=Features::offer(report.is_object(),extended,direct);
+        const auto controls=takeControls(report);
+        const auto endpoint=takeDebugEndpoint(report);
+        const auto offered=Features::offer(report.is_object(),extended,direct,controls,endpoint.is_object());
         const auto subject=principal(logicalDatabase(database),user);
-        const auto instance=uuid(),session=uuid();
+        // A form keeps its identity across HTTP/file/DVC. A fresh attempt
+        // and session are still required on every new transport.
+        const auto instance=endpoint.contains("instance")?endpoint.at("instance").get<std::string>():uuid();
+        const auto session=uuid();
         Record record("binding/"+subject+"/"+channel);
         auto& state=record.data;
         if(state.is_null()) {
@@ -179,18 +302,32 @@ void DvcTransport::Run(std::string channel,std::string database,std::string user
             try {
                 Channel link(stop_);
                 Wire wire;
+                DebugRelay::run([&](DebugRelay& relay) {
                 std::string generation,attempt=uuid();
-                bool ready=false, waiting=false, awaitingAck=false, awaitingReview=false;
+                bool ready=false, synced=false, waiting=false, awaitingAck=false, awaitingReview=false;
+                bool debugReady=false;
+                std::string exitAction,savedExit;
                 Features features;
                 Json receipt,gen,tools;
                 auto send=[&](Kind kind,const Json& data) { wire.send(link,kind,data.dump()); };
-                send(Hello,{{"minor",0},{"caps",offered},{"required",capabilities},{"tools",extended?formTools:allowedTools},
+                send(Hello,{{"minor",0},{"caps",offered},{"required",capabilities},{"tools",withControls(extended?formTools:allowedTools,controls)},
                             {"limits",limits},{"binding_id",binding},{"principal_id",subject},{"database_id",database},
                             {"channel",channel},{"session",session},{"instance",instance},{"attempt",attempt},
                             {"resume",state.at("proxy_id")!=""}});
                 auto opened=GetTickCount64();
                 while(!stop_) {
                     collect();
+                    relay.flush(wire,link);
+                    if(synced && !HoldReady(savedExit)) {
+                        savedExit.clear();
+                        send(Ready,gen);
+                        synced=false;
+                        ready=true;
+                        // Synced is a pulse. Debugging must remain available while
+                        // the form is busy in a BSL breakpoint and has no credit.
+                        debugReady=features.debugRelay;
+                        Status("ready");
+                    }
                     if(waiting) {
                         bool approval,running;
                         {
@@ -242,7 +379,8 @@ void DvcTransport::Run(std::string channel,std::string database,std::string user
                         check(kind==Welcome && m.size()==9 && m.at("binding_id")==binding && m.at("attempt")==attempt &&
                               m.at("minor")==0 && m.at("limits")==limits &&
                               m.at("required")==capabilities);
-                        features=Features::select(m.at("caps"),report.is_object(),extended,direct);
+                        features=Features::select(m.at("caps"),report.is_object(),extended,direct,controls,endpoint.is_object());
+                        wire.debugRelay=features.debugRelay;
                         check(features.acceptsTools(m.at("tools")));
                         missing.welcome(features.recovery);
                         if(state.contains("short_body") && !features.shortResult) throw Rejected{"reconciliation_required"};
@@ -258,26 +396,32 @@ void DvcTransport::Run(std::string channel,std::string database,std::string user
                         Json bound={{"binding_id",binding},{"proxy_id",state.at("proxy_id")},{"generation",generation}};
                         if(state.contains("pending")) bound["pending"]=state.at("pending");
                         features.addDetails(bound,report);
+                        if(features.debugRelay) bound["debug"]=endpoint;
                         send(Bound,bound);
                         retry=250;
                         continue;
                     }
                     check(m.at("generation")==generation);
                     switch(kind) {
+                    case DebugRequest:
+                        check(debugReady);
+                        relay.submit(endpoint.at("port").get<int>(),std::move(m));
+                        break;
                     case Ping:
                         check(m.size()==2 && validUuid(m.at("nonce")));
                         send(Pong,m);
                         break;
                     case Synced:
-                        check(m==gen && !ready && !state.contains("pending"));
-                        send(Ready,gen);
-                        ready=true;
-                        Status("ready");
+                        check(m==gen && !ready && !synced && !state.contains("pending"));
+                        synced=true;
                         break;
                     case Request: {
                         check(ready && !state.contains("pending"));
                         auto key=requestKey(m,generation,tools);
-                        const bool code=m.at("job").at("tool")=="execute_code";
+                        const auto& tool=m.at("job").at("tool");
+                        const bool code=tool=="execute_code";
+                        validateControl(tool,m.at("job").at("params"));
+                        exitAction=isExit(tool)?tool.get<std::string>():"";
                         if(code) {
                             const auto& args=m.at("job").at("params");
                             check(args.size()==2 && args.at("code").is_string() &&
@@ -295,7 +439,7 @@ void DvcTransport::Run(std::string channel,std::string database,std::string user
                         // Pin the capability to the issued job, even if the
                         // form returns while the connection is being replaced.
                         shortAllowed_=features.shortResult;
-                        phase_=code?Phase::Offered:Phase::None;
+                        phase_=(code || tool=="set_approval_mode" || !exitAction.empty())?Phase::Offered:Phase::None;
                         id_=key.at("operation_id");
                         job_=jobText(raw);
                         break;
@@ -319,16 +463,17 @@ void DvcTransport::Run(std::string channel,std::string database,std::string user
                     }
                     case Ack: {
                         check(awaitingAck,"reconciliation_required");
-                        acknowledge(state,receipt,m);
-                        record.save();
+                        savedExit=persistAck(record,receipt,m,exitAction);
+                        exitAction.clear();
                         awaitingAck=false;
-                        std::lock_guard<std::mutex> lock(mutex_);
-                        id_.clear();
-                        phase_=Phase::None;
                         break;
                     }
                     case Close:
                         check(m==gen);
+                        {
+                            std::lock_guard<std::mutex> lock(mutex_);
+                            Expire(true);
+                        }
                         send(Closed,gen);
                         throw Disconnected{ERROR_BROKEN_PIPE};
                     default: throw Rejected{"protocol_error"};
@@ -336,8 +481,14 @@ void DvcTransport::Run(std::string channel,std::string database,std::string user
                 }
                 if(!generation.empty() && !waiting && !awaitingAck && !state.contains("pending"))
                     closed_=closeSession(link,wire,gen,features.closeAck);
+                },[&]{collect(true);});
             } catch(const Disconnected& d) {
-                collect(true);
+                {
+                    std::lock_guard<std::mutex> lock(mutex_);
+                    // A consumed grant is terminal, even if the form has not
+                    // yet called Stop. Never attach a replacement generation.
+                    if(phase_==Phase::ExitCommitted) return;
+                }
                 Status("disconnected_"+std::to_string(d.error));
                 for(unsigned elapsed=0;elapsed<retry && !stop_;elapsed+=50) {
                     collect();

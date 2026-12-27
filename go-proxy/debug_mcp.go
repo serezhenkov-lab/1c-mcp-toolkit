@@ -30,6 +30,9 @@ type localDebugger struct {
 	timer          *time.Timer
 	recovery       [32]byte
 	onTimeout      func()
+	transferRoute  func() (profileRoute, bool)
+	transfer       *profileTransfer
+	parked         *profileTransfer
 }
 
 const (
@@ -390,6 +393,10 @@ func (d *localDebugger) release() {
 func (d *localDebugger) close() {
 	d.mu.Lock()
 	defer d.mu.Unlock()
+	if d.parkMeasurement() {
+		d.client.http.CloseIdleConnections()
+		return
+	}
 	d.finishProfile("shutdown")
 	d.release()
 	d.client.http.CloseIdleConnections()

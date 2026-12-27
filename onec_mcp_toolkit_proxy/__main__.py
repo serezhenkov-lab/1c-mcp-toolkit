@@ -9,7 +9,7 @@ from .config import settings
 def main():
     uvicorn.run(
         "onec_mcp_toolkit_proxy.server:app",
-        host="127.0.0.1" if os.getenv("FILE_BRIDGE_ROOT") else "0.0.0.0",
+        host="127.0.0.1" if os.getenv("FILE_BRIDGE_ROOT") or os.getenv("TOOLKIT_GO_DEBUG_CHANNELS") else "0.0.0.0",
         port=settings.port,
         log_level=settings.log_level.lower(),
         reload=settings.debug,

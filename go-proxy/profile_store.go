@@ -11,14 +11,18 @@ import (
 	"io"
 	"log"
 	"path/filepath"
+	"sync"
+	"sync/atomic"
 	"time"
 )
 
 // The operations journal holds the exclusive directory lock for the proxy lifetime.
 // Use a separate file, connection and quota so profile pressure never evicts operations.
 type profileStore struct {
-	db  *sql.DB
-	now func() time.Time
+	db        *sql.DB
+	now       func() time.Time
+	transfers sync.Map // exact channel name -> *profileTransfer
+	closing   atomic.Bool
 }
 
 const profileRetention = 7 * 24 * time.Hour
@@ -50,7 +54,7 @@ func openProfiles(dir string, now func() time.Time) (*profileStore, error) {
 		return nil, err
 	}
 	db.SetMaxOpenConns(1)
-	p := &profileStore{db, now}
+	p := &profileStore{db: db, now: now}
 	_, err = db.Exec(`PRAGMA synchronous=FULL; PRAGMA journal_mode=DELETE; PRAGMA max_page_count=131072;
  CREATE TABLE IF NOT EXISTS measurements(
  channel TEXT NOT NULL,id TEXT NOT NULL,started INTEGER NOT NULL,finished INTEGER,
@@ -72,6 +76,7 @@ func (p *profileStore) prune() error {
 func (p *profileStore) maintain(ctx context.Context) {
 	tick := time.NewTicker(time.Hour)
 	defer tick.Stop()
+	defer p.closeTransfers()
 	for {
 		if err := p.prune(); err != nil {
 			log.Printf("profile cleanup: %v", err)

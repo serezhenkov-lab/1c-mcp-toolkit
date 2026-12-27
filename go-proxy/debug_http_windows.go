@@ -128,6 +128,14 @@ func (r *channelRegistry) negotiateHTTPDebug(b channelBinding, instance, receipt
 	d.client = newDBGSClient(cfg.Port)
 	d.client.checkClient = d.pinClient
 	d.profiles = r.cfg.fileProfiles
+	if cfg.ShareFileProfiles && r.cfg.debugFile || r.cfg.DebugDVCChannels[l.name].ShareLocalProfiles {
+		d.transferRoute = func() (profileRoute, bool) {
+			l.mutex.Lock()
+			defer l.mutex.Unlock()
+			return profileRoute{channel: l.name, lease: d.lease, config: d.config, number: d.number, client: d.targetID, session: d.sessionID},
+				d.validLocked() && d.freshLocked() && d.targetID != uuid.Nil && d.sessionID != uuid.Nil
+		}
+	}
 	l.httpDebug = d
 	delete(r.servers, b.name)
 	r.wg.Add(1)
@@ -156,6 +164,8 @@ func (d *httpDebugger) pinClient(t dbgsTarget) error {
 	return nil
 }
 
+// Keep the journal key byte-for-byte compatible with existing HTTP history.
+// Only an independently verified file target with a private key can reuse it.
 func (cfg httpDebugConfig) profileScope(channel string, target, session uuid.UUID, owner string, key [32]byte) string {
 	identity := "session:" + owner
 	if key != [32]byte{} {
@@ -188,9 +198,18 @@ func (d *httpDebugger) call(ctx context.Context, req *mcp.CallToolRequest) (*mcp
 	if !valid || !fresh && (d.session == nil || d.owner != owner || !debugCleanupAllowed(name)) {
 		return fileDebugResult(nil, errors.New("stale form registration"))
 	}
+	if name == "debug_attach" && d.profiles.hasTransfer(d.lane.name) {
+		return fileDebugResult(nil, errors.New("recover the active measurement first"))
+	}
 	scope := ""
 	if strings.HasPrefix(name, "debug_measure_") {
-		if d.session == nil {
+		if d.session == nil && d.transferRoute != nil && d.profiles.hasTransfer(d.lane.name) {
+			route := profileRoute{channel: d.lane.name, lease: d.lease, config: d.config, number: d.number}
+			target, ok := d.profiles.pendingClient(ctx, route, profileKey(extra))
+			if !ok || d.pinClient(target) != nil {
+				return fileDebugResult(nil, errProfileRecovery)
+			}
+		} else if d.session == nil {
 			// History also requires proof of the target in this registration.
 			status := d.embeddedStatus(ctx, owner, d.number, debugTargetOptions{})
 			if status["available"] != true {
@@ -200,7 +219,13 @@ func (d *httpDebugger) call(ctx context.Context, req *mcp.CallToolRequest) (*mcp
 		scope = d.config.profileScope(d.lane.name, d.targetID, d.sessionID, owner, profileKey(extra))
 	}
 	existing, previousOwner := d.session, d.owner
-	value, err := d.callBound(ctx, owner, d.number, scope, name, req.Params.Arguments, extra)
+	var value any
+	if name == "debug_status" && d.session == nil && d.transferRoute != nil && d.profiles.hasTransfer(d.lane.name) {
+		route := profileRoute{channel: d.lane.name, lease: d.lease, config: d.config, number: d.number}
+		value = d.profiles.pendingStatus(ctx, route, profileKey(extra), req.Params.Arguments, d.pinClient)
+	} else {
+		value, err = d.callBound(ctx, owner, d.number, scope, name, req.Params.Arguments, extra)
+	}
 	d.watchDebugOwner(req.Session, owner, existing, previousOwner, nil)
 	if status, ok := value.(object); ok && name == "debug_status" && d.profiles == nil {
 		status["profiles_available"] = false

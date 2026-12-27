@@ -59,6 +59,17 @@ func (l *lane) readinessLocked(row object, now time.Time) {
 // Only a signal from this session's executor proves a contact with the form.
 func (r *dvcRoute) readinessLocked(row object, now time.Time) {
 	var form time.Time
+	// Report protocol support, never claim that a dbgs target is live.
+	// Only debug_status may probe it with the caller's authority.
+	if r.h != nil {
+		if _, configured := r.h.debugConfig[r.name]; configured {
+			row["debug_relay"] = "not_negotiated"
+			if s := r.active; s != nil && s.formServer != nil && s.debug != nil && !r.resetting {
+				row["debug_relay"] = "negotiated"
+				row["debug_profiles"] = s.debug.profiles != nil
+			}
+		}
+	}
 	if r.active != nil {
 		form = r.active.formSeen
 	}

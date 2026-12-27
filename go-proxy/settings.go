@@ -70,6 +70,7 @@ type settings struct {
 	Port                          int                        `json:"port"`
 	Channels                      []string                   `json:"channels"`
 	DebugHTTPChannels             map[string]httpDebugConfig `json:"debug_http_channels,omitempty"`
+	DebugDVCChannels              map[string]dvcDebugConfig  `json:"debug_dvc_channels,omitempty"`
 	DebugFileChannels             []string                   `json:"debug_file_channels,omitempty"`
 	DebugFileAliases              map[string]string          `json:"debug_file_aliases,omitempty"`
 	DebugFileEndpoints            map[string]string          `json:"debug_file_endpoints,omitempty"`
@@ -201,6 +202,9 @@ func readSettings() (settings, error) {
 		seen[normalized] = true
 	}
 	if err := cfg.validateDebugHTTPChannels(); err != nil {
+		return cfg, err
+	}
+	if err := cfg.validateDebugDVCChannels(); err != nil {
 		return cfg, err
 	}
 	if err := cfg.validateDebugFileChannels(); err != nil {

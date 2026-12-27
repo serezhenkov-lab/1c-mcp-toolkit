@@ -16,6 +16,7 @@ from starlette.responses import PlainTextResponse
 import logging
 
 from .channel_registry import channel_registry, ChannelRegistry, DEFAULT_CHANNEL, CHANNEL_ID_PATTERN
+from .go_debug import gateway
 
 logger = logging.getLogger(__name__)
 
@@ -73,6 +74,30 @@ class ChannelMiddleware:
             # New session or first request - use channel from query
             effective_channel = query_channel
         
+        if gateway.bindings:
+            if not is_mcp and any(gateway.reserved(ChannelRegistry.validate_channel_id(value))
+                                  for value in request.query_params.getlist("channel")):
+                # Legacy handlers use the last query value, parse_qs above
+                # uses the first. Never permit a second consumer under either.
+                await PlainTextResponse("Channel unavailable", status_code=404)(scope, receive, send)
+                return
+            sid = request_session_id
+            if scope.get("path", "").rstrip("/") == "/mcp/message":
+                # The SSE transport accepts different UUID spellings. Only the
+                # canonical ID issued by this proxy may select a protected lane.
+                sid = params.get("session_id", [""])[0]
+                if (request_session_id or len(params.get("session_id", [])) != 1
+                        or len(sid) != 32 or not channel_registry.has_session(sid)):
+                    await PlainTextResponse("Invalid session", status_code=404)(scope, receive, send)
+                    return
+                effective_channel = channel_registry.get_channel(sid)
+            if (len(request.headers.getlist(MCP_SESSION_ID_HEADER)) > 1
+                    or ("channel" in params and query_channel != effective_channel
+                        and (query_channel in gateway.bindings or effective_channel in gateway.bindings))
+                    or not gateway.authorize(scope, request, effective_channel, sid)):
+                await PlainTextResponse("Channel unavailable", status_code=404)(scope, receive, send)
+                return
+
         # Save effective channel in scope for access in handlers
         scope["channel"] = effective_channel
         
@@ -89,6 +114,7 @@ class ChannelMiddleware:
                 # The transport has accepted termination. Do not retain the
                 # channel binding, even if sending the response disconnects.
                 channel_registry.unregister(request_session_id)
+                await gateway.close(request_session_id)
             if message["type"] == "http.response.start" and is_new_session:
                 # Register ONLY for new sessions
                 headers = dict(message.get("headers", []))

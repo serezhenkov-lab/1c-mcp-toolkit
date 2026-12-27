@@ -25,6 +25,8 @@ import (
 // DVC has its own protected MCP handlers. A legacy poll, host or file
 // registration must never obtain a pointer to a DVC queue or journal.
 type dvcHub struct {
+	debugConfig map[string]dvcDebugConfig
+	profiles    *profileStore
 	discovery   []string // immutable MCP scope, independent of monitor visibility
 	removed     map[string]bool
 	owners      *channelOwners
@@ -61,6 +63,7 @@ type dvcRoute struct {
 	lastConnection         lastConnection
 }
 type dvcSession struct {
+	debug         *dvcDebugger
 	recovery      bool
 	reviewedKey   *dvcKey
 	ackID         string
@@ -133,6 +136,18 @@ var dvcName = regexp.MustCompile("^[A-Za-z0-9_-]{1,64}$")
 const dvcFormReadsCap = "form_reads_v1"
 const dvcDirectCodeCap = "direct_code_v1"
 
+// Unlike the read bundle each control is independently optional. The
+// capability also commits both endpoints to the v1 admission/receipt rules.
+var dvcControls = []string{"set_approval_mode", "restart_1c_session", "close_1c_session"}
+
+func dvcExit(name string) bool {
+	return name == "restart_1c_session" || name == "close_1c_session"
+}
+
+func validDVCMode(mode any) bool {
+	return mode == "ask" || mode == "deny" || mode == "session_allow"
+}
+
 var dvcFormReads = []string{
 	"get_event_log", "get_object_by_link", "get_link_of_object", "find_references_to_object",
 	"get_access_rights", "get_bsl_syntax_help", "get_screenshot",
@@ -183,7 +198,9 @@ func (m *dvcHello) negotiate(index map[string]*definition) string {
 	extended := slices.Contains(m.Caps, dvcFormReadsCap) &&
 		!slices.ContainsFunc(dvcFormReads, func(name string) bool { return index[name] == nil })
 	m.Tools = slices.DeleteFunc(m.Tools, func(v string) bool {
-		return v != "execute_query" && v != "get_metadata" && v != "execute_code" && !(extended && slices.Contains(dvcFormReads, v))
+		return v != "execute_query" && v != "get_metadata" && v != "execute_code" && !(extended && slices.Contains(dvcFormReads, v)) &&
+			!(slices.Contains(dvcControls, v) && slices.Contains(m.Caps, v+"_v1") && index[v] != nil &&
+				(!dvcExit(v) || slices.Contains(m.Caps, "close_ack") && slices.Contains(m.Caps, "recovery_v1")))
 	})
 	if len(m.Tools) == 0 {
 		return "tool_unavailable"
@@ -261,6 +278,7 @@ func openDVC(cfg settings, router *sync.Mutex, lanes map[string]*lane, r *channe
 	j.interval = time.Duration(cfg.JournalCleanupInterval)
 	j.dvc = true
 	h := &dvcHub{discovery: slices.Clone(cfg.DiscoveryChannels), router: router, lanes: lanes, registry: r, index: index, routes: map[string]*dvcRoute{}, j: j}
+	h.debugConfig, h.profiles = cfg.DebugDVCChannels, cfg.fileProfiles
 	h.removed = cfg.removedChannels
 	if r != nil {
 		h.owners = &r.owners
@@ -640,6 +658,9 @@ func (s *dvcSession) release() {
 	}
 	close(s.stopped)
 	r.mu.Unlock()
+	if s.debug != nil {
+		s.debug.close()
+	}
 }
 func dvcFailure(code string) string {
 	switch code {
@@ -707,6 +728,16 @@ func (h *dvcHub) serve(ctx context.Context, p dvcStream) {
 	if s.directCode {
 		caps = append(slices.Clone(caps), dvcDirectCodeCap)
 	}
+	for _, name := range dvcControls {
+		if slices.Contains(s.tools, name) {
+			caps = append(slices.Clone(caps), name+"_v1")
+		}
+	}
+	debugConfig, allowDebug := h.debugConfig[m.Channel]
+	allowDebug = allowDebug && debugConfig.DatabaseID == s.route.db && debugConfig.Binding == m.Binding && slices.Contains(m.Caps, dvcDebugCap)
+	if allowDebug {
+		caps = append(slices.Clone(caps), dvcDebugCap)
+	}
 	if w.send(dWelcome, object{"generation": s.gen, "binding_id": m.Binding, "attempt": m.Attempt, "proxy_id": h.proxy,
 		"minor": 0, "caps": caps, "required": dvcCaps, "tools": s.tools, "limits": m.Limits}) != nil {
 		return
@@ -716,6 +747,7 @@ func (h *dvcHub) serve(ctx context.Context, p dvcStream) {
 	var bound struct {
 		dvcMessage
 		Details json.RawMessage `json:"details"`
+		Debug   json.RawMessage `json:"debug"`
 	}
 	if err != nil || kind != dBound || !dvcShape(kind, raw) || dvcDecode(raw, &bound) != nil || bound.Binding != m.Binding || bound.Proxy != h.proxy || bound.Generation != s.gen || (!*m.Resume && bound.Pending != nil) {
 		s.error("access_denied")
@@ -745,6 +777,10 @@ func (h *dvcHub) serve(ctx context.Context, p dvcStream) {
 			s.monitorFields = view
 			s.route.mu.Unlock()
 		}
+	}
+	if allowDebug {
+		s.debug = s.debugger(debugConfig, bound.Debug)
+		w.debugRelay = s.debug != nil
 	}
 	if requireTransition(h.j.db.Exec("UPDATE dvc_binding SET bound=1 WHERE binding=? AND generation=?", m.Binding, s.gen)) != nil || !s.route.confirmEndpoint() {
 		s.error("storage_unavailable")
@@ -832,6 +868,11 @@ func (s *dvcSession) loop(ctx context.Context) {
 	last := time.Now()
 	var nonce string
 	var next chan *dvcCall
+	var debugRequests <-chan debugExchange
+	if s.debug != nil {
+		debugRequests = s.debug.requests
+	}
+	var exitReceipt string
 	shutdown := ctx.Done()
 	var closing <-chan time.Time
 	for {
@@ -839,6 +880,7 @@ func (s *dvcSession) loop(ctx context.Context) {
 		case <-shutdown:
 			shutdown = nil
 			next = nil
+			debugRequests = nil
 			s.route.setState("stopping", "stopping")
 			if s.signal(dClose) != nil {
 				return
@@ -852,6 +894,10 @@ func (s *dvcSession) loop(ctx context.Context) {
 				if s.w.send(dPing, object{"generation": s.gen, "nonce": nonce}) != nil {
 					return
 				}
+			}
+		case x := <-debugRequests:
+			if !s.debug.forward(x) {
+				return
 			}
 		case c := <-next:
 			reason := "timeout"
@@ -896,6 +942,15 @@ func (s *dvcSession) loop(ctx context.Context) {
 				}
 				return
 			}
+			if packet.kind == dDebugResponse {
+				if s.debug == nil || !s.debug.receive(packet.raw) {
+					s.error("protocol_error")
+					return
+				}
+				last = time.Now()
+				s.route.contact(last)
+				continue
+			}
 			var m dvcMessage
 			if !dvcShape(packet.kind, packet.raw) || dvcDecode(packet.raw, &m) != nil {
 				s.error("protocol_error")
@@ -934,6 +989,7 @@ func (s *dvcSession) loop(ctx context.Context) {
 					return
 				}
 				next = s.submit
+				exitReceipt = ""
 				s.readyForCalls()
 			case dState:
 				if s.current == nil || s.current.key != m.dvcKey {
@@ -986,6 +1042,12 @@ func (s *dvcSession) loop(ctx context.Context) {
 				}
 				s.record(committedReceipt(out, true))
 				s.route.setState("received", "channel_busy")
+				// The waiter owns the response after the send and may format
+				// its diagnostics immediately, before the ACK is on the wire.
+				unknown := out["lifecycle_outcome"] == "unknown"
+				if m.Origin == s.gen && dvcExit(s.current.tool) && out["success"] == true {
+					exitReceipt = m.Operation
+				}
 				if s.current.done != nil {
 					s.current.done <- out
 				}
@@ -999,7 +1061,7 @@ func (s *dvcSession) loop(ctx context.Context) {
 					return
 				}
 				s.ackID = m.Operation
-				if out["lifecycle_outcome"] == "unknown" {
+				if unknown {
 					if !s.reviewed(m.dvcKey) {
 						s.error("reconciliation_required")
 						return
@@ -1021,6 +1083,14 @@ func (s *dvcSession) loop(ctx context.Context) {
 				if s.current != nil {
 					s.error("reconciliation_required")
 					return
+				}
+				// For an accepted exit the component consumes the saved ACK
+				// and closes instead of inviting a second dispatch with Ready.
+				if exitReceipt != "" && exitReceipt == s.ackID {
+					if err := s.confirmReady(); err != nil {
+						s.error("reconciliation_required")
+						return
+					}
 				}
 				s.release()
 				s.signal(dClosed)
@@ -1125,9 +1195,29 @@ func (s *dvcSession) save(m dvcMessage, raw []byte) (object, error) {
 	}
 	defer tx.Rollback()
 	var digest sql.NullString
+	var tool, previous string
 	var allowed bool
-	if err = tx.QueryRow("SELECT digest,short_allowed FROM dvc_delivery JOIN operations ON operation=id WHERE binding=? AND operation=? AND delivery=? AND origin=? AND fingerprint=?", s.route.binding, m.Operation, m.Delivery, m.Origin, m.FP).Scan(&digest, &allowed); err != nil {
+	if err = tx.QueryRow("SELECT digest,short_allowed,tool,state FROM dvc_delivery JOIN operations ON operation=id WHERE binding=? AND operation=? AND delivery=? AND origin=? AND fingerprint=?", s.route.binding, m.Operation, m.Delivery, m.Origin, m.FP).Scan(&digest, &allowed, &tool, &previous); err != nil {
 		return nil, err
+	}
+	if slices.Contains(dvcControls, tool) && out["success"] == true {
+		if previous == "queued" || out["lifecycle_outcome"] != nil {
+			return nil, errDVCProtocol
+		}
+		if dvcExit(tool) && (out["session_action"] != tool || out["action_status"] != "accepted" ||
+			out["action_outcome"] != "unknown" || len(out) != 4) {
+			return nil, errDVCProtocol
+		}
+		if tool == "set_approval_mode" {
+			data, _ := out["data"].(object)
+			if data["scope"] != "toolkit_session" || !validDVCMode(data["mode"]) || !validDVCMode(data["previous_mode"]) {
+				return nil, errDVCProtocol
+			}
+			expected, _ := json.Marshal(object{"tool": tool, "params": object{"mode": data["mode"]}})
+			if fmt.Sprintf("%x", sha256.Sum256(expected)) != m.FP {
+				return nil, errDVCProtocol
+			}
+		}
 	}
 	state, reason, err := dvcOutcome(out, allowed && s.shortResult)
 	if err != nil {

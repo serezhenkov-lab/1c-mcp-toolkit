@@ -1,4 +1,5 @@
 #include "file_debug.h"
+#include "dbgs_limits.h"
 
 #define CPPHTTPLIB_NO_EXCEPTIONS
 #include "httplib.h"
@@ -17,7 +18,6 @@ namespace fs = std::filesystem;
 constexpr auto request_suffix = ".dbgs-request";
 constexpr auto response_suffix = ".dbgs-response";
 constexpr size_t request_limit = 6 * (64 << 10) + 4096;
-constexpr size_t response_limit = 4 << 20;
 
 bool IsUUID(const std::string& value) {
     if (value.size() != 36) return false;
@@ -32,10 +32,10 @@ bool IsUUID(const std::string& value) {
     return true;
 }
 
-json ContactDBGS(httplib::Client& client, const json& request) {
+json ContactDBGS(httplib::Client& client, const json& request, bool dvc=false) {
     const std::string command = request.at("cmd");
     const std::string debugger = request.at("dbgui");
-    const std::string body = request.at("body");
+    const auto& body = request.at("body").get_ref<const std::string&>();
     static const std::unordered_set<std::string> commands{
         "attachDebugUI", "detachDebugUI", "getDbgAllTargetStates", "attachDetachDbgTargets",
         "setBreakpoints", "pingDebugUIParams", "evalLocalVariables", "step", "setMeasureMode"
@@ -46,16 +46,27 @@ json ContactDBGS(httplib::Client& client, const json& request) {
     }
     std::string endpoint = "/e1crdbg/rdbg?cmd=" + command;
     if (!debugger.empty()) endpoint += "&dbgui=" + debugger;
-    const httplib::Headers headers{{"User-Agent", "1CV8"}, {"Accept", "application/xml"}};
+    httplib::Request post;
+    post.method = "POST";
+    post.path = endpoint;
+    post.headers = {{"User-Agent", "1CV8"}, {"Accept", "application/xml"},
+                    {"Content-Type", "application/xml; charset=utf-8"}};
+    post.body = body;
     // dbgs 8.3.27 holds an empty ping for five seconds before returning 204.
     const bool ping = command == "pingDebugUIParams";
     client.set_read_timeout(ping ? 6 : 3);
-    const auto response = client.Post(endpoint, headers, body, "application/xml; charset=utf-8");
-    if (!response) return {{"error", "Cannot reach the configured dbgs from the 1C client host"}};
-    // A single ping may contain both client and server line profiles.
-    if (response->body.size() > (ping ? 16 << 20 : response_limit))
+    DBGSResponse response;
+    try {
+        response = receiveDBGS(client, std::move(post), dbgsResponseLimit(ping,dvc));
+    } catch (const std::system_error&) {
+        return {{"error", "Cannot reach the configured dbgs from the 1C client host"}};
+    }
+    if (response.tooLarge) {
+        if (dvc) return {{"error", "debug_response_too_large"}};
         return {{"error", ping ? "dbgs ping exceeds 16 MiB" : "dbgs response exceeds 4 MiB"}};
-    return {{"status", response->status}, {"body", response->body}};
+    }
+    if (!response.status) return {{"error", "Cannot reach the configured dbgs from the 1C client host"}};
+    return {{"status", response.status}, {"body", std::move(response.body)}};
 }
 
 void Answer(const fs::path& path, const fs::path& response, httplib::Client& client) {
@@ -93,6 +104,16 @@ void Answer(const fs::path& path, const fs::path& response, httplib::Client& cli
     if (error) fs::remove(temporary, error);
 }
 } // namespace
+
+// DVC uses the same fixed debugger command list and size limits as files.
+// The endpoint is provided by the form and can only be local to that client.
+json ContactLocalDBGS(int port,const json& request) {
+    if(port<1 || port>65535) return {{"error","invalid port"}};
+    httplib::Client client("127.0.0.1",port);
+    client.set_connection_timeout(2);
+    client.set_write_timeout(2);
+    return ContactDBGS(client,request,true);
+}
 
 FileDebugRelay::~FileDebugRelay() { Stop(); }
 
