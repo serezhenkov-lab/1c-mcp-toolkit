@@ -1,6 +1,6 @@
 # 1C MCP Toolkit
 
-В Toolkit 26.D26.P06 доступен режим **Канал RDP** для системного mstsc x64 без перенаправления дисков. [Установка GoProxy, плагина и EPF](native_components/MCPRdpPlugin/distribution/README.md). Ниже описаны HTTP-режимы Toolkit.
+В Toolkit 26.D28.S18 доступен режим **Канал RDP** для системного mstsc x64 без перенаправления дисков. [Установка GoProxy, плагина и EPF](native_components/MCPRdpPlugin/distribution/README.md). Ниже описаны HTTP-режимы Toolkit.
 
 ### Обзор
 

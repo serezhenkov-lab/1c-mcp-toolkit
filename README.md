@@ -2,9 +2,11 @@
 
 [1C MCP Toolkit](https://github.com/serezhenkov-lab/1c-mcp-toolkit) связывает MCP-клиент с 1С через внешнюю обработку. Проект включает GoProxy, Python-прокси, нативные компоненты и средства диагностики. [Лицензия GPLv3](LICENSE).
 
-**Toolkit 26.D26.P06 · Канал RDP · Windows x64** · [Комплект для ПК и терминала](./build/Toolkit-RDP-26.D26.P06-1f2ce937fc568ecb-win-x64.zip?raw=true) · [SHA-256](./build/Toolkit-RDP-26.D26.P06-1f2ce937fc568ecb-win-x64.zip.sha256?raw=true) · [Установка и откат](native_components/MCPRdpPlugin/distribution/README.md)
+**Toolkit 26.D28.S18 · Канал RDP · Windows x64** · [Комплект для ПК и терминала](./build/Toolkit-RDP-26.D28.S18-d669357e98eef4b5-win-x64.zip?raw=true) · [SHA-256](./build/Toolkit-RDP-26.D28.S18-d669357e98eef4b5-win-x64.zip.sha256?raw=true) · [Установка и откат](native_components/MCPRdpPlugin/distribution/README.md)
 
 Виртуальный канал RDP позволяет работать с открытой 1С через системный mstsc без перенаправления дисков. На ПК установите GoProxy и плагин из одного архива, на терминале откройте EPF из папки Terminal. В форме выберите **Канал RDP**. Для каждой базы используйте отдельный Channel ID. Для операций записи проверяйте выбранную базу и подтверждайте действие в 1С.
+
+В комплект 26.D28.S18 входит [агент сеанса RDP](go-proxy/RDP_AGENT.md) для изолированных тестовых баз. После отдельной установки и привязки он может передавать файлы, запускать 1С и выполнять разрешённые задания ещё до открытия обработки. При обычном обновлении агент и его автозапуск остаются выключенными. [Возможности монитора](go-proxy/RDP_MONITOR.md) · [Что проверили](openspec/changes/archive/2026-12-28-agent-seansa-rdp/tasks/TASK-102/evidence/acceptance.md)
 
 После обрыва RDP вернитесь в прежний сеанс с тем же Channel ID. Если ответ сохранился в форме, Toolkit передаст его после восстановления связи. При неизвестном исходе проверьте результат в 1С до повторного запуска команды. [Порядок восстановления и сверки](native_components/MCPRdpPlugin/distribution/README.md#восстановление-после-обрыва-rdp).
 
