@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
@@ -23,6 +24,63 @@ func controlHello() dvcHello {
 	m.Tools = append(m.Tools, "set_approval_mode", "restart_1c_session", "close_1c_session")
 	m.Caps = append(m.Caps, "close_ack", "recovery_v1", "set_approval_mode_v1", "restart_1c_session_v1", "close_1c_session_v1")
 	return m
+}
+
+// A successful write means the mstsc relay has accepted CLOSED. It may
+// still be queued for the terminal. EOF on the local pipe tears down the
+// relay, so it must not race that last message.
+func TestDVCClosedDelivery(t *testing.T) {
+	for _, stop := range []string{"peer", "shutdown", "timeout"} {
+		t.Run(stop, func(t *testing.T) {
+			h := testDVCHub(t)
+			a, b := net.Pipe()
+			ctx, cancel := context.WithCancel(t.Context())
+			if stop != "shutdown" {
+				ctx = context.WithValue(ctx, pluginKey{}, pluginTag{7})
+			}
+			done := make(chan struct{})
+			go func() {
+				defer close(done)
+				defer a.Close()
+				h.serve(ctx, a)
+			}()
+			t.Cleanup(func() { cancel(); b.Close(); <-done })
+			w := &dvcWire{pipe: b, lim: dvcMax}
+			m := controlHello()
+			gen := boundDVC(t, h, w, m, nil)
+			readyDVC(t, h, w, gen)
+			sendDVC(t, w, dClose, object{"generation": gen})
+			if receiveDVC(t, w, dClosed)["generation"] != gen {
+				t.Fatal("wrong generation in CLOSED")
+			}
+			r := h.routes[m.Channel]
+			r.mu.Lock()
+			active := r.active != nil || r.ready
+			r.mu.Unlock()
+			if active {
+				t.Fatal("route still admits calls after CLOSED")
+			}
+			select {
+			case <-done:
+				t.Fatal("relay closed before the terminal could consume CLOSED")
+			case <-time.After(50 * time.Millisecond):
+			}
+			limit := 750 * time.Millisecond
+			switch stop {
+			case "peer":
+				b.Close()
+			case "shutdown":
+				cancel()
+			case "timeout":
+				limit = 3 * time.Second
+			}
+			select {
+			case <-done:
+			case <-time.After(limit):
+				t.Fatal("relay did not finish on", stop)
+			}
+		})
+	}
 }
 
 func TestDVCControlNegotiation(t *testing.T) {

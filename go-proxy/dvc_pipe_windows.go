@@ -12,9 +12,11 @@ import (
 	"unsafe"
 
 	"golang.org/x/sys/windows"
+	"toolkit-proxy/internal/rdpenv"
 )
 
 const dvcIPC = "MCPI\x01\x00\x00\x00"
+const dvcIPCLink = "MCPI\x02\x00\x00\x00"
 
 func dvcLogon(t windows.Token) (string, error) {
 	groups, err := t.GetTokenGroups()
@@ -49,7 +51,7 @@ func newDVCListener() (*dvcListener, error) {
 		return nil, err
 	}
 	return &dvcListener{
-		name: `\\.\pipe\1c-mcp-toolkit-dvc1-` + logon, owner: u.User.Sid.String(), logon: logon,
+		name: rdpenv.PipePrefix + logon, owner: u.User.Sid.String(), logon: logon,
 		client: func(path string) bool {
 			if !strings.EqualFold(path, filepath.Join(dir, "mstsc.exe")) {
 				return false
@@ -162,7 +164,7 @@ func (l *dvcListener) serve(ctx context.Context, h windows.Handle, serve func(co
 		select {
 		case slots <- struct{}{}:
 			wg.Add(1)
-			go func(h windows.Handle) {
+			go func(ctx context.Context, h windows.Handle) {
 				defer wg.Done()
 				defer func() { <-slots }()
 				f := os.NewFile(uintptr(h), "toolkit-dvc")
@@ -183,7 +185,7 @@ func (l *dvcListener) serve(ctx context.Context, h windows.Handle, serve func(co
 					return
 				}
 				var hello [len(dvcIPC)]byte
-				if _, err := io.ReadFull(f, hello[:]); err != nil || string(hello[:]) != dvcIPC {
+				if _, err := io.ReadFull(f, hello[:]); err != nil || (string(hello[:]) != dvcIPC && string(hello[:]) != dvcIPCLink) {
 					log.Print("DVC: IPC version or read failure")
 					return
 				}
@@ -202,12 +204,19 @@ func (l *dvcListener) serve(ctx context.Context, h windows.Handle, serve func(co
 						return
 					}
 				}
-				if _, err := io.WriteString(f, dvcIPC); err != nil {
+				if _, err := f.Write(hello[:]); err != nil {
 					log.Print("DVC: IPC handshake write failed")
 					return
 				}
+				if string(hello[:]) == dvcIPCLink {
+					var tag pluginTag
+					if _, err := io.ReadFull(f, tag[:]); err != nil {
+						return
+					}
+					ctx = context.WithValue(ctx, pluginKey{}, tag)
+				}
 				serve(ctx, f)
-			}(h)
+			}(ctx, h)
 		default:
 			windows.CloseHandle(h)
 		}

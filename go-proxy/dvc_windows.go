@@ -25,6 +25,7 @@ import (
 // DVC has its own protected MCP handlers. A legacy poll, host or file
 // registration must never obtain a pointer to a DVC queue or journal.
 type dvcHub struct {
+	agentStream agentReceiver
 	debugConfig map[string]dvcDebugConfig
 	profiles    *profileStore
 	discovery   []string // immutable MCP scope, independent of monitor visibility
@@ -63,8 +64,10 @@ type dvcRoute struct {
 	lastConnection         lastConnection
 }
 type dvcSession struct {
+	plugin        pluginTag
 	debug         *dvcDebugger
 	recovery      bool
+	closeAck      bool
 	reviewedKey   *dvcKey
 	ackID         string
 	shortResult   bool
@@ -681,8 +684,18 @@ func (s *dvcSession) error(code string) {
 func (s *dvcSession) signal(kind byte) error { return s.w.send(kind, object{"generation": s.gen}) }
 
 func (h *dvcHub) serve(ctx context.Context, p dvcStream) {
+	tag, _ := ctx.Value(pluginKey{}).(pluginTag)
+	// Only the authenticated plugin can provide this tag. Neither a form
+	// nor an agent may choose a tag in a remote frame.
+	if tag != (pluginTag{}) {
+		stream := splitDVC(ctx, p, tag, h.agentStream)
+		if stream == nil {
+			return
+		}
+		p = stream
+	}
 	w := &dvcWire{pipe: p, lim: dvcMax, memory: &h.memory}
-	s := &dvcSession{w: w, gen: uuid.NewString(), submit: make(chan *dvcCall), stopped: make(chan struct{})}
+	s := &dvcSession{w: w, plugin: tag, gen: uuid.NewString(), submit: make(chan *dvcCall), stopped: make(chan struct{})}
 	until := time.Now().Add(10 * time.Second)
 	kind, raw, err := w.read(until)
 	var m dvcHello
@@ -711,7 +724,8 @@ func (h *dvcHub) serve(ctx context.Context, p dvcStream) {
 	} else if versionsOnly {
 		caps = append(slices.Clone(dvcCaps), "status_version_v1")
 	}
-	if slices.Contains(m.Caps, "close_ack") {
+	s.closeAck = slices.Contains(m.Caps, "close_ack")
+	if s.closeAck {
 		caps = append(slices.Clone(caps), "close_ack")
 	}
 	s.shortResult = slices.Contains(m.Caps, "short_result_v1")
@@ -1093,7 +1107,19 @@ func (s *dvcSession) loop(ctx context.Context) {
 					}
 				}
 				s.release()
-				s.signal(dClosed)
+				if s.signal(dClosed) != nil || !s.closeAck {
+					return
+				}
+				// EOF makes the mstsc plugin close the virtual channel. Its
+				// last Write can still be queued. Let the terminal consume
+				// CLOSED and disconnect first, without retaining the lease
+				// or dispatching anything else. Bound a silent peer beyond
+				// the component's 600 ms close deadline.
+				select {
+				case <-inbox:
+				case <-ctx.Done():
+				case <-time.After(time.Second):
+				}
 				return
 			case dError:
 				s.failure = dvcFailure(m.Code)

@@ -187,6 +187,17 @@ func run() error {
 		}
 		defer dvc.j.close()
 		dvc.connectMonitor(monitor)
+		if len(cfg.AgentTerminals) > 0 {
+			agents, e := openAgents(ctx, cfg, dvc)
+			if e != nil {
+				log.Print("RDP agent disabled: check local identity, trust, journal and policy")
+			} else {
+				defer agents.close()
+				monitor.connectAgents(agents)
+				dvc.agentStream = agents.accept
+				mux.Handle("/mcp/rdp", agents)
+			}
+		}
 		listener, e := newDVCListener()
 		if e != nil {
 			return e
@@ -261,6 +272,9 @@ func run() error {
 	}
 	mux.HandleFunc("GET /health", func(w http.ResponseWriter, r *http.Request) {
 		state := object{"journal": j.report(), "status": "healthy", "implementation": "toolkit-proxy-go", "mcp_endpoint": "/mcp"}
+		if cfg.RDPEnvironment != "" {
+			state["rdp_environment"] = cfg.RDPEnvironment
+		}
 		pending, active, sessions := 0, 0, 0
 		sessionCounts := map[string]int{}
 		details := []object{}

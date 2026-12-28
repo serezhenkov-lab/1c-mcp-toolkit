@@ -346,11 +346,123 @@ function diagnosis(c) {
   }
   return box;
 }
+// Terminal operations use a separate read-only feed. Tool names, operation
+// IDs and visible channel aliases come only from the server's projection.
+const agentStates={starting:'Запускается',running:'Выполняется',waiting_user:'Нужен пользователь',
+  reviewed:'Сверено',accepted:'Принято',interrupted:'Связь прервалась',reused:'Повтор',conflict:'Конфликт'};
+const toolkitStates={unverified:'Нет подтверждения',absent:'Нет подключения',connected:'Форма на связи',
+  conflict:'Конфликт привязки',no_delegation:'Нет права на проверку',wrong_connection:'Другое подключение RDP',
+  read_failed:'Ошибка контрольного чтения',ready:'Чтение подтверждено'};
+function agentChannel(job) {
+  if(!job.channel)return '—';
+  return el('div','',link(job.channel,'channels',{channel:job.channel}),
+    job.toolkit?small(toolkitStates[job.toolkit]):null);
+}
+function agentBadge(state) {
+  const tone=({succeeded:'success',failed:'error',rejected:'error',running:'active',waiting_user:'warning',paused:'warning'})[state]||state;
+  return el('span','badge '+tone,agentStates[state]||label(state));
+}
+const terminalLink=name=>link(name,'channels',{terminal:name});
+const jobLink=(name,id,title)=>link(title||id,'log',{scope:'terminals',terminal:name,request_id:id});
+const terminalModes={observe:'Наблюдение',standard:'Стандартный режим',development:'Разработка',legacy:'Режим не передан'};
+const reportReasons={report_input_changed:'Исходный CSV не совпадает',access_changed:'Доступ изменился',report_output_failed:'Файл не создан',invalid_report_data:'Неверные данные CSV',unknown_task_version:'Версия недоступна'};
+function jobProgress(job) {
+  if(job.version){
+    const result=job.complete==null?reportReasons[job.reason]:job.complete?'Полный результат':'Неполный результат';
+    return el('div','',small('Версия '+job.version),small('Шаги '+job.steps+' из 3 · запусков '+job.runs),result?small(result):null);
+  }
+  if(!job.size)return job.size===0 && job.state==='succeeded'?'0 Б':'—';
+  const bar=el('progress');
+  bar.max=job.size;bar.value=job.offset;
+  const text=job.offset.toLocaleString('ru')+' из '+job.size.toLocaleString('ru')+' Б';
+  bar.setAttribute('aria-label',text);
+  return el('div','agent-progress',bar,small(text));
+}
+function jobsTable(name,jobs) {
+  return table(['Задание','Состояние','Ход задания','Канал 1С','Обновлено · UTC'],jobs.map(j=>[
+    el('div','',jobLink(name,j.request_id,j.tool),small(j.request_id)),agentBadge(j.state),jobProgress(j),
+    agentChannel(j),date(j.updated_ms)
+  ]));
+}
+function terminalGroup(d,name) {
+  const group=el('section','agent-group');
+  if(name)group.append(heading(name,link('Все каналы','channels'),button('Обновить',refresh)));
+  else group.append(el('div','db-title',el('h2','','Терминалы'),el('span','count',d.terminals.length),
+    link('Журнал терминалов','log',{scope:'terminals'}),link('Статистика терминалов','stats',{scope:'terminals'})));
+  group.append(small('Здесь показана связь с агентом. Готовность 1С смотрите в карточке канала.'));
+  const cards=el('div','agent-cards');
+  for(const t of d.terminals){
+    const params={scope:'terminals',terminal:t.terminal};
+    const card=el('article','agent-card',el('div','db-title',
+      name?el('b','','Сеансы'):terminalLink(t.terminal),el('span','kind bound','Протокол '+t.protocol),
+      link('Вызовы','log',params),link('Итоги','stats',params)));
+    if(!t.sessions.length)card.append(el('p','',badge('offline')));
+    for(const s of t.sessions){
+      const seconds=Math.max(0,Math.floor((Date.parse(d.now)-s.last_seen_ms)/1000));
+      const last=s.last_seen_ms?'Контакт '+seconds+' с назад':'Нет времени контакта';
+      card.append(el('div','agent-session',agentBadge(s.state),small(terminalModes[s.access_mode]||terminalModes.legacy),small(last),
+        small(s.tools.length?s.tools.join(' · '):'Действия недоступны')));
+    }
+    const job=t.jobs.find(j=>['running','starting','waiting_user','unknown'].includes(j.state))||t.jobs[0];
+    if(!name && job){
+      card.append(el('div','agent-session',jobLink(t.terminal,job.request_id,job.tool),agentBadge(job.state),
+        job.version||job.size!=null?jobProgress(job):null,job.channel?agentChannel(job):null));
+    }
+    cards.append(card);
+  }
+  group.append(cards);
+  if(name)group.append(el('h2','','Последние задания'),jobsTable(name,d.terminals[0].jobs));
+  return group;
+}
+function terminalHistory(route,p,d) {
+  const stats=route==='stats';
+  const title=stats?'Статистика терминалов':'Журнал терминалов';
+  const section=el('section','agent-history',heading(title,el('span','count',d.count),
+    link(stats?'Журнал терминалов':'Статистика терминалов',stats?'log':'stats',{...p,page:''}),
+    link(stats?'Статистика 1С':'Журнал 1С',route,{}),button('Обновить',refresh)),
+    small('До '+d.limit+' последних вызовов MCP на терминал с запуска прокси. Служебные сообщения и части файлов не учитываются.'));
+  if(p.request_id){
+    section.append(el('h2','','Задание ',el('code','',p.request_id)),terminalLink(p.terminal),
+      d.job?jobsTable(p.terminal,[d.job]):small('Текущее состояние задания недоступно.'));
+  }
+  const form=el('form','filters');
+  for(const [key,text] of [['terminal','Терминал'],['tool','Инструмент'],['state','Состояние'],['q','Поиск по вызовам']]){
+    const input=el('input');input.name=key;input.maxLength=128;input.value=p[key]||'';
+    input.readOnly=!!p.request_id && key==='terminal';
+    form.append(el('label','',text,input));
+  }
+  form.append(el('button','','Применить'),link('Сбросить',route,{scope:'terminals'}));
+  form.onsubmit=e=>{
+    e.preventDefault();
+    location.hash=url(route,{scope:'terminals',request_id:p.request_id||'',...Object.fromEntries(new FormData(form))});
+  };
+  section.append(form);
+  if(stats){
+    const metric=(title,n)=>el('div','metric',small(title),el('strong','',n));
+    if(d.report_receipts) section.append(small('Запусков отчётов по доступным квитанциям — '+d.report_runs+' · заданий с квитанцией — '+d.report_receipts));
+    section.append(el('div','metrics',metric('Вызовы MCP',d.count),metric('Разные задания',d.tasks),
+      metric('Проверки состояния',d.polls),metric('Ошибки и отказы',d.failures)),
+      table(['Инструмент','Вызовы'],Object.entries(d.groups).map(([tool,count])=>[
+        link(tool,'log',{...p,page:'',tool}),count
+      ])));
+  }else{
+    const page=Number(p.page||0);
+    section.append(table(['Ответ · UTC','Терминал','Инструмент','Состояние','Время MCP','ID задания'],d.calls.map(c=>[
+      date(c.at_ms),terminalLink(c.terminal),c.tool,agentBadge(c.state),ms(c.duration_ms),
+      c.request_id?jobLink(c.terminal,c.request_id):'—'
+    ])),el('div','pager',small('Всего '+d.count+' · страница '+(page+1)),
+      page?link('← Назад',route,{...p,page:page-1}):null,
+      (page+1)*d.size<d.count?link('Далее →',route,{...p,page:page+1}):null));
+  }
+  return section;
+}
 function channels(d,p) {
+  if(p.terminal)return terminalGroup(d,p.terminal);
   const type=[...kinds,'other'].includes(p.type)?p.type:'';
   const rows=d.channels.filter(c=>p.channel||!type||kindOf(c)===type).sort((a,b)=>a.name.localeCompare(b.name));
   const result=el('section','',heading('Каналы',el('span','count',rows.length),p.channel?null:typeFilter(type),button('Обновить',()=>render())));
   result.append(small('Прокси · '+proxyBuild(d)+' · обновлено '+date(d.now)+' UTC · каждые 5 с'));
+  if(!p.channel && !type && d.terminals?.length)result.append(terminalGroup(d));
   if(!p.channel && type && type!=='bound' && d.channels.some(c=>c.can_reconcile)){
     result.append(el('p','policy',link('Показать каналы RDP, ожидающие сверки','channels',{type:'bound'})));
   }
@@ -362,7 +474,7 @@ function channels(d,p) {
     if(!groups.has(id)) groups.set(id,[]);
     groups.get(id).push(c);
   }
-  if(!rows.length) result.append(el('p','empty','Нет совпадений'));
+  if(!rows.length) result.append(el('p','empty',!type && d.terminals?.length?'Нет доступных каналов 1С':'Нет совпадений'));
   for(const items of groups.values()){
     result.append(groupTitle(items));
     result.append(table(['Проект','Канал','Связь','Команды','Допуск и действия','Последний вызов · UTC','Итог',''],items.map(c=>{
@@ -599,6 +711,7 @@ function list(route,p,d) {
     link('← К суточным итогам','stats',baseParams)):
     link(stats?'В журнал →':'Статистика →',stats?'log':'stats',baseParams);
   const section=el('section','',heading(stats?'Статистика':'Журнал команд',el('span','count',stats?d.totals.Count:d.count),jump,button('Обновить',refresh)),
+    d.terminal_history?link(stats?'Статистика терминалов':'Журнал терминалов',route,{scope:'terminals'}):null,
     stats?reportModes(baseParams):daily?small('Сохранённые карточки из суточных итогов.'):null,
     filters(route,baseParams),daily?dailyCoverage(d):coverage(d),
     p.measured==='1'?small('Только успешные и ошибочные вызовы с измеренной длительностью'):null);
@@ -770,6 +883,8 @@ async function render(poll=false) {
   const [key,query]=location.hash.slice(1).split('?');
   const route=['log','stats','call','settings'].includes(key)?key:'channels';
   const q=new URLSearchParams(query), p=Object.fromEntries(q);
+  const agents=(route==='log'||route==='stats') && p.scope==='terminals';
+  if(agents)q.delete('scope');
   if(route==='channels'){
     q.delete('type');
     if(poll && document.activeElement?.matches('.channel-filter select'))return;
@@ -777,7 +892,7 @@ async function render(poll=false) {
   if(!poll && view.dataset.route!==route) view.replaceChildren();
   try {
     const headers=sessionStorage.monitorToken?{Authorization:'Bearer '+sessionStorage.monitorToken}:{};
-    const res=await fetch('/ui/'+route+'?'+q,{headers,signal:AbortSignal.timeout(4500)});
+    const res=await fetch('/ui/'+(agents?'terminals':route)+'?'+q,{headers,signal:AbortSignal.timeout(4500)});
     if(seq!==serial)return;
     if(res.headers.get('X-Monitor-Error')==='password-unavailable'){signIn(true);return}
     if(res.status===401){signIn();return}
@@ -793,7 +908,7 @@ async function render(poll=false) {
     const d=await res.json();
     if(seq!==serial)return;
     if(d.version && !p.version)history.replaceState(history.state,'',url(route,{...p,version:d.version}));
-    view.replaceChildren(route==='settings'?settings(d,p):route==='channels'?channels(d,p):route==='call'?card(d):list(route,p,d));
+    view.replaceChildren(agents?terminalHistory(route,p,d):route==='settings'?settings(d,p):route==='channels'?channels(d,p):route==='call'?card(d):list(route,p,d));
     view.dataset.route=route;
     if(!poll)scrollTo(0,history.state?.top||0);
   } catch {

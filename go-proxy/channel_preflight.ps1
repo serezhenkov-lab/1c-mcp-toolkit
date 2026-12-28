@@ -1,5 +1,6 @@
-﻿param([Parameter(Mandatory)][string]$Stand, [switch]$SecondUser)
+﻿param([Parameter(Mandatory)][string]$Stand, [switch]$SecondUser, [switch]$EmbeddedLoopback)
 $ErrorActionPreference='Stop'
+if ($EmbeddedLoopback -and $SecondUser) { throw 'Choose one stand type' }
 Add-Type @'
 using System;
 using System.Runtime.InteropServices;
@@ -15,10 +16,11 @@ public class TestStand {
 '@
 foreach ($key in @('qa1','qa2')){
  $db = Join-Path $Stand $key
- if ($SecondUser -and $key -eq 'qa1') {
+ if (($SecondUser -and $key -eq 'qa1') -or $EmbeddedLoopback) {
   $root = (Resolve-Path (Join-Path $PSScriptRoot '../.local')).Path
   $dir = Get-Item -LiteralPath $Stand
-  if ($dir.Parent.FullName -ne $root -or $dir.Name -notmatch '^channel-stand-[a-z0-9_]+$' -or
+  $pattern=if ($EmbeddedLoopback) { '^catalog-session-[a-z0-9_]+$' } else { '^channel-stand-[a-z0-9_]+$' }
+  if ($dir.Parent.FullName -ne $root -or $dir.Name -notmatch $pattern -or
       $dir.LinkType -or (Get-Item $db).LinkType -or (Get-Item "$db/1Cv8.1CD").LinkType -or
       (Get-FileHash -LiteralPath "$db/1Cv8.1CD").Hash -ne '45b004dfb50c7f4c9ffcaa6d8ffab48d6230ca5fe26decf8564fc64625adb01a') {
    throw 'Expected a fresh disposable copy'
@@ -32,6 +34,25 @@ foreach ($key in @('qa1','qa2')){
  $user=Read-TestProperty $u 'Имя'
  Write-Output @($key,$user,$warn)
  if ($user -ne 'MVPTester' -or $warn -ne $false){throw 'bad user'}
+ if ($EmbeddedLoopback -and $key -eq 'qa1') {
+  # Only this new fixture copy. Use the same user settings as the form.
+  # The one-use test credential arrives on stdin, never in the command line.
+  $bearer=[Console]::ReadLine()
+  if ($bearer -cnotmatch '^[0-9a-f]{32}$') { throw 'Missing stand credential' }
+  $store=Read-TestProperty $con 'ХранилищеОбщихНастроек'
+  $values=@{
+   'ВыборАдресаВстроенногоСервера'='{"version":1,"kind":"loopback","interfaceId":"","displayName":"localhost","lastAddress":"127.0.0.1"}'
+   'ТокенВстроенногоСервера'=$bearer
+   'EmbeddedStand'=$dir.Name
+  }
+  foreach ($setting in $values.Keys) {
+   $save=@('MCPToolkit',$setting,$values[$setting])
+   $null=$store.GetType().InvokeMember('Сохранить','InvokeMethod',$null,$store,$save)
+   $actual=$store.GetType().InvokeMember('Загрузить','InvokeMethod',$null,$store,@('MCPToolkit',$setting))
+   if ($actual -cne $values[$setting]) { throw 'Embedded preflight settings mismatch' }
+  }
+  Write-Output 'Embedded loopback and per-run authorization confirmed'
+ }
  if ($SecondUser -and $key -eq 'qa1'){
   function Set-TestProperty($obj,$name,$value){ $obj.GetType().InvokeMember($name,'SetProperty',$null,$obj,@($value)) }
   $peer=Read-TestProperty $users 'СоздатьПользователя' 'InvokeMethod'

@@ -51,7 +51,11 @@ class Channel {
     }
 public:
     explicit Channel(const std::atomic<bool>& stopped):stop(stopped) {
+#ifdef TOOLKIT_DEV
+        char name[]="MCPDEV1";
+#else
         char name[]="MCPDVC1";
+#endif
         owner.channel=WTSVirtualChannelOpenEx(WTS_CURRENT_SESSION,name,WTS_CHANNEL_OPTION_DYNAMIC);
         io(owner.channel!=nullptr);
         PVOID p=nullptr;

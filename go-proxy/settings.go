@@ -14,6 +14,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"toolkit-proxy/internal/rdpenv"
 )
 
 var validChannel = regexp.MustCompile("^[A-Za-z0-9_-]{1,64}$")
@@ -59,10 +61,12 @@ func (v *cleanupInterval) UnmarshalJSON(raw []byte) error {
 }
 
 type settings struct {
+	RDPEnvironment                string                     `json:"rdp_environment,omitempty"`
 	RequireIdentity               bool                       `json:"require_identity_v2,omitempty"`
 	DatabaseAliases               map[string]locationAlias   `json:"database_aliases,omitempty"`
 	DatabaseMove                  *databaseMove              `json:"database_move,omitempty"`
 	RDP                           bool                       `json:"rdp_dvc,omitempty"`
+	AgentTerminals                map[string]agentOptions    `json:"rdp_agent,omitempty"`
 	DiscoveryChannels             []string                   `json:"mcp_discovery_channels"`
 	AutoRegister                  bool                       `json:"auto_register,omitempty"`
 	Monitor                       monitorSettings            `json:"monitor"`
@@ -133,6 +137,16 @@ func readSettings() (settings, error) {
 	flag.BoolVar(&cfg.localReview, "local-review", false, "enable owner-only administrative review for an isolated local test process")
 	flag.BoolVar(&cfg.setMonitorPassword, "set-monitor-password", false, "set the monitor password for this port and exit")
 	flag.Parse()
+	if rdpenv.Dev {
+		local, err := os.UserCacheDir()
+		if err != nil || !filepath.IsAbs(local) || len(filepath.VolumeName(local)) != 2 {
+			return cfg, errors.New("missing local dev profile")
+		}
+		config, root, journalPath, err = devPaths(local, config, root, journalPath, os.Getenv("OPERATION_JOURNAL_DIR"))
+		if err != nil {
+			return cfg, err
+		}
+	}
 	if cfg.localReview && (!cfg.localRecovery || config == "" || root == "" || journalPath == "") {
 		return cfg, errors.New("local review requires local-file-recovery and explicit test paths")
 	}
@@ -158,8 +172,14 @@ func readSettings() (settings, error) {
 	} else {
 		cfg.Port = 6004
 	}
+	if err := cfg.checkEnvironment(rdpenv.Dev, port); err != nil {
+		return cfg, err
+	}
 	if (cfg.RequireIdentity || cfg.DatabaseMove != nil || len(cfg.DatabaseAliases) > 0) && !cfg.AutoRegister {
 		return cfg, errors.New("database identity management requires auto_register")
+	}
+	if len(cfg.AgentTerminals) > 0 && !cfg.RDP {
+		return cfg, errors.New("rdp_agent requires rdp_dvc")
 	}
 	for id, a := range cfg.DatabaseAliases {
 		if !databaseID.MatchString(id) || !databaseID.MatchString(a.Primary) || !databaseID.MatchString(a.Alternate) || a.Primary == a.Alternate || a.Generation < 1 {

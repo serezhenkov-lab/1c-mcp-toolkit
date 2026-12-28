@@ -93,6 +93,10 @@ set(HEADERS
 
 # DLL target
 add_library(${PROJECT_NAME} SHARED ${SOURCES} ${HEADERS})
+option(TOOLKIT_DEV "Build the isolated Windows RDP transport for MCPDEV1" OFF)
+if(WIN32 AND TOOLKIT_DEV)
+    target_compile_definitions(${PROJECT_NAME} PRIVATE TOOLKIT_DEV)
+endif()
 
 # Include directories
 target_include_directories(${PROJECT_NAME} PRIVATE

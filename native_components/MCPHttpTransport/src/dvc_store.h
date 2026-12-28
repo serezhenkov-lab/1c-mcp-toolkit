@@ -105,7 +105,11 @@ public:
         wchar_t folder[MAX_PATH]{};
         check(SUCCEEDED(SHGetFolderPathW(nullptr,CSIDL_LOCAL_APPDATA|CSIDL_FLAG_CREATE,nullptr,0,folder)),
               "storage_unavailable");
+#ifdef TOOLKIT_DEV
+        std::wstring dir=std::wstring(folder)+L"\\MCPToolkit-DEV1";
+#else
         std::wstring dir=std::wstring(folder)+L"\\MCPToolkit-DVC1";
+#endif
         check(CreateDirectoryW(dir.c_str(),nullptr) || GetLastError()==ERROR_ALREADY_EXISTS,"storage_unavailable");
         check(!(GetFileAttributesW(dir.c_str())&FILE_ATTRIBUTE_REPARSE_POINT),"storage_unavailable");
         path=dir+L"\\"+std::wstring(entropy.begin(),entropy.end());

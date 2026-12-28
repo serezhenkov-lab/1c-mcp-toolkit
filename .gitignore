@@ -91,6 +91,7 @@ build_x86/
 dist/
 
 # IDE
+.v8-project.json
 *.sublime-project
 *.sublime-workspace
 

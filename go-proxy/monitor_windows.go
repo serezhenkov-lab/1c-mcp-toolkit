@@ -19,12 +19,15 @@ import (
 	"unsafe"
 
 	"golang.org/x/sys/windows"
+
+	"toolkit-proxy/internal/rdpenv"
 )
 
 //go:embed monitor/*
 var monitorUI embed.FS
 
 type monitorSettings struct {
+	Terminals       []string               `json:"terminals,omitempty"`
 	AllowManagement bool                   `json:"allow_management,omitempty"`
 	Enabled         bool                   `json:"enabled"`
 	UsePassword     bool                   `json:"use_password"`
@@ -48,6 +51,7 @@ type channelInfo struct {
 }
 
 type proxyMonitor struct {
+	agents         monitorAgents
 	mainJournal    *journal
 	rdpJournal     *journal
 	homes          *databaseHomes
@@ -98,6 +102,9 @@ func (c channelInfo) withLabel(label channelInfo) channelInfo {
 }
 
 func monitorChannels(cfg settings) (map[string]channelInfo, error) {
+	if !validMonitorTerminals(cfg.Monitor.Terminals) {
+		return nil, errors.New("invalid monitor terminals")
+	}
 	if len(cfg.Monitor.DatabaseLabels) > 512 {
 		return nil, errors.New("too many database labels")
 	}
@@ -198,7 +205,7 @@ func monitorDir(port int) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	dir := filepath.Join(root, "1C-MCP-Toolkit-monitor-"+strconv.Itoa(port))
+	dir := filepath.Join(root, "1C-MCP-Toolkit-monitor-"+strconv.Itoa(port)+rdpenv.Suffix)
 	return dir, privateMonitorDir(dir)
 }
 
@@ -217,6 +224,7 @@ func startMonitor(cfg settings, lookup func(string) *lane) (*proxyMonitor, error
 	}
 	m := &proxyMonitor{host: "127.0.0.1:" + strconv.Itoa(cfg.Port), channels: scope, lookup: lookup, usePassword: cfg.Monitor.UsePassword, configPath: configPath}
 	m.configured = cfg.Monitor.Channels
+	m.agents.names = slices.Clone(cfg.Monitor.Terminals)
 	m.management = cfg.Monitor.AllowManagement
 	m.rdpEnabled = cfg.RDP
 	m.autoRegister, m.explicitScope = cfg.AutoRegister, cfg.Monitor.Channels != nil
@@ -332,6 +340,19 @@ func (m *proxyMonitor) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	q := r.URL.Query()
+	if r.URL.Path == "/ui/terminals" {
+		m.terminalHistory(w, q)
+		return
+	}
+	if name := q.Get("terminal"); name != "" && r.URL.Path == "/ui/channels" {
+		rows := m.terminalSnapshots(name)
+		if len(rows) != 1 || q.Has("channel") {
+			w.WriteHeader(404)
+			return
+		}
+		writeJSON(w, 200, object{"terminals": rows, "now": time.Now().UTC()})
+		return
+	}
 	if name := q.Get("channel"); name != "" {
 		if _, ok := m.visible()[name]; !ok {
 			w.WriteHeader(404)
@@ -437,6 +458,11 @@ func (m *proxyMonitor) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		out := object{"channels": rows, "version": proxyVersion, "now": now.UTC(), "gap": m.history.gapTime(), "policy": policy}
+		if q.Get("channel") == "" {
+			if terminals := m.terminalSnapshots(""); len(terminals) > 0 {
+				out["terminals"] = terminals
+			}
+		}
 		m.addJournalViews(out, rows, now)
 		if epfVersion.MatchString(proxyBuild) {
 			out["build"] = proxyBuild
@@ -445,6 +471,10 @@ func (m *proxyMonitor) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	result, status := m.history.read(r.Context(), r.URL.Path, q)
+	if status == http.StatusOK && (r.URL.Path == "/ui/log" || r.URL.Path == "/ui/stats") &&
+		q.Get("channel") == "" && q.Get("project") == "" && len(m.terminalSnapshots("")) > 0 {
+		result["terminal_history"] = true
+	}
 	if status == http.StatusOK && r.URL.Path == "/ui/call" {
 		call := result["call"].(callRecord)
 		if route := m.visible()[call.Channel].dvc; route != nil {

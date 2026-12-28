@@ -35,7 +35,7 @@ func (c channelConnector) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 		http.Error(w, "invalid channel", http.StatusBadRequest)
 		return
 	}
-	if req.URL.Path == "/ui" || strings.HasPrefix(req.URL.Path, "/ui/") {
+	if req.URL.Path == "/mcp/rdp" || req.URL.Path == "/ui" || strings.HasPrefix(req.URL.Path, "/ui/") {
 		c.local.ServeHTTP(w, req)
 		return
 	}

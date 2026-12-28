@@ -3,10 +3,12 @@
 #define NOMINMAX
 #include <windows.h>
 #include <wrl.h>
+#include <wrl/wrappers/corewrappers.h>
 #include <tsvirtualchannels.h>
 #include <sddl.h>
 #include <bcrypt.h>
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <memory>
 #include <string>
@@ -107,9 +109,9 @@ bool trusted(HANDLE pipe, const Identity& self) {
 struct Pending {
     Handle event{CreateEventW(nullptr,TRUE,FALSE,nullptr)};
     OVERLAPPED ov{};
-    HANDLE pipe;
+    HANDLE pipe,stop;
     bool active=false;
-    explicit Pending(HANDLE h) : pipe(h) { ov.hEvent=event.value; }
+    Pending(HANDLE h,HANDLE cancel) : pipe(h),stop(cancel) { ov.hEvent=event.value; }
     ~Pending() {
         if (active) {
             CancelIoEx(pipe,&ov);
@@ -118,7 +120,7 @@ struct Pending {
         }
     }
     bool begin(bool write,BYTE* data,DWORD n) {
-        if (!event.valid() || active) return false;
+        if (!event.valid() || active || WaitForSingleObject(stop,0)!=WAIT_TIMEOUT) return false;
         ResetEvent(event.value);
         BOOL ok=write ? WriteFile(pipe,data,n,nullptr,&ov) : ReadFile(pipe,data,n,nullptr,&ov);
         if (!ok && GetLastError()!=ERROR_IO_PENDING) return false;
@@ -126,7 +128,9 @@ struct Pending {
         return true;
     }
     bool finish(DWORD& n,DWORD timeout) {
-        if (!active || WaitForSingleObject(event.value,timeout)!=WAIT_OBJECT_0) return false;
+        HANDLE events[]={stop,event.value};
+        if (!active || WaitForMultipleObjects(ARRAYSIZE(events),events,FALSE,timeout)!=WAIT_OBJECT_0+1)
+            return false;
         active=false;
         return GetOverlappedResult(pipe,&ov,&n,FALSE) && n>0;
     }
@@ -145,13 +149,16 @@ struct Pending {
 
 std::atomic<long> connections{0};
 constexpr DWORD capacity=256*1024;
+using ConnectionTag=std::array<BYTE,16>;
 struct Lifetime {
     Handle stop{CreateEventW(nullptr,TRUE,FALSE,nullptr)};
+    bool stopped() const { return WaitForSingleObject(stop.value,0)!=WAIT_TIMEOUT; }
 };
 
 class Channel final : public RuntimeClass<RuntimeClassFlags<ClassicCom>,IWTSVirtualChannelCallback> {
     ComPtr<IWTSVirtualChannel> channel;
     std::shared_ptr<Lifetime> life;
+    ConnectionTag tag;
     Handle arrived{CreateEventW(nullptr,FALSE,FALSE,nullptr)};
     SRWLOCK lock=SRWLOCK_INIT;
     BYTE queue[capacity];
@@ -163,11 +170,18 @@ class Channel final : public RuntimeClass<RuntimeClassFlags<ClassicCom>,IWTSVirt
     // One asynchronous pipe read runs alongside bounded writes. OnClose
     // may arrive before the last callback's wakeup. Drain those bytes first.
     void relay() {
+        if (life->stopped()) return;
         Identity self;
         if (!self.read(GetCurrentProcess())) { TRACE_FAILURE(); return; }
+#ifdef TOOLKIT_DEV
+        auto name=std::wstring(LR"(\\.\pipe\1c-mcp-toolkit-dev1-)")+self.logon;
+#else
         auto name=std::wstring(LR"(\\.\pipe\1c-mcp-toolkit-dvc1-)")+self.logon;
+#endif
 #ifdef TOOLKIT_ISOLATED_TEST_PIPE
         name+=L"-stand";
+#elif defined(TOOLKIT_NATIVE_TEST_PIPE)
+        name=L"\\\\.\\pipe\\1c-mcp-toolkit-native-"+std::to_wstring(GetCurrentProcessId());
 #endif
         Handle pipe;
         const auto end=GetTickCount64()+3000;
@@ -180,14 +194,17 @@ class Channel final : public RuntimeClass<RuntimeClassFlags<ClassicCom>,IWTSVirt
                 WaitForSingleObject(life->stop.value,50)!=WAIT_TIMEOUT) { TRACE_FAILURE(); return; }
         } while (GetTickCount64()<end);
         if (!pipe.valid() || !trusted(pipe.value,self)) { TRACE_FAILURE(); return; }
-        BYTE intro[]={'M','C','P','I',1,0,0,0};
+        // MCPI v2: the peer verifies mstsc before acknowledging the version.
+        // Only then send the local tag, ahead of any untrusted DVC bytes.
+        BYTE intro[]={'M','C','P','I',2,0,0,0};
         BYTE reply[sizeof(intro)]{},block[1500],batch[16384];
-        Pending in(pipe.value),out(pipe.value);
+        Pending in(pipe.value,life->stop.value),out(pipe.value,life->stop.value);
         if (!out.transfer(true,intro,sizeof(intro),3000) ||
-            !in.transfer(false,reply,sizeof(reply),3000) || memcmp(intro,reply,sizeof(intro))) { TRACE_FAILURE(); return; }
+            !in.transfer(false,reply,sizeof(reply),3000) || memcmp(intro,reply,sizeof(intro)) ||
+            !out.transfer(true,tag.data(),DWORD(tag.size()),3000)) { TRACE_FAILURE(); return; }
         HANDLE events[]={life->stop.value,in.event.value,arrived.value};
         for (;;) {
-            if (WaitForSingleObject(life->stop.value,0)!=WAIT_TIMEOUT) return;
+            if (life->stopped() || overflow) return;
             AcquireSRWLockExclusive(&lock);
             DWORD n=std::min<DWORD>(sizeof(batch),std::min(used,capacity-head));
             memcpy(batch,queue+head,n);
@@ -202,7 +219,7 @@ class Channel final : public RuntimeClass<RuntimeClassFlags<ClassicCom>,IWTSVirt
             if (ready==WAIT_OBJECT_0+1) {
                 DWORD count=0;
                 if (!in.finish(count,0)) { TRACE_FAILURE(); return; }
-                if (!closed && FAILED(channel->Write(count,block,nullptr))) return;
+                if (!closed && !life->stopped() && FAILED(channel->Write(count,block,nullptr))) return;
             } else if (ready!=WAIT_OBJECT_0+2 && ready!=WAIT_TIMEOUT) { TRACE_FAILURE(); return; }
         }
     }
@@ -221,7 +238,8 @@ class Channel final : public RuntimeClass<RuntimeClassFlags<ClassicCom>,IWTSVirt
         FreeLibraryAndExitThread(dll,0);
     }
 public:
-    Channel(IWTSVirtualChannel* c,std::shared_ptr<Lifetime> state) : channel(c),life(std::move(state)) {}
+    Channel(IWTSVirtualChannel* c,std::shared_ptr<Lifetime> state,ConnectionTag id)
+        : channel(c),life(std::move(state)),tag(id) {}
     bool start() {
         if (!arrived.valid() || !GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS,
             reinterpret_cast<LPCWSTR>(&run),&module)) return false;
@@ -234,6 +252,7 @@ public:
     }
     HRESULT STDMETHODCALLTYPE OnDataReceived(ULONG n,BYTE* p) override {
         if (!p || !n) return E_INVALIDARG;
+        if (life->stopped()) return E_ABORT;
         AcquireSRWLockExclusive(&lock);
         bool ok=!closed && n<=capacity-used;
         if (ok) {
@@ -258,15 +277,56 @@ public:
 };
 
 class Listener final : public RuntimeClass<RuntimeClassFlags<ClassicCom>,IWTSListenerCallback> {
-public:
+    Wrappers::SRWLock gate;
     std::shared_ptr<Lifetime> state;
+    ConnectionTag tag{};
+    bool connected=false,terminated=false;
+
+    void retire() {
+        if (state) SetEvent(state->stop.value);
+        state.reset();
+        tag={};
+        connected=false;
+    }
+public:
+    HRESULT begin(bool mark) {
+        auto guard=gate.LockExclusive();
+        if (terminated) return E_UNEXPECTED;
+        if (connected) retire();
+        if (!state) {
+            try { state=std::make_shared<Lifetime>(); } catch (...) { return E_OUTOFMEMORY; }
+            if (!state->stop.valid()) { state.reset(); return E_FAIL; }
+        }
+        // A DVC opened before Connected may carry a legacy form. It keeps its
+        // zero tag even after Connected. Randomness failure has the same scope.
+        if (mark && BCryptGenRandom(nullptr,tag.data(),ULONG(tag.size()),BCRYPT_USE_SYSTEM_PREFERRED_RNG)<0)
+            tag={};
+        connected=mark;
+        return S_OK;
+    }
+    void disconnect(bool final) {
+        auto guard=gate.LockExclusive();
+        if (final) terminated=true;
+        retire();
+    }
     HRESULT STDMETHODCALLTYPE OnNewChannelConnection(IWTSVirtualChannel* c,BSTR,BOOL* accept,
                                                       IWTSVirtualChannelCallback** result) override {
         if (!c || !accept || !result) return E_POINTER;
         *accept=FALSE;
         *result=nullptr;
+        // Snapshot both the event and the tag under the same lock. Never
+        // reset a stop event: old callbacks must stay retired on reconnect.
+        std::shared_ptr<Lifetime> current;
+        ConnectionTag id;
+        {
+            auto guard=gate.LockShared();
+            if (!state) return S_OK;
+            current=state;
+            id=tag;
+        }
         if (++connections>8) { --connections; return S_OK; }
-        auto ch=Make<Channel>(c,state);
+        auto ch=Make<Channel>(c,current,id);
+        if (current->stopped()) { --connections; return S_OK; }
         if (!ch || !ch->start()) { --connections; return E_FAIL; }
         *result=ch.Detach();
         *accept=TRUE;
@@ -280,18 +340,29 @@ class Plugin final : public RuntimeClass<RuntimeClassFlags<ClassicCom>,IWTSPlugi
 public:
     HRESULT STDMETHODCALLTYPE Initialize(IWTSVirtualChannelManager* manager) override {
         if (!manager) return E_POINTER;
+        if (callback) return E_UNEXPECTED;
         callback=Make<Listener>();
         if (!callback) return E_OUTOFMEMORY;
-        try { callback->state=std::make_shared<Lifetime>(); } catch (...) { return E_OUTOFMEMORY; }
-        if (!callback->state->stop.valid()) return E_FAIL;
-        return manager->CreateListener("MCPDVC1",0,callback.Get(),listener.ReleaseAndGetAddressOf());
+        HRESULT hr=callback->begin(false);
+        if (SUCCEEDED(hr))
+#ifdef TOOLKIT_DEV
+            hr=manager->CreateListener("MCPDEV1",0,callback.Get(),listener.ReleaseAndGetAddressOf());
+#else
+            hr=manager->CreateListener("MCPDVC1",0,callback.Get(),listener.ReleaseAndGetAddressOf());
+#endif
+        if (FAILED(hr)) callback->disconnect(true);
+        return hr;
     }
-    HRESULT STDMETHODCALLTYPE Connected() override { return S_OK; }
-    HRESULT STDMETHODCALLTYPE Disconnected(DWORD) override { return S_OK; }
+    HRESULT STDMETHODCALLTYPE Connected() override {
+        return callback ? callback->begin(true) : E_UNEXPECTED;
+    }
+    HRESULT STDMETHODCALLTYPE Disconnected(DWORD) override {
+        if (callback) callback->disconnect(false);
+        return S_OK;
+    }
     HRESULT STDMETHODCALLTYPE Terminated() override {
-        if (callback && callback->state) SetEvent(callback->state->stop.value);
+        if (callback) callback->disconnect(true);
         listener.Reset();
-        callback.Reset();
         return S_OK;
     }
 };

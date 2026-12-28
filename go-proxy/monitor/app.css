@@ -55,6 +55,15 @@ input,select{width:100%;font-size:14px;color:var(--ink)}
 .db-title code{color:#526879;font-size:13px}
 .db-title button{font-size:13px;padding:4px 9px}
 .db-group+.table{margin-top:10px}
+.agent-group{margin:24px 0}
+.agent-cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(360px,100%),1fr));gap:12px;margin:12px 0}
+.agent-card{background:white;border:1px solid var(--line);border-radius:11px;padding:16px;overflow-wrap:anywhere;min-width:0}
+.agent-card .db-title a:first-child{font-size:17px}
+.agent-card .db-title .kind{margin-right:auto;font-size:13px}
+.agent-session{display:flex;align-items:center;gap:8px 12px;flex-wrap:wrap;border-top:1px solid var(--line);margin-top:12px;padding-top:12px}
+.agent-session small:last-child{flex-basis:100%}
+.agent-progress{flex:1 1 11rem;min-width:0}
+.agent-progress progress{width:100%;accent-color:var(--accent);height:9px}
 .journal-panels{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(440px,100%),1fr));gap:12px;margin:16px 0}
 .journal-panel{border:1px solid var(--line);border-radius:10px;background:#fff;padding:14px}
 .journal-head{display:flex;flex-wrap:wrap;align-items:center;gap:10px}

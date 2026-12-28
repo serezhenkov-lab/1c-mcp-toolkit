@@ -1,0 +1,8 @@
+{
+  "rdp_environment": "dev",
+  "port": 49371,
+  "channels": [],
+  "rdp_dvc": true,
+  "auto_register": false,
+  "monitor": {"enabled": false}
+}

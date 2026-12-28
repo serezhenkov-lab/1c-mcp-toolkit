@@ -114,15 +114,22 @@ async def check_embedded(port, job):
         else:
             raise TimeoutError("Local EPF did not start")
     subprocess.run(["pwsh", "-NoProfile", "-NonInteractive", "-Command",
-                    f"$null=Get-NetTCPConnection -State Listen -LocalPort {port} "
-                    f"-OwningProcess {live[0]} -ErrorAction Stop"],
+                    f"$s=@(Get-NetTCPConnection -State Listen -LocalPort {port} -ErrorAction Stop); "
+                    f"if ($s.Count -ne 1 -or $s[0].OwningProcess -ne {live[0]} -or "
+                    "$s[0].LocalAddress -ne '127.0.0.1') { throw 'Unexpected listener' }"],
                    timeout=20, check=True, creationflags=subprocess.CREATE_NO_WINDOW)
+    async with httpx.AsyncClient(trust_env=False, timeout=10) as hc:
+        for headers in ({}, {"Authorization": "Bearer " + uuid4().hex}):
+            probe = await hc.post(f"http://127.0.0.1:{port}/mcp", headers=headers,
+                                  json={"jsonrpc": "2.0", "id": 1, "method": "tools/list"})
+            assert probe.status_code == 401, f"Unauthorized probe: {probe.status_code}"
+    print("Listener on loopback belongs to one test client, missing/wrong Bearer rejected", flush=True)
 
 
 async def run(args):
     if not __debug__:
         raise ValueError("Keep checks enabled")
-    epf = args.epf.resolve(strict=True)
+    epf = args.epf.resolve(strict=True) if args.epf else None
     exe = args.exe.resolve(strict=True) if args.exe else None
     local = (ROOT / ".local").resolve(strict=True)
     if not all(f.is_file() and f.is_relative_to(local) for f in (exe, epf) if f is not None):
@@ -135,9 +142,34 @@ async def run(args):
         (work / name).mkdir()
         checked_copy(FIXTURE, work / name / "1Cv8.1CD", FIXTURE_HASH)
     env = dict(os.environ, NO_PROXY="127.0.0.1,localhost", TEMP=str(work), TMP=str(work), LOCALAPPDATA=str(work))
+    bearer = uuid4().hex if embedded else None
     subprocess.run(["pwsh", "-NoProfile", "-File", Path(__file__).with_name("channel_preflight.ps1"),
-                    "-Stand", work], check=True, env=env, creationflags=subprocess.CREATE_NO_WINDOW)
+                    "-Stand", work, *(["-EmbeddedLoopback"] if embedded else [])],
+                   input=(bearer + "\n").encode("ascii") if embedded else None,
+                   check=True, env=env, creationflags=subprocess.CREATE_NO_WINDOW)
     port = free_port()
+    user = "MVPTester"
+    if args.project_smoke:
+        # Never read an existing registry. The adapter creates a synthetic
+        # file in this run's fresh directory and uses the actual Go selector.
+        selected = json.loads(subprocess.check_output(
+            ["go", "run", "./testdata/embedded_stand", work.name, str(port), CLIENT.parent],
+            cwd=ROOT / "go-proxy", env=dict(os.environ, GOPROXY="off", GOTOOLCHAIN="local"), timeout=90))
+        assert selected == dict(mode="embedded", port=port, user=user, auth="password",
+                                build=str(work / "qa2"), builder=user, bin=str(CLIENT.parent))
+        user = selected["user"]
+        print("Isolated project alias selected the test database over the build default", flush=True)
+        if args.harness_build:
+            builder, source = (p.resolve(strict=True) for p in args.harness_build)
+            if (builder.name != "epf-build.ps1" or not builder.is_file() or len(builder.drive) != 2 or
+                    source.name != "MCPToolkit.xml" or not source.is_file() or not source.is_relative_to(local)):
+                raise ValueError("Expected a local Harness build script and an isolated Toolkit dump")
+            epf = work / "Toolkit.epf"
+            subprocess.run(["powershell.exe", "-NoProfile", "-NonInteractive", "-File", builder,
+                            "-V8Path", selected["bin"], "-InfoBasePath", selected["build"],
+                            "-UserName", selected["builder"], "-SourceFile", source, "-OutputFile", epf],
+                           cwd=work, env=env, check=True, timeout=300)
+            assert epf.resolve(strict=True) == epf and epf.stat().st_size
     cfg = work / "config.json"
     cfg.write_text(json.dumps(dict(port=port, channels=[], auto_register=True)), encoding="utf-8")
     channel = "pilot-" + uuid4().hex[:12]
@@ -150,6 +182,8 @@ async def run(args):
         stack.callback(discard_launch_files, work)
         if embedded:
             startup_params = f"startup;mode=embedded;port={port};auth=password"
+            if args.project_smoke:
+                startup_params = "startup;mode={mode};port={port};auth={auth}".format(**selected)
         else:
             startup_params = f"startup;mode=proxy;url={address};channel={channel};auth=password"
             # No response body, launcher, password or command line in the report.
@@ -179,7 +213,7 @@ async def run(args):
         startup.dwFlags |= subprocess.STARTF_USESHOWWINDOW
         startup.wShowWindow = win32con.SW_HIDE
         child = subprocess.Popen([
-            CLIENT, "ENTERPRISE", "/F", work / "qa1", "/N", "MVPTester", "/Execute", epf, "/C",
+            CLIENT, "ENTERPRISE", "/F", work / "qa1", "/N", user, "/Execute", epf, "/C",
             startup_params,
             "/DisableStartupDialogs", "/DisableStartupMessages", "/Out", work / "test.log",
         ], cwd=work, env=env, startupinfo=startup)
@@ -220,7 +254,8 @@ async def run(args):
             while True:
                 if time.monotonic() > deadline:
                     raise TimeoutError("No unique, registered form")
-                async with transport(endpoint) as streams:
+                headers = {"Authorization": "Bearer " + bearer} if embedded else None
+                async with transport(endpoint, headers=headers) as streams:
                     async with ClientSession(*streams[:2], read_timeout_seconds=timedelta(seconds=190)) as client:
                         await client.initialize()
                         if embedded:
@@ -248,6 +283,15 @@ async def run(args):
                                 assert_catalog((await client.list_tools()).tools, args.route)
                         live = job_clients(job)
                         assert len(live) == 1 and (live == [child.pid]) == (phase == "restart")
+                        if embedded:
+                            identity = await command(client, "execute_code", execution_context="server", code=(
+                                'У = ПользователиИнформационнойБазы.ТекущийПользователь(); '
+                                'Результат = У.Имя = "MVPTester" '
+                                'И Не У.ЗащитаОтОпасныхДействий.ПредупреждатьОбОпасныхДействиях '
+                                'И ХранилищеОбщихНастроек.Загрузить("MCPToolkit","EmbeddedStand") '
+                                f'= "{work.name}";'))
+                            assert identity.get("data") in (True, "true"), "Wrong database or owner"
+                            print(phase, "same isolated database, MVPTester warning off", flush=True)
                         check = await command(client, "execute_query", query="ВЫБРАТЬ 42 КАК Ответ")
                         assert check["data"] == [{"Ответ": 42}]
                         print(phase, "single verified client and result 42", flush=True)
@@ -304,9 +348,18 @@ if __name__ == "__main__":
     proxy_kind = parser.add_mutually_exclusive_group()
     proxy_kind.add_argument("--exe", type=Path)
     proxy_kind.add_argument("--python", action="store_true")
-    parser.add_argument("--epf", type=Path, required=True)
+    artifact = parser.add_mutually_exclusive_group(required=True)
+    artifact.add_argument("--epf", type=Path)
+    artifact.add_argument("--harness-build", nargs=2, type=Path, metavar=("EPF_BUILD_PS1", "SOURCE_XML"),
+                          help="Build a new EPF on the project's second database before the embedded smoke")
     parser.add_argument("--sse", action="store_true")
+    parser.add_argument("--project-smoke", action="store_true",
+                        help="Resolve a synthetic .v8-project.json with the Go adapter (embedded only)")
     args = parser.parse_args()
+    if args.project_smoke and args.route != "embedded":
+        parser.error("--project-smoke requires the embedded route")
+    if args.harness_build and not args.project_smoke:
+        parser.error("--harness-build requires --project-smoke")
     if bool(args.python or args.exe) != (args.route != "embedded"):
         parser.error("Use --python or --exe only with http or file")
     asyncio.run(run(args))
