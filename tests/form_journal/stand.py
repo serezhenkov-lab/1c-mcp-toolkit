@@ -71,11 +71,15 @@ def instrument(text, work, count, runs):
             raise ValueError(name)
     text = replace(text, "Данные.Ответ = ТекстДляЖурнала(Ответ);",
                    "Данные.Ответ = Подробности091(Ответ);\n\tНачалоИтога091 = ТекущаяУниверсальнаяДатаВМиллисекундах();")
-    # C uses the production branch. A forces its fallback, B is test-only.
-    branch = "Данные.Форма = Неопределено И СтрДлина(Данные.Ответ) > 4096"
-    text = replace(text, "Если " + branch, """Если Замер091.Лимит Тогда
-                Итог = ?(Данные.Ответ = Замер091.Метка, Замер091.Метка, "Данные");
-            ИначеЕсли Замер091.Префикс И """ + branch)
+    # C uses the production summary. A serializes data as JSON, B has a test-only budget.
+    summary = "Итог = КраткийИтогДанныхЖурнала(ЗначениеИтога);"
+    text = replace(text, summary, f"""Если Замер091.НовыйИтог Тогда
+            {summary}
+        ИначеЕсли Замер091.Лимит И ТипЗнч(Разбор) = Тип("Структура") И Разбор.Свойство("data") Тогда
+            Итог = ?(Данные.Ответ = Замер091.Метка, Замер091.Метка, "Данные");
+        Иначе
+            Итог = ТекстДляЖурнала(ЗначениеИтога);
+        КонецЕсли;""")
     status = 'Запись.Статус = ?(ЕстьОшибка, "Ошибка", "Выполнено");'
     text = replace(text, status, 'Замер091.Строка.Вставить("summary", ТекущаяУниверсальнаяДатаВМиллисекундах() - НачалоИтога091);\n\t' + status)
     probe = (HERE / "probe.bsl").read_text(encoding="utf-8-sig")
@@ -157,7 +161,7 @@ def summarize(data):
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--smoke", action="store_true", help="One call per profile and variant")
-    parser.add_argument("--preview", action="store_true", help="Compare A vs prefix C with full details")
+    parser.add_argument("--preview", action="store_true", help="Compare A (JSON) vs C (current summary) with full details")
     parser.add_argument("--repeat-pair", action="store_true", help="Repeat only the first full A/C pair")
     args = parser.parse_args()
     if args.repeat_pair and (not args.preview or args.smoke):
