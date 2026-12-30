@@ -1,6 +1,6 @@
 # 1c-mcp-toolkit / TASK-094 — Управление сеансом 1С, отладка и замеры при смене подключения
 
-**Состояние:** Проверены DVC и перенаправленный диск в реальном mstsc. Готово к проверке. 30.12.2026.
+**Состояние:** Выполнено 30.12.2026. Проверены DVC и перенаправленный диск в реальном mstsc.
 
 ## Цель и границы
 
@@ -32,13 +32,13 @@
 
 [Сводная матрица, версии и терминал](TASK-094/evidence/terminal-matrix.md) · [Перенаправленный диск в реальном mstsc](TASK-094/evidence/redirected-drive.md)
 
-[Отладка DVC и шесть переходов](TASK-094/evidence/dvc-debug.md) · [HTTP и файл](TASK-094/evidence/handoff.md) · [Защищённый вход Python](TASK-094/evidence/python-debug.md) · [Схемы и вызовы](TASK-094/evidence/parity-local.md) · [Матрица после изменений](../../../../docs/mcp-tool-matrix.md)
+[Отладка DVC и шесть переходов](TASK-094/evidence/dvc-debug.md) · [HTTP и файл](TASK-094/evidence/handoff.md) · [Защищённый вход Python](TASK-094/evidence/python-debug.md) · [Схемы и вызовы](TASK-094/evidence/parity-local.md) · [Матрица после изменений](../../../../../docs/mcp-tool-matrix.md)
 
 [Условия и версии до изменений](TASK-094/evidence/baseline.md) · [Управление через DVC и проверки 1С](TASK-094/evidence/controls.md) · [Общая история замеров](TASK-094/evidence/debug.md)
 
-[TASK-093](../../archive/2026-12-27-edinyy-katalog-instrumentov-toolkit/tasks/TASK-093.md) · [Управление сеансом](../specs/session-control-and-debug-parity/spec.md#session) · [Отладка, замеры и профили](../specs/session-control-and-debug-parity/spec.md#debug) · [Проверка каждой применимой команды](../specs/session-control-and-debug-parity/spec.md#parity)
+[TASK-093](../../2026-12-27-edinyy-katalog-instrumentov-toolkit/tasks/TASK-093.md) · [Управление сеансом](../specs/session-control-and-debug-parity/spec.md#session) · [Отладка, замеры и профили](../specs/session-control-and-debug-parity/spec.md#debug) · [Проверка каждой применимой команды](../specs/session-control-and-debug-parity/spec.md#parity)
 
-[План](../tasks.md#task-094) · [Решение](../design.md) · [Исследование](../research.md) · [Исходная матрица](../../archive/2026-12-27-edinyy-katalog-instrumentov-toolkit/tasks/TASK-093/evidence/matrix.md) · [Единый контракт TASK-056](../../archive/2026-12-27-edinyy-katalog-instrumentov-toolkit/tasks/TASK-056.md) · [Смена маршрута TASK-057](../../archive/2026-12-27-edinyy-katalog-instrumentov-toolkit/tasks/TASK-057.md)
+[План](../tasks.md#task-094) · [Решение](../design.md) · [Исследование](../research.md) · [Исходная матрица](../../2026-12-27-edinyy-katalog-instrumentov-toolkit/tasks/TASK-093/evidence/matrix.md) · [Единый контракт TASK-056](../../2026-12-27-edinyy-katalog-instrumentov-toolkit/tasks/TASK-056.md) · [Смена маршрута TASK-057](../../2026-12-27-edinyy-katalog-instrumentov-toolkit/tasks/TASK-057.md)
 
 **BPM:** [1750927](https://infostart.ru/bpm/task/1750927/)
-<!-- openspec-bpm: {"parent_id": 1735221, "ticket_id": 1750927, "role": "primary", "first_message_id": 32709475, "synced_sha256": "4181cac51573706aa17fc2a2fc1680bf7a0a0379ca1918837e59ae1a913b523b"} -->
+<!-- openspec-bpm: {"parent_id": 1735221, "ticket_id": 1750927, "role": "primary", "first_message_id": 32709475, "synced_sha256": "008366ad1e6960af77addd719c57d0cfdac8c68def0dbfaee3c8dd5d015297b0"} -->

@@ -44,7 +44,7 @@
 4. В новой MCP-сессии проверьте `debug_status` и до истечения срока вызовите `debug_measure_recover` с прежним `measurement_id`. Повторный запуск замера не нужен. Если ключ или цель не совпали, восстановление запрещено. Прежний срок продолжает действовать до явного продления.
 5. Вызовите `debug_measure_stop` один раз и проверьте `partial`, `reason` и данные обеих целей. После перезапуска прокси заново подтвердите привязку и читайте сохранённые результаты. Управление активным замером через перезапуск процесса не переносится.
 
-Проверки на [HTTP и файле](../openspec/changes/upravlenie-seansom-i-otladka-po-transportam/tasks/TASK-094/evidence/handoff.md) и на [локальной имитации DVC](../openspec/changes/upravlenie-seansom-i-otladka-po-transportam/tasks/TASK-094/evidence/dvc-debug.md) описаны отдельно.
+Проверки на [HTTP и файле](../openspec/changes/archive/2026-12-30-upravlenie-seansom-i-otladka-po-transportam/tasks/TASK-094/evidence/handoff.md) и на [локальной имитации DVC](../openspec/changes/archive/2026-12-30-upravlenie-seansom-i-otladka-po-transportam/tasks/TASK-094/evidence/dvc-debug.md) описаны отдельно.
 
 ## Как измерить одно действие
 

@@ -502,11 +502,11 @@ python go-proxy/verify_retention.py
 
 GoProxy сверяет UUID экземпляра базы, сеанса и цели, номер сеанса, тип клиента и имя базы. Заменить подтверждённую цель внутри действующей регистрации нельзя. При потере агента владелец остановленного клиента может продолжить выполнение и отключиться. Обычные команды формы сохраняют прежние условия доступа.
 
-Для файловой базы используется `DefAlias`. Для клиент-серверной базы нужна компонента EPF с `debug_alias_v1`. Агент берёт имя `Ref` из проверенной регистрации. Через выделенный dbgs доступна клиентская цель. Серверная цель кластера остаётся в его сервисе отладки. [Протокол проверки](../openspec/changes/upravlenie-seansom-i-otladka-po-transportam/tasks/TASK-137/evidence/cluster.md).
+Для файловой базы используется `DefAlias`. Для клиент-серверной базы нужна компонента EPF с `debug_alias_v1`. Агент берёт имя `Ref` из проверенной регистрации. Через выделенный dbgs доступна клиентская цель. Серверная цель кластера остаётся в его сервисе отладки. [Протокол проверки](../openspec/changes/archive/2026-12-30-upravlenie-seansom-i-otladka-po-transportam/tasks/TASK-137/evidence/cluster.md).
 
 При `share_local_profiles=true` и переданном ключе профиля отладка терминала может остаться доступной без общей истории. Если сервис на ПК недоступен или видит другую цель, `debug_status` возвращает `profiles_available=false` и `profiles_reason`. Сверьте клиент, сеанс и экземпляр базы с обеих сторон. Совпадения портов недостаточно.
 
-[Условия переноса замера](../docs/bsl-profiling.md#profile-handoff) и [границы проверки](../openspec/changes/upravlenie-seansom-i-otladka-po-transportam/tasks/TASK-094/evidence/terminal-matrix.md).
+[Условия переноса замера](../docs/bsl-profiling.md#profile-handoff) и [границы проверки](../openspec/changes/archive/2026-12-30-upravlenie-seansom-i-otladka-po-transportam/tasks/TASK-094/evidence/terminal-matrix.md).
 
 ### Отладка при опросе HTTP
 
