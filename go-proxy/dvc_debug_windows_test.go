@@ -230,7 +230,7 @@ func driveDVCRelay(t *testing.T, w *dvcWire, gen string, d *localDebugger, varia
 }
 
 func TestDVCDebugRelay(t *testing.T) {
-	for _, variant := range []string{"store", "no-store", "mismatch", "offline"} {
+	for _, variant := range []string{"store", "store-no-monitor", "no-store", "mismatch", "offline"} {
 		t.Run(variant, func(t *testing.T) {
 			_, fixture, stops := embeddedFixture(t)
 			probe := dbgsSession{client: fixture.client, debugger: uuid.NewString()}
@@ -319,6 +319,8 @@ func TestDVCDebugRelay(t *testing.T) {
 					debugSSECall(t, next, "debug_measure_results", ref, true)
 					debugSSECall(t, other, "debug_measure_results", ref, false)
 					debugSSECall(t, other, "debug_measure_delete", ref, false)
+				}
+				if variant == "store" {
 					waitParityHandoff(t, "DVC debug monitor", func() bool {
 						log := readMonitor(t, h.monitor.history, "log", nil)
 						calls := log["calls"].([]callRecord)
@@ -335,7 +337,8 @@ func TestDVCDebugRelay(t *testing.T) {
 								t.Fatal("sensitive debug data in history")
 							}
 						}
-						return readMonitor(t, h.monitor.history, "stats", nil)["totals"].(totals).Count == len(calls)
+						sum := readMonitor(t, h.monitor.history, "stats", nil)["totals"].(totals)
+						return sum.Count == len(calls) && sum.Success == 8 && sum.Errors == 5
 					})
 					monitorBrowser(t, h.monitor, h)("debug")
 				}

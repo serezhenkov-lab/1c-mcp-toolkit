@@ -155,26 +155,34 @@ func relayFileDebug(t *testing.T, root string, client dbgsClient) *atomic.Int32 
 	return &sent
 }
 
-func TestSSEFileDebuggerOwners(t *testing.T) {
+func TestSSEFileDebuggerSlowBind(t *testing.T) {
+	if testing.Short() {
+		t.Skip("exercises the real file debugger deadline")
+	}
 	root, l, j := localFixture(t)
-	_, fixture, stops := embeddedFixture(t)
-	sent := relayFileDebug(t, l.directory, fixture.client)
+	_, fixture, _ := embeddedFixture(t)
 	d := &fileDebugger{lane: l}
-	d.profiles = fixture.profiles
 	t.Cleanup(d.close)
 	connect, _ := debugSSEServer(t, d)
-	key := uuid.NewString()
-	first := connect(l.name, key, "")
-	other := connect(l.name, uuid.NewString(), key)
-	foreign := connect("other", key, key)
-	debugSSECall(t, first, "debug_measure_list", object{}, true)
-	debugSSECall(t, foreign, "debug_measure_list", object{}, false)
-	// Complete a real file-channel binding using only the disposable lane.
-	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
-	defer cancel()
+	client := connect(l.name, "", "")
+	// Both phases fit individually. Their sum exceeds the former shared
+	// deadline, while the first dbgs request still fits its 8s HTTP timeout.
+	_, attached := bindFileDebugger(t, client, root, l, j, 16*time.Second)
+	time.Sleep(5 * time.Second)
+	relayFileDebug(t, l.directory, fixture.client)
+	if !<-attached {
+		t.Fatal("slow file bind consumed the debugger's timeout")
+	}
+	debugSSECall(t, client, "debug_detach", object{}, true)
+}
+
+func bindFileDebugger(t *testing.T, client *mcp.ClientSession, root string, l *lane, j *journal, delay time.Duration) (string, <-chan bool) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), delay+10*time.Second)
+	t.Cleanup(cancel)
 	attached := make(chan bool, 1)
 	go func() {
-		out, err := first.CallTool(ctx, &mcp.CallToolParams{Name: "debug_attach", Arguments: object{}})
+		out, err := client.CallTool(ctx, &mcp.CallToolParams{Name: "debug_attach", Arguments: object{}})
 		attached <- err == nil && !out.IsError
 	}()
 	var id string
@@ -194,12 +202,32 @@ func TestSSEFileDebuggerOwners(t *testing.T) {
 	}
 	waitRequest(t, l, id)
 	markClaim(t, l, id)
+	time.Sleep(delay)
 	if err := publish(filepath.Join(l.directory, id+".response.json"), object{"id": id, "success": true, "result": object{"session_number": 7}}); err != nil {
 		t.Fatal(err)
 	}
 	if err := l.reconcile(root, j); err != nil {
 		t.Fatal(err)
 	}
+	return id, attached
+}
+
+func TestSSEFileDebuggerOwners(t *testing.T) {
+	root, l, j := localFixture(t)
+	_, fixture, stops := embeddedFixture(t)
+	sent := relayFileDebug(t, l.directory, fixture.client)
+	d := &fileDebugger{lane: l}
+	d.profiles = fixture.profiles
+	t.Cleanup(d.close)
+	connect, _ := debugSSEServer(t, d)
+	key := uuid.NewString()
+	first := connect(l.name, key, "")
+	other := connect(l.name, uuid.NewString(), key)
+	foreign := connect("other", key, key)
+	debugSSECall(t, first, "debug_measure_list", object{}, true)
+	debugSSECall(t, foreign, "debug_measure_list", object{}, false)
+	// Complete a real file-channel binding using only the disposable lane.
+	id, attached := bindFileDebugger(t, first, root, l, j, 0)
 	if !<-attached {
 		t.Fatal("attach failed")
 	}

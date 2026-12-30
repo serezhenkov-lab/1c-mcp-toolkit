@@ -17,10 +17,9 @@ class ParityMatrixTests(unittest.TestCase):
             [cell.strip().replace('¹', '').strip('*') for cell in line.strip('|').split('|')]
             for line in markdown.splitlines() if line.startswith('|')]
         labels = header[2:]
-        # A question mark refers only to the 19 unverified extensions on X.
         profiles = {
             'Go HTTP': ('http', 'http-debug'), 'Go файл': ('file', 'file-debug'),
-            'Go X': ('file', 'file'), 'Go DVC': ('dvc-controls', 'dvc-debug'),
+            'Go X': ('file', 'file-debug'), 'Go DVC': ('dvc-controls', 'dvc-debug'),
             'Встроенный': ('embedded', 'embedded-debug'), 'Py HTTP': ('python', 'python'),
             'Py файл': ('python-file', 'python-file'), 'Py → Go HTTP': ('http', 'python-http-debug'),
             'Py → Go файл': ('file', 'python-file-debug'), 'Go Host': ('go-host', 'go-host'),
@@ -48,8 +47,6 @@ class ParityMatrixTests(unittest.TestCase):
                         mark = '✓'
                     elif name in full:
                         mark = 'З' if name in matrix.MEASURE else 'О'
-                    elif label == 'Go X' and name in (matrix.DEBUG | matrix.MEASURE):
-                        mark = '?'
                     else:
                         mark = '—'
                     self.assertEqual(row[i], mark, (label, name))

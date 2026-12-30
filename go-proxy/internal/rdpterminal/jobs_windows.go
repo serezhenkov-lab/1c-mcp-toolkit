@@ -34,9 +34,10 @@ type process interface {
 	Close() error
 }
 type job struct {
-	owner, id string
-	process   process
-	task      *rdptasks.Task
+	owner, id    string
+	debugChannel string
+	process      process
+	task         *rdptasks.Task
 }
 type runtime struct {
 	log   *rdpops.Ledger
@@ -252,7 +253,11 @@ func (r *runtime) handle(ctx context.Context, owner, m string, b json.RawMessage
 			p, e := r.start(ctx, cfg, *a.Start)
 			if e == nil {
 				state = rdpops.Running
-				r.jobs[owner+a.ID] = job{owner: owner, id: a.ID, process: p}
+				j := job{owner: owner, id: a.ID, process: p}
+				if m == "ensure_toolkit" && a.Start.Debug {
+					j.debugChannel = a.Start.Channel
+				}
+				r.jobs[owner+a.ID] = j
 			}
 		case "run_task":
 			task, e := rdptasks.StartChecked(ctx, *a.Task, live)

@@ -59,7 +59,7 @@ inline Json takeDebugEndpoint(Json& report) {
 }
 
 struct Features {
-    bool debugRelay=false;
+    bool debugRelay=false, debugAlias=false;
     bool monitor=false, versions=false, closeAck=false, shortResult=false, recovery=false, formReads=false, directCode=false;
     Json controls=Json::array();
 
@@ -75,7 +75,10 @@ struct Features {
         if(extended) caps.push_back("form_reads_v1");
         if(direct) caps.push_back("direct_code_v1");
         for(const auto& name:controls) caps.push_back(name.get<std::string>()+"_v1");
-        if(debug) caps.push_back("debug_relay_v1");
+        if(debug) {
+            caps.push_back("debug_relay_v1");
+            caps.push_back("debug_alias_v1");
+        }
         return caps;
     }
 
@@ -101,6 +104,7 @@ struct Features {
             f.controls.push_back(name);
         }
         f.debugRelay=debug && take("debug_relay_v1");
+        f.debugAlias=f.debugRelay && take("debug_alias_v1");
         check(caps==expected);
         return f;
     }

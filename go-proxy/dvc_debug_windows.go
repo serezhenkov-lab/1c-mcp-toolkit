@@ -15,13 +15,15 @@ import (
 )
 
 const dvcDebugCap = "debug_relay_v1"
+const dvcDebugAliasCap = "debug_alias_v1"
 
-// The administrator pins a terminal binding and both independent database
-// identities. Neither the MCP caller nor the terminal can choose another host.
+// The administrator always pins the form, Toolkit database and local port.
+// Only an explicit opt-in delegates the transient dbgs identity to the agent.
 type dvcDebugConfig struct {
 	Binding            string `json:"binding_id"`
 	DatabaseID         string `json:"database_id"`
-	InfobaseID         string `json:"infobase_id"`
+	InfobaseID         string `json:"infobase_id,omitempty"`
+	AutoInfobaseID     bool   `json:"auto_infobase_id,omitempty"`
 	Port               int    `json:"port"`
 	ShareLocalProfiles bool   `json:"share_local_profiles,omitempty"`
 }
@@ -37,8 +39,15 @@ func (cfg settings) validateDebugDVCChannels() error {
 	for name, c := range cfg.DebugDVCChannels {
 		key := strings.ToLower(name)
 		if !validChannel.MatchString(name) || !filepath.IsLocal(name) || names[key] || bindings[c.Binding] ||
-			!dvcUUID(c.Binding) || !databaseID.MatchString(c.DatabaseID) || !dvcUUID(c.InfobaseID) || c.Port < 1 || c.Port > 65535 {
+			!dvcUUID(c.Binding) || !databaseID.MatchString(c.DatabaseID) || c.Port < 1 || c.Port > 65535 {
 			return errors.New("invalid or conflicting debug_dvc_channels entry")
+		}
+		if c.AutoInfobaseID {
+			if c.InfobaseID != "" || c.ShareLocalProfiles || c.Port < 1024 {
+				return errors.New("auto_infobase_id requires a dedicated agent port without infobase_id or share_local_profiles")
+			}
+		} else if !dvcUUID(c.InfobaseID) {
+			return errors.New("debug_dvc_channels requires infobase_id or explicit auto_infobase_id")
 		}
 		if c.ShareLocalProfiles {
 			local, ok := cfg.DebugHTTPChannels[name]
@@ -70,6 +79,8 @@ type dvcDebugger struct {
 	link                *dvcSession
 	number              int
 	targetID, sessionID uuid.UUID
+	aliasSupported      bool
+	proof               *agentDebugProof // guarded by the debugger mutex
 	requests            chan debugExchange
 	pending             map[string]debugExchange // accessed only on the DVC loop
 }
@@ -104,7 +115,8 @@ func (s *dvcSession) debugger(cfg dvcDebugConfig, raw json.RawMessage) *dvcDebug
 func (d *dvcDebugger) pinClient(t dbgsTarget) error {
 	target, err1 := uuid.Parse(t.ID)
 	session, err2 := uuid.Parse(t.SessionID)
-	if err1 != nil || err2 != nil || target == uuid.Nil || session == uuid.Nil || t.Number != d.number ||
+	if d.config.AutoInfobaseID && (d.proof == nil || t.Type != d.proof.kind || !strings.EqualFold(t.Alias, d.client.alias)) ||
+		err1 != nil || err2 != nil || target == uuid.Nil || session == uuid.Nil || t.Number != d.number ||
 		!strings.EqualFold(t.BaseID, d.config.InfobaseID) || d.targetID != uuid.Nil && (target != d.targetID || session != d.sessionID) {
 		return errors.New("dbgs target does not match this DVC registration")
 	}
@@ -231,6 +243,17 @@ func (d *dvcDebugger) call(ctx context.Context, req *mcp.CallToolRequest) (*mcp.
 		return fileDebugResult(nil, errors.New("consumer_changed"))
 	}
 	name := req.Params.Name
+	if d.config.AutoInfobaseID && !d.proof.valid(d.link.gen) {
+		// Loss of the agent must not strand an already stopped client.
+		if name == "debug_status" {
+			return fileDebugResult(object{"available": false, "session_number": d.number,
+				"reason": "agent debug binding unverified", "profiles_available": false}, nil)
+		}
+		if d.session == nil || owner != d.owner || (name != "debug_continue" && name != "debug_detach" &&
+			name != "debug_clear_breakpoint" && name != "debug_measure_stop") {
+			return fileDebugResult(nil, errors.New("agent debug binding unverified"))
+		}
+	}
 	channel := d.link.route.name
 	key := profileKey(extra)
 	pending := d.profiles.hasTransfer(channel)
@@ -259,40 +282,53 @@ func (d *dvcDebugger) call(ctx context.Context, req *mcp.CallToolRequest) (*mcp.
 	existing, previousOwner := d.session, d.owner
 	val, err := d.callBound(ctx, owner, d.number, scope, name, req.Params.Arguments, extra)
 	d.watchDebugOwner(req.Session, owner, existing, previousOwner, nil)
+	if status, ok := val.(object); ok && name == "debug_status" {
+		if d.profiles == nil {
+			status["profiles_available"] = false
+			status["profiles_reason"] = "profile journal unavailable"
+		} else if d.transferRoute != nil && key != [32]byte{} && status["available"] == true {
+			// The terminal already confirmed its client. Only probe the PC
+			// here, without exposing the other service's error or identity.
+			if route, valid := d.transferRoute(); !valid || !d.localClientMatches(ctx, owner, route) {
+				status["profiles_available"] = false
+				status["profiles_reason"] = "shared profile target unavailable or changed"
+			}
+		}
+	}
 	if !d.active() {
 		return fileDebugResult(nil, errors.New("consumer_changed"))
 	}
-	if status, ok := val.(object); ok && name == "debug_status" && d.profiles == nil {
-		status["profiles_available"] = false
-		status["profiles_reason"] = "profile journal unavailable"
-	}
 	return fileDebugResult(val, err)
+}
+
+func (d *dvcDebugger) localClientMatches(ctx context.Context, owner string, route profileRoute) bool {
+	local := localDebugger{client: newDBGSClient(route.config.Port)}
+	defer local.client.http.CloseIdleConnections()
+	if d.session == nil {
+		t, ok := local.embeddedStatus(ctx, owner, d.number, debugTargetOptions{})["target"].(dbgsTarget)
+		return ok && d.pinClient(t) == nil
+	}
+	probe := dbgsSession{client: local.client, debugger: d.session.debugger}
+	t, err := probe.findTarget(ctx, d.number, debugTargetOptions{})
+	return err == nil && d.pinClient(t) == nil
 }
 
 // Keep DVC private unless the administrator has pinned the SAME service on
 // the PC and the authenticated form. Never send a parked UI ID over DVC.
 func (d *dvcDebugger) sharedScope(ctx context.Context, owner, name string, key [32]byte) (string, error) {
 	route, _ := d.transferRoute()
+	cleanup := d.session != nil && d.owner == owner && d.session.measure != nil &&
+		(name == "debug_measure_stop" || name == "debug_measure_clear")
 	if d.session == nil && d.profiles.hasTransfer(route.channel) {
 		t, ok := d.profiles.pendingClient(ctx, route, key)
 		if !ok || d.pinClient(t) != nil {
 			return "", errProfileRecovery
 		}
-	} else if d.session == nil {
-		if d.embeddedStatus(ctx, owner, d.number, debugTargetOptions{})["available"] != true {
+	} else if !cleanup {
+		if d.session == nil && d.embeddedStatus(ctx, owner, d.number, debugTargetOptions{})["available"] != true {
 			return "", errProfileRecovery
 		}
-		local := localDebugger{client: newDBGSClient(route.config.Port)}
-		defer local.client.http.CloseIdleConnections()
-		t, ok := local.embeddedStatus(ctx, owner, d.number, debugTargetOptions{})["target"].(dbgsTarget)
-		if !ok || d.pinClient(t) != nil {
-			return "", errProfileRecovery
-		}
-	} else if !(d.owner == owner && d.session.measure != nil && (name == "debug_measure_stop" || name == "debug_measure_clear")) {
-		probe := dbgsSession{client: newDBGSClient(route.config.Port), debugger: d.session.debugger}
-		defer probe.client.http.CloseIdleConnections()
-		t, err := probe.findTarget(ctx, d.number, debugTargetOptions{})
-		if err != nil || d.pinClient(t) != nil {
+		if !d.localClientMatches(ctx, owner, route) {
 			return "", errProfileRecovery
 		}
 	}

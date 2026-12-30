@@ -219,6 +219,11 @@ func (s *Service) Serve(ctx context.Context, c net.Conn, peer *rdplink.Peer) err
 			}
 		}
 		switch m {
+		case "debug_toolkit":
+			if s.access.Mode != "development" || !s.access.Isolated || !slices.Contains(s.caps, "ensure_toolkit") {
+				return nil, rdplink.ErrDenied
+			}
+			return s.runtime.debugIdentity(ctx, owner, b, func() bool { return live() && s.samePolicy() })
 		case "check_dbgs":
 			if (len(b) != 0 && string(b) != "{}") || s.access.Mode != "development" || !s.access.Isolated || !s.samePolicy() || !live() {
 				return nil, rdplink.ErrDenied

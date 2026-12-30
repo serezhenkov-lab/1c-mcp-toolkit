@@ -30,17 +30,24 @@ const readline=require('node:readline');
         await check('Отладка DVC','Согласована. Проверьте цель через debug_status','Подключён');
         await page.goto(url+'#log?channel=test-a');
         const log=page.locator('#view[data-route="log"]');
-        await log.getByRole('link',{name:'debug_measure_stop',exact:true}).click();
+        const stop=log.getByRole('link',{name:'debug_measure_stop',exact:true});
+        await stop.waitFor();
+        const calls=await log.getByRole('link',{name:/^debug_/}).evaluateAll(nodes=>nodes.map(n=>n.href));
+        assert.equal(calls.length,13);
+        assert.equal(new Set(calls).size,13);
+        await stop.click();
         await page.locator('#view[data-route="call"]').getByText('debug_measure_stop',{exact:true}).first().waitFor();
         await check('Виртуальный канал RDP','SSE');
         await page.goto(url+'#stats?channel=test-a');
-        await page.locator('#view[data-route="stats"]').getByText('debug_measure_stop',{exact:true}).first().waitFor();
+        const stats=page.locator('#view[data-route="stats"]');
+        await stats.getByText('debug_measure_stop',{exact:true}).first().waitFor();
+        assert.deepEqual((await stats.locator('.metrics strong').allTextContents()).slice(0,2),['13','5']);
         assert.deepEqual(errors,[]);
         console.log(step);
         continue;
       }
       if(step.startsWith('control ')){
-        const [,name,number]=step.split(' ');
+        const [,name,number,...protocol]=step.split(' ');
         await page.goto(url);
         await page.getByLabel('Пароль монитора').fill('fixture');
         await page.getByRole('button',{name:'Войти'}).click();
@@ -54,7 +61,7 @@ const readline=require('node:readline');
         for(const link of links){
           await page.goto(link);
           await page.locator('#view[data-route="call"]').getByText(name,{exact:true}).first().waitFor();
-          await check('Виртуальный канал RDP','SSE','Ответ получен');
+          await check('Виртуальный канал RDP',protocol.join(' '),'Ответ получен');
         }
         await page.goto(url+'#stats?channel=test-a');
         const stats=page.locator('#view[data-route="stats"]');

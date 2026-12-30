@@ -160,6 +160,77 @@ func TestRegistrationFileRestart(t *testing.T) {
 	}
 }
 
+func TestRegistrationFileSlowRestart(t *testing.T) {
+	for _, tc := range []struct {
+		name, tool, stage string
+	}{
+		{"claimed", "restart_1c_session", "claimed"},
+		{"unclaimed", "restart_1c_session", "published"},
+		{"expired", "restart_1c_session", "claimed"},
+		{"other", "execute_query", "claimed"},
+		{"control", "restart_1c_session", "claimed"},
+		{"left", "restart_1c_session", "claimed"},
+		{"wrong receipt", "restart_1c_session", "claimed"},
+		{"same form", "restart_1c_session", "claimed"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := testRegistry(t, t.TempDir(), nil)
+			now := time.Now()
+			db, old, attempt := strings.Repeat("1", 64), uuid.NewString(), uuid.NewString()
+			if _, why := r.bind("Alpha", db, old, attempt, true, now); why != "" {
+				t.Fatal(why)
+			}
+			l := r.lanes["Alpha"]
+			for end := time.Now().Add(5 * time.Second); !l.available.Load(); time.Sleep(10 * time.Millisecond) {
+				if time.Now().After(end) {
+					t.Fatal("file worker did not initialize")
+				}
+			}
+			receipt := r.receipt("Alpha", old, attempt)
+			next := now.Add(registrationTTL + time.Second)
+			l.mutex.Lock()
+			j := &job{id: uuid.NewString(), tool: tc.tool, stage: tc.stage, dispatched: true,
+				epoch: l.epoch, forms: map[string]string{old: receipt}, deadline: now.Add(startBudget)}
+			l.active = j
+			if tc.name == "control" {
+				l.control = &job{tool: "restart_1c_session"}
+			}
+			if tc.name == "expired" {
+				j.deadline = next
+			}
+			if tc.name == "wrong receipt" {
+				j.forms[old] = uuid.NewString()
+			}
+			l.mutex.Unlock()
+			if tc.name == "left" {
+				r.leave("Alpha", old, attempt, receipt, true)
+			}
+			id, a := uuid.NewString(), uuid.NewString()
+			if tc.name == "same form" {
+				id = old
+			}
+			if _, why := r.bind("Alpha", strings.Repeat("2", 64), id, a, true, next); why != "channel_conflict" {
+				t.Fatal("foreign database", why)
+			}
+			_, why := r.bind("Alpha", db, id, a, true, next)
+			if tc.name != "claimed" {
+				if why != "reconciliation_required" {
+					t.Fatal("unexpected admission", why)
+				}
+				return
+			}
+			if why != "" || r.receipt("Alpha", id, a) == "" || r.receipt("Alpha", old, attempt) != "" {
+				t.Fatal("restart handoff", why)
+			}
+			l.mutex.Lock()
+			defer l.mutex.Unlock()
+			if l.active != j || l.targetPresentLocked(j, next) || len(l.registration.forms) != 1 {
+				t.Fatal("restart was released or retargeted")
+			}
+		})
+	}
+}
+
 func TestRegistrationSwitch(t *testing.T) {
 	r := testRegistry(t, t.TempDir(), nil)
 	db, instance, first := strings.Repeat("a", 64), uuid.NewString(), uuid.NewString()

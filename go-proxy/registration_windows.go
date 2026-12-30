@@ -275,9 +275,13 @@ func (r *channelRegistry) bind(name, db, instance, attempt string, file bool, no
 	if !file && l != nil && l.fileChannel && l != fenced {
 		return b, "channel_busy"
 	}
+	var restart *job
 	if l != nil {
 		l.mutex.Lock()
 		if l.fileChannel == file {
+			if file && l.registration.database == db {
+				restart = l.expiringRestartLocked(instance, now)
+			}
 			l.expireFormsLocked(now, instance, attempt)
 		} else {
 			l.expireFormsLocked(now, "", "")
@@ -295,7 +299,7 @@ func (r *channelRegistry) bind(name, db, instance, attempt string, file bool, no
 		}
 		return b, reason
 	}
-	b, reason = r.attach(name, db, instance, attempt, file, now)
+	b, reason = r.attach(name, db, instance, attempt, file, now, restart)
 	if reason != "" {
 		lease.rollback()
 		return b, reason
@@ -384,7 +388,7 @@ func (r *channelRegistry) resumeDeliveries() error {
 			return err
 		}
 		if pending {
-			if _, reason := r.attach(b.name, b.database, "", "", true, time.Now()); reason != "" {
+			if _, reason := r.attach(b.name, b.database, "", "", true, time.Now(), nil); reason != "" {
 				return errors.New(reason)
 			}
 		}
@@ -392,7 +396,24 @@ func (r *channelRegistry) resumeDeliveries() error {
 	return nil
 }
 
-func (r *channelRegistry) attach(name, db, instance, attempt string, file bool, now time.Time) (channelBinding, string) {
+// While the old form waits up to 120s for its successor it stops renewing
+// its minute-long registration. Only a claimed restart can bridge that gap.
+// Capture the original receipt before expiry releases the old lease.
+func (l *lane) expiringRestartLocked(instance string, now time.Time) *job {
+	j := l.active
+	if j == nil || j.tool != "restart_1c_session" || !j.dispatched || j.stage != "claimed" ||
+		j.epoch != l.epoch || !now.Before(j.deadline) || l.control != nil || len(l.registration.forms) != 1 {
+		return nil
+	}
+	for old, f := range l.registration.forms {
+		if old != instance && now.Sub(f.seen) >= registrationTTL && f.receipt != "" && j.forms[old] == f.receipt {
+			return j
+		}
+	}
+	return nil
+}
+
+func (r *channelRegistry) attach(name, db, instance, attempt string, file bool, now time.Time, restart *job) (channelBinding, string) {
 	if r.cfg.dormantDVC[strings.ToLower(name)] {
 		return channelBinding{}, "channel_conflict"
 	}
@@ -452,7 +473,9 @@ func (r *channelRegistry) attach(name, db, instance, attempt string, file bool, 
 		}
 		same := l.registration.database == db && l.fileChannel == file
 		if same {
-			if file && len(l.registration.forms) == 0 && (l.active != nil || l.control != nil) {
+			if file && len(l.registration.forms) == 0 && (l.active != nil || l.control != nil) &&
+				(restart == nil || l.active != restart || l.control != nil || restart.stage != "claimed" ||
+					l.resetting || l.blocked || l.restricted != "") {
 				l.mutex.Unlock()
 				return b, "reconciliation_required"
 			}

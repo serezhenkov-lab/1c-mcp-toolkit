@@ -95,6 +95,7 @@ func RunDebugConsole() error {
 func noWindow(uint32) (windowCheck, bool) { return windowCheck{}, true }
 
 type debugSession struct {
+	expected debugClient
 	exitCode *uint32
 	input    io.WriteCloser
 	done     chan error

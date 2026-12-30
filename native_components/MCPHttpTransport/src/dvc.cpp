@@ -41,18 +41,23 @@ public:
         }
     }
 
-    void submit(int port,Json request) {
+    void submit(int port,Json request,bool allowAlias) {
         const bool retain=request.contains("retain");
         check(request.size()==(retain?6:5) && validUuid(request.at("id")) &&
               (!retain || (request.at("cmd")=="setMeasureMode" && request.at("retain")==true)) &&
               request.at("cmd").is_string() && request.at("dbgui").is_string() &&
               request.at("body").is_string() && pending.size()<3);
         endpoint=port;
-        pending.push_back(std::async(std::launch::async,[this,port,m=std::move(request)] {
+        pending.push_back(std::async(std::launch::async,[this,port,allowAlias,m=std::move(request)] {
             Json reply={{"generation",m.at("generation")},{"id",m.at("id")}};
             try {
+                // Never create an interface we cannot safely detach on disconnect.
+                if(m.at("cmd")=="attachDebugUI" && !DebugUI::canAttach(m,allowAlias)) {
+                    reply["error"]="debug_service_unavailable";
+                    return reply.dump();
+                }
                 auto result=ContactLocalDBGS(port,m);
-                ui.observed(m,result);
+                ui.observed(m,result,allowAlias);
                 if(result.contains("status")) {
                     reply["status"]=result.at("status");
                     reply["body"]=std::move(result.at("body"));
@@ -405,7 +410,7 @@ void DvcTransport::Run(std::string channel,std::string database,std::string user
                     switch(kind) {
                     case DebugRequest:
                         check(debugReady);
-                        relay.submit(endpoint.at("port").get<int>(),std::move(m));
+                        relay.submit(endpoint.at("port").get<int>(),std::move(m),features.debugAlias);
                         break;
                     case Ping:
                         check(m.size()==2 && validUuid(m.at("nonce")));

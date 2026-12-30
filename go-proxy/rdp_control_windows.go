@@ -350,6 +350,9 @@ func (t *agentTerminal) refreshStatus(ctx context.Context, s *agentSession, op r
 		if probe && report.Operation.State == rdpops.Running && report.Process != nil && !report.Process.Dialog && report.Process.State == "running" && job.session == s.link.ID() &&
 			(!job.debug || report.Process.Debug == "ready" && t.current(s.link.ID(), "debug_toolkit") == s) {
 			job.ready = t.probe(ctx, s, &job)
+			if op.Kind == "ensure_toolkit" && job.debug && job.ready == "ready" {
+				t.bindDebug(ctx, s, op.ID, job)
+			}
 		}
 	}
 	return t.finishAction(op, job, report.Operation.State, "")
@@ -396,7 +399,7 @@ func (t *agentTerminal) route(s *agentSession, j agentJob) (*dvcRoute, string, s
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if r.name != j.channel || r.db != expected.Database || r.principal != expected.Principal || r.binding != expected.Binding || !r.credentialValid() {
+	if r.resetting || r.name != j.channel || r.db != expected.Database || r.principal != expected.Principal || r.binding != expected.Binding || !r.credentialValid() {
 		return nil, "", "conflict"
 	}
 	if r.active == nil {

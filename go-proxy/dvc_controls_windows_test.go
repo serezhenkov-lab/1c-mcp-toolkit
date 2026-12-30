@@ -247,11 +247,18 @@ func TestDVCControlDuringCode(t *testing.T) {
 }
 
 func TestDVCControlDispatch(t *testing.T) {
-	for _, sse := range []bool{false, true} {
+	for _, tc := range []struct {
+		protocol string
+		monitor  bool
+	}{
+		{"Streamable HTTP", false}, {"Streamable HTTP", true},
+		{"SSE", false}, {"SSE", true},
+	} {
+		sse := tc.protocol == "SSE"
 		for _, name := range []string{"set_approval_mode", "close_1c_session", "restart_1c_session"} {
-			t.Run(fmt.Sprintf("%s/sse=%v", name, sse), func(t *testing.T) {
+			t.Run(fmt.Sprintf("%s/sse=%v/monitor=%v", name, sse, tc.monitor), func(t *testing.T) {
 				h := testDVCHub(t)
-				if sse {
+				if tc.monitor {
 					h.connectMonitor(testDVCMonitor(t, true, map[string]channelInfo{"test-a": {Connection: "rdp_dvc"}}))
 				}
 				w := localDVC(t, h)
@@ -330,7 +337,7 @@ func TestDVCControlDispatch(t *testing.T) {
 					}
 					dispatchCount(t, h.j, "SELECT count(*) FROM dvc_delivery", i+1)
 				}
-				if sse {
+				if tc.monitor {
 					waitParityHandoff(t, "control receipts in monitor", func() bool {
 						raw := readMonitor(t, h.monitor.history, "log", nil)
 						calls := raw["calls"].([]callRecord)
@@ -339,13 +346,13 @@ func TestDVCControlDispatch(t *testing.T) {
 						}
 						for _, record := range calls {
 							if record.Tool != name || record.Operation == "" || record.Operation != record.Job ||
-								record.Receipt != "success" || record.Transport != "SSE" || record.MCP != "success" {
+								record.Receipt != "success" || record.Transport != tc.protocol || record.MCP != "success" {
 								return false
 							}
 						}
 						return readMonitor(t, h.monitor.history, "stats", nil)["totals"].(totals).Count == len(modes)
 					})
-					monitorBrowser(t, h.monitor, h)(fmt.Sprintf("control %s %d", name, len(modes)))
+					monitorBrowser(t, h.monitor, h)(fmt.Sprintf("control %s %d %s", name, len(modes), tc.protocol))
 				}
 			})
 		}

@@ -28,11 +28,54 @@ static void debugCleanup() {
     other.replace(other.find(id),id.size(),uuid());
     ui.observed({{"cmd","detachDebugUI"},{"body",other+"</request>"}},ok);
     check(!ui.cleanup().is_null());
-    ui.observed({{"cmd","setMeasureMode"},{"body",body+"</request>"},{"retain",true}},ok);
+    const auto measure=body+"<measureModeSeanceID>"+uuid()+"</measureModeSeanceID></request>";
+    ui.observed({{"cmd","setMeasureMode"},{"body",measure},{"retain",true}},ok);
     check(ui.cleanup().is_null());
-    ui.observed({{"cmd","setMeasureMode"},{"body",body+"</request>"}},ok);
+    ui.observed({{"cmd","setMeasureMode"},{"body",body+"<measureModeSeanceID>00000000-0000-0000-0000-000000000000</measureModeSeanceID></request>"}},ok);
     check(!ui.cleanup().is_null());
     ui.observed({{"cmd","detachDebugUI"},{"body",body+"</request>"}},ok);
+    check(ui.cleanup().is_null());
+}
+
+static void debugAliasCleanup() {
+    // The actual wire envelope emitted by dbgsSession.request in GoProxy.
+    const std::string header=R"(<?xml version="1.0" encoding="UTF-8"?><request xmlns="http://v8.1c.ru/8.3/debugger/debugRDBGRequestResponse" xmlns:bd="http://v8.1c.ru/8.3/debugger/debugBaseData" xmlns:calc="http://v8.1c.ru/8.3/debugger/debugCalculations" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">)";
+    const std::string options="<options><foregroundAbility>true</foregroundAbility></options></request>";
+    const auto id=uuid();
+    const std::string ref=u8"\u0422\u0435\u0441\u0442 1.2_A-B";
+    auto request=[&](const std::string& alias,const std::string& token) {
+        return header+"<infoBaseAlias>"+alias+"</infoBaseAlias><idOfDebuggerUI>"+token+"</idOfDebuggerUI>";
+    };
+    const auto body=request(ref,id);
+    const Json ok={{"status",200},{"body","<response><result>registered</result></response>"}};
+    auto attach=[&](const std::string& prefix){return Json{{"cmd","attachDebugUI"},{"body",prefix+options}};};
+    DebugUI ui;
+    check(DebugUI::canAttach(attach(request("DefAlias",id)),false));
+    check(!DebugUI::canAttach(attach(body),false) && DebugUI::canAttach(attach(body),true));
+    ui.observed(attach(body),ok);
+    check(ui.cleanup().is_null());
+    for(const auto& bad:std::vector<std::string>{
+        "",".ref","-ref","ref ","ref\n","ref<other>","x&amp;y","name\"","_x/","x</infoBaseAlias><infoBaseAlias>y",
+        std::string(129,'x'),std::string("A\0B",3),std::string("\xc0\xaf",2)}) {
+        auto m=attach(request(bad,id));
+        check(!DebugUI::canAttach(m,true));
+        ui.observed(m,ok,true);
+        check(ui.cleanup().is_null());
+    }
+    for(const auto& bad:{request(ref,"00000000-0000-0000-0000-000000000000"),
+        request(ref,id+"</idOfDebuggerUI><idOfDebuggerUI>"+uuid()),"junk"+body,body+"<extra/>"}) {
+        check(!DebugUI::canAttach(attach(bad),true));
+    }
+    ui.observed(attach(body),ok,true);
+    const auto cleanup=ui.cleanup();
+    check(cleanup.at("cmd")=="detachDebugUI" && cleanup.at("body")==body+"</request>");
+    for(const auto& wrong:{request("Other",id),request(ref,uuid())}) {
+        ui.observed(attach(wrong),ok,true);
+        ui.observed({{"cmd","detachDebugUI"},{"body",wrong+"</request>"}},ok,true);
+        ui.observed({{"cmd","setMeasureMode"},{"body",wrong+"<measureModeSeanceID>"+uuid()+"</measureModeSeanceID></request>"},{"retain",true}},ok,true);
+        check(ui.cleanup()==cleanup);
+    }
+    ui.observed(cleanup,ok,true);
     check(ui.cleanup().is_null());
 }
 
@@ -618,7 +661,18 @@ static void debugNegotiation() {
     // Welcome selects only one of monitor_details and status_version_v1.
     caps.erase(caps.begin()+capabilities.size()+1);
     reject([&]{Features::select(caps,true,true,true,controlTools);});
-    check(Features::select(caps,true,true,true,controlTools,true).debugRelay);
+    const auto selected=Features::select(caps,true,true,true,controlTools,true);
+    check(selected.debugRelay && selected.debugAlias && caps.back()=="debug_alias_v1");
+    auto legacy=caps;
+    legacy.erase(legacy.end()-1);
+    auto old=Features::select(legacy,true,true,true,controlTools,true);
+    check(old.debugRelay && !old.debugAlias);
+    auto invalid=caps;
+    invalid.erase(invalid.end()-2);
+    reject([&]{Features::select(invalid,true,true,true,controlTools,true);});
+    invalid=caps;
+    invalid.push_back("debug_alias_v1");
+    reject([&]{Features::select(invalid,true,true,true,controlTools,true);});
     check(!Features::select(capabilities,true,true,true,controlTools,true).debugRelay);
     for(auto invalid:{Json{{"port",-1},{"number",2}},Json{{"port",65536},{"number",1}},
                       Json{{"port",1550},{"number",0}},Json{{"port","1550"},{"number",1}},
@@ -641,6 +695,7 @@ int main() try {
     std::cout<<"DBGS response headers, chunks, empty ping and total timeout OK\n";
     debugNegotiation();
     debugCleanup();
+    debugAliasCleanup();
     std::cout<<"DVC owned UI cleanup and explicit profile handoff OK\n";
     negotiation();
     controls();

@@ -751,6 +751,9 @@ func (h *dvcHub) serve(ctx context.Context, p dvcStream) {
 	allowDebug = allowDebug && debugConfig.DatabaseID == s.route.db && debugConfig.Binding == m.Binding && slices.Contains(m.Caps, dvcDebugCap)
 	if allowDebug {
 		caps = append(slices.Clone(caps), dvcDebugCap)
+		if debugConfig.AutoInfobaseID && slices.Contains(m.Caps, dvcDebugAliasCap) {
+			caps = append(caps, dvcDebugAliasCap)
+		}
 	}
 	if w.send(dWelcome, object{"generation": s.gen, "binding_id": m.Binding, "attempt": m.Attempt, "proxy_id": h.proxy,
 		"minor": 0, "caps": caps, "required": dvcCaps, "tools": s.tools, "limits": m.Limits}) != nil {
@@ -795,6 +798,9 @@ func (h *dvcHub) serve(ctx context.Context, p dvcStream) {
 	if allowDebug {
 		s.debug = s.debugger(debugConfig, bound.Debug)
 		w.debugRelay = s.debug != nil
+		if s.debug != nil {
+			s.debug.aliasSupported = slices.Contains(caps, dvcDebugAliasCap)
+		}
 	}
 	if requireTransition(h.j.db.Exec("UPDATE dvc_binding SET bound=1 WHERE binding=? AND generation=?", m.Binding, s.gen)) != nil || !s.route.confirmEndpoint() {
 		s.error("storage_unavailable")

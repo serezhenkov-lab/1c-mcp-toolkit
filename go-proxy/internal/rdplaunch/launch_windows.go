@@ -204,6 +204,7 @@ func (l launcher) start(ctx context.Context, cfg Config, r Request) (*Process, e
 		if !debug.ready(ctx) {
 			return nil, ErrStart
 		}
+		debug.expected = expectedDebugClient(r.Client, r.User, db.ref)
 		port := strconv.Itoa(int(d.Port))
 		args[len(args)-1] += ";debug_dbgs_port=" + port
 		args = append(args, "/DEBUG", "-http", "-attach", "/DEBUGGERURL", "http://127.0.0.1:"+port)

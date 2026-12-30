@@ -69,26 +69,33 @@ const (
 var tcpListeners = windows.NewLazySystemDLL("iphlpapi.dll").NewProc("GetExtendedTcpTable")
 
 func loopbackListener(port uint16, pid uint32) listenerState {
-	if port < 1024 || tcpListeners.Find() != nil {
+	if port < 1024 {
 		return listenerUnknown
 	}
 	const ownerPIDListener = 3
+	return classifyListener(ownerTCPTable(ownerPIDListener), port, pid)
+}
+
+func ownerTCPTable(class uintptr) []byte {
+	if tcpListeners.Find() != nil {
+		return nil
+	}
 	size := uint32(4096)
 	for range 4 {
 		if size < 4 || size > 4<<20 {
-			return listenerUnknown
+			return nil
 		}
 		buf := make([]byte, size)
-		code, _, _ := tcpListeners.Call(uintptr(unsafe.Pointer(&buf[0])), uintptr(unsafe.Pointer(&size)), 0, windows.AF_INET, ownerPIDListener, 0)
+		code, _, _ := tcpListeners.Call(uintptr(unsafe.Pointer(&buf[0])), uintptr(unsafe.Pointer(&size)), 0, windows.AF_INET, class, 0)
 		if code == uintptr(windows.ERROR_INSUFFICIENT_BUFFER) {
 			continue
 		}
 		if code != 0 || size > uint32(len(buf)) {
-			return listenerUnknown
+			return nil
 		}
-		return classifyListener(buf[:size], port, pid)
+		return buf[:size]
 	}
-	return listenerUnknown
+	return nil
 }
 func classifyListener(buf []byte, port uint16, pid uint32) listenerState {
 	const row = 24

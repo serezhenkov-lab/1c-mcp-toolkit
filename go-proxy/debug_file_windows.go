@@ -179,6 +179,8 @@ func (d *fileDebugger) discardBinding() {
 	d.removeBinding()
 }
 
+const fileDebugPhaseTimeout = 20 * time.Second
+
 func (d *fileDebugger) prepare(ctx context.Context, route routeStamp) error {
 	l := d.lane
 	l.mutex.Lock()
@@ -198,7 +200,7 @@ func (d *fileDebugger) prepare(ctx context.Context, route routeStamp) error {
 	d.binding = &fileDebugBinding{epoch: epoch, route: route, lease: lease}
 	d.binding.lifetime, d.binding.cancel = context.WithCancel(context.Background())
 	l.mutex.Unlock()
-	ctx, cancel := context.WithCancel(ctx)
+	ctx, cancel := context.WithTimeout(ctx, fileDebugPhaseTimeout)
 	defer cancel()
 	stop := context.AfterFunc(d.binding.lifetime, cancel)
 	defer stop()
@@ -339,7 +341,7 @@ func (d *localDebugger) watchDebugOwner(client *mcp.ServerSession, owner string,
 func (d *fileDebugger) call(ctx context.Context, req *mcp.CallToolRequest, route routeStamp) (*mcp.CallToolResult, error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
+	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	name := req.Params.Name
 	owner, extra, err := debugCaller(ctx, cancel, d.lane.name, req)
@@ -377,6 +379,10 @@ func (d *fileDebugger) call(ctx context.Context, req *mcp.CallToolRequest, route
 			}
 		}()
 	}
+	// On a redirected drive, the form can spend most of its timeout on
+	// _debug_file_bind. Give dbgs its own budget under the same MCP request.
+	ctx, finish := context.WithTimeout(ctx, fileDebugPhaseTimeout)
+	defer finish()
 	existing := d.session
 	previousOwner := d.owner
 	scope := d.lane.name
