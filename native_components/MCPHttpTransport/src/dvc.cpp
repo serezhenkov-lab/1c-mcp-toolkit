@@ -290,10 +290,16 @@ void DvcTransport::Run(std::string channel,std::string database,std::string user
         const bool extended=takeFormFlag(report,"form_reads_v1");
         const bool direct=takeFormFlag(report,"direct_code_v1");
         const auto controls=takeControls(report);
+        const auto diagnostics=takeDiagnostics(report);
         const auto endpoint=takeDebugEndpoint(report);
         const bool journal=takeFormFlag(report,"debug_journal_v1") && endpoint.is_object();
         auto offered=Features::offer(report.is_object(),extended,direct,controls,endpoint.is_object());
         if(journal) offered.push_back("debug_journal_v1");
+        auto offeredTools=withControls(extended?formTools:allowedTools,controls);
+        if(extended) for(const auto& name:diagnostics) {
+            offered.push_back("diag_"+name.get<std::string>());
+            offeredTools.push_back(name);
+        }
         // Only a supporting form can confirm a second Hello. Never forward
         // the one-time proof with monitor details or store it in the profile.
         std::string form,proof;
@@ -341,7 +347,7 @@ void DvcTransport::Run(std::string channel,std::string database,std::string user
                 Features features;
                 Json receipt,gen,tools;
                 auto send=[&](Kind kind,const Json& data) { wire.send(link,kind,data.dump()); };
-                Json hello={{"minor",0},{"caps",offered},{"required",capabilities},{"tools",withControls(extended?formTools:allowedTools,controls)},
+                Json hello={{"minor",0},{"caps",offered},{"required",capabilities},{"tools",offeredTools},
                             {"limits",limits},{"binding_id",binding},{"principal_id",subject},{"database_id",database},
                             {"channel",channel},{"session",session},{"instance",instance},{"attempt",attempt},
                             {"resume",state.at("proxy_id")!=""}};
@@ -429,7 +435,7 @@ void DvcTransport::Run(std::string channel,std::string database,std::string user
                         check(kind==Welcome && m.size()==9 && m.at("binding_id")==binding && m.at("attempt")==attempt &&
                               m.at("minor")==0 && m.at("limits")==limits &&
                               m.at("required")==capabilities);
-                        features=Features::select(m.at("caps"),report.is_object(),extended,direct,controls,endpoint.is_object(),journal);
+                        features=Features::select(m.at("caps"),report.is_object(),extended,direct,controls,endpoint.is_object(),journal,diagnostics);
                         wire.debugRelay=features.debugRelay;
                         check(features.acceptsTools(m.at("tools")));
                         missing.welcome(features.recovery);

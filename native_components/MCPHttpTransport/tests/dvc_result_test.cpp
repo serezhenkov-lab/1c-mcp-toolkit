@@ -120,6 +120,16 @@ static void negotiation() {
     combined.push_back("direct_code_v1");
     check(Features::select(combined,true,true,true).acceptsTools(formTools));
     check(current.acceptsTools(formTools) && !current.acceptsTools(allowedTools));
+    Json flags={{"diag_inspect_form",true},{"diag_analyze_query",false}};
+    auto offeredDiagnostics=takeDiagnostics(flags);
+    check(flags.empty() && offeredDiagnostics==Json::array({"inspect_form"}));
+    auto diagnosticCaps=upgraded;
+    diagnosticCaps.push_back("diag_inspect_form");
+    reject([&]{Features::select(diagnosticCaps,true,true);});
+    auto selectedDiagnostics=Features::select(diagnosticCaps,true,true,false,Json::array(),false,false,offeredDiagnostics);
+    check(selectedDiagnostics.acceptsTools(withControls(formTools,offeredDiagnostics)));
+    check(!selectedDiagnostics.acceptsTools(formTools));
+    check(!current.acceptsTools(withControls(formTools,offeredDiagnostics)));
     auto changed=formTools;
     changed.back()="catalog_probe";
     check(!current.acceptsTools(changed));

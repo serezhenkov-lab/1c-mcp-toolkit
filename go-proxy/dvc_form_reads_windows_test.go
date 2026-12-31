@@ -146,6 +146,36 @@ func TestDVCFormReadNegotiation(t *testing.T) {
 	}
 }
 
+// Build expectations from the common catalog, never from the route allowlist.
+// The native offer must include precisely the same diagnostic commands.
+func diagnosticHello(t *testing.T, h *dvcHub) dvcHello {
+	t.Helper()
+	header, err := os.ReadFile("../native_components/MCPHttpTransport/src/dvc_result.h")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, part, ok := strings.Cut(string(header), "diagnosticTools={")
+	raw, _, end := strings.Cut(part, "};")
+	var names []string
+	if !ok || !end || json.Unmarshal([]byte("["+raw+"]"), &names) != nil {
+		t.Fatal("native diagnostics list")
+	}
+	m := formReadHello()
+	for _, name := range names {
+		m.Tools = append(m.Tools, name)
+		m.Caps = append(m.Caps, "diag_"+name)
+	}
+	if !slices.Equal(names, dvcDiagnostics) {
+		t.Fatal("native and proxy negotiation order differs")
+	}
+	for name, d := range h.index {
+		if (d.Scope == "diagnostic") != slices.Contains(names, name) {
+			t.Fatal("missing or unexpected native diagnostic", name)
+		}
+	}
+	return m
+}
+
 func TestDVCFormReadDispatch(t *testing.T) {
 	ref := object{"_objectRef": true, "ТипОбъекта": "Справочник.Номенклатура", "УникальныйИдентификатор": uuid.NewString()}
 	link := "e1cib/data/Справочник.Номенклатура?ref=" + strings.Repeat("a", 32)
@@ -153,6 +183,12 @@ func TestDVCFormReadDispatch(t *testing.T) {
 		name      string
 		good, bad object
 	}{
+		{"inspect_document", object{"link": link}, object{}},
+		{"compare_objects", object{"mode": "capture", "right": link, "fields": []string{"Дата"}, "match": "multiset"}, object{}},
+		{"analyze_query", object{"query": "ВЫБРАТЬ 42"}, object{}},
+		{"inspect_form", object{}, object{"limit": 0}},
+		{"get_background_jobs", object{"start": "2026-12-30", "end": "2026-12-31"}, object{}},
+		{"explain_access", object{"metadata_object": "Справочник.Номенклатура", "roles_filter": []string{"ПолныеПрава"}, "rights_filter": []string{"Чтение"}}, object{}},
 		{"get_event_log", object{"levels": []string{"Error"}}, object{"levels": []string{"Unknown"}}},
 		{"get_object_by_link", object{"link": link}, object{"link": "bad"}},
 		{"get_link_of_object", object{"object_description": ref}, object{"object_description": object{}}},
@@ -168,11 +204,11 @@ func TestDVCFormReadDispatch(t *testing.T) {
 				h.connectMonitor(testDVCMonitor(t, false, nil))
 			}
 			w := localDVC(t, h)
-			m := formReadHello()
+			m := diagnosticHello(t, h)
 			gen := boundDVC(t, h, w, m, nil)
 			readyDVC(t, h, w, gen)
 			r := h.routes[m.Channel]
-			ctx, cancel := context.WithTimeout(t.Context(), 24*time.Second)
+			ctx, cancel := context.WithTimeout(t.Context(), 36*time.Second)
 			defer cancel()
 			c := formReadClient(t, ctx, r, protocol == "sse")
 			list, err := c.ListTools(ctx, nil)

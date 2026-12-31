@@ -59,7 +59,7 @@ func (j *journal) sweepDVCReads() (int, error) {
 	}
 	defer tx.Rollback()
 	args := []any{"execute_query", "get_metadata"}
-	for _, name := range dvcFormReads {
+	for _, name := range dvcExtendedReads {
 		args = append(args, name)
 	}
 	allowed := strings.Repeat("?,", len(args)-1) + "?"

@@ -120,7 +120,7 @@ func (s *dvcSession) readyForCalls() {
 		return
 	}
 	names := slices.Clone(r.legacyPublication.Names)
-	for _, name := range dvcFormReads {
+	for _, name := range dvcExtendedReads {
 		if slices.Contains(s.tools, name) {
 			names = append(names, name)
 		}
@@ -432,7 +432,7 @@ func (r *dvcRoute) invokeOn(ctx context.Context, name string, args object, gener
 	}
 	key := uuid.NewString()
 	_, explicitKey := args["request_id"]
-	if explicitKey && slices.Contains(dvcFormReads, name) {
+	if explicitKey && slices.Contains(dvcExtendedReads, name) {
 		// These form commands have no public request_id parameter.
 		return failure("invalid_params")
 	}

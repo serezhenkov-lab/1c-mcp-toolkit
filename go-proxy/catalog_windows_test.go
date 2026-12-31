@@ -511,3 +511,59 @@ func testFormOnlyCommand(t *testing.T, name string, args object, invalid ...obje
 	dispatchCount(t, h.j, "SELECT count(*) FROM dvc_delivery", 0)
 	t.Logf("%s: form=1, invalid=0, server_host=0, DVC=0", name)
 }
+
+func TestLiveFormCatalogParity(t *testing.T) {
+	for _, restricted := range []bool{false, true} {
+		h := testDVCHub(t)
+		m := diagnosticHello(t, h)
+		m.Caps = append(m.Caps, "direct_code_v1", "close_ack", "recovery_v1")
+		for _, name := range []string{"set_approval_mode", "restart_1c_session", "close_1c_session"} {
+			m.Caps = append(m.Caps, name+"_v1")
+			m.Tools = append(m.Tools, name)
+		}
+		if restricted {
+			m.Caps = slices.DeleteFunc(m.Caps, func(s string) bool { return s == "diag_inspect_form" })
+		}
+		want := []string{"get_channel_status", "list_channels", "get_operation_by_request_id"}
+		for name := range h.index {
+			if !restricted || name != "inspect_form" {
+				want = append(want, name)
+			}
+		}
+		w := localDVC(t, h)
+		gen := boundDVC(t, h, w, m, nil)
+		readyDVC(t, h, w, gen)
+		list, err := clientDVC(t, h, m.Channel).ListTools(t.Context(), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		tools := catalogNames(t, list.Tools, slices.Clone(want))
+		checkDVCFormSchemas(t, h.routes[m.Channel], "dvc-live", tools, slices.Clone(want))
+		for _, file := range []bool{false, true} {
+			l := newLane("catalog")
+			expected := slices.Clone(want)
+			if file {
+				expected = append(expected, "request_clock_probe")
+				l.fileChannel = true
+				session, id := uuid.NewString(), uuid.NewString()
+				l.directory = filepath.Join("missing", session)
+				l.presence = presenceSnapshot{session, map[string]formObservation{id: {formSignal: formSignal{Instance: id, Session: session, Version: 1, State: "idle", Capabilities: m.Caps}, seen: time.Now()}}}
+			} else {
+				l.httpDetails.seen = time.Now()
+				l.httpReport.version = 1
+				l.httpReport.capabilities = m.Caps
+			}
+			client := catalogClient(t, toolServer(l, nil, h.index, nil))
+			other, err := client.ListTools(t.Context(), nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			byName := catalogNames(t, other.Tools, expected)
+			for name, def := range h.index {
+				if def.Scope == "diagnostic" && tools[name] != nil && (!reflect.DeepEqual(tools[name].InputSchema, byName[name].InputSchema) || !reflect.DeepEqual(tools[name].OutputSchema, byName[name].OutputSchema)) {
+					t.Fatal("inconsistent schemas", name)
+				}
+			}
+		}
+	}
+}

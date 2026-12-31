@@ -55,6 +55,18 @@ class CatalogGenerationTests(unittest.TestCase):
         gen.synchronize(check, self.form, self.obj, self.root / 'runtime',
                         source=self.source, go=self.go)
 
+    def test_dvc_diagnostics_use_form_permissions_and_reach_dispatcher(self):
+        form = self.form.read_text(encoding='utf-8-sig')
+        offer = form.split('СведенияDVC.Вставить("form_reads_v1"', 1)[1].split('StartDvcWithDetails', 1)[0]
+        self.assertIn('Из ВозможностиФормыПрокси(Ложь)', offer)
+        self.assertIn('СведенияDVC.Вставить(Возможность, Истина)', offer)
+        guard = form.split('Задание = ПрочитатьJSON2(СобытиеDVC)', 1)[1].split('ОбработатьКоманду(Задание)', 1)[0]
+        self.assertIn('И РазрешенияДиагностикиMCP(Задание.tool) = Неопределено Тогда', guard)
+        permissions = form.split('Функция РазрешенияДиагностикиMCP(Имя)', 1)[1].split('КонецФункции', 1)[0]
+        for tool in gen.read_catalog(self.source):
+            if tool['scope'] == 'diagnostic':
+                self.assertIn(f'Если Имя = "{tool["name"]}" Тогда', permissions)
+
     def snapshot(self):
         return {p: p.read_bytes() for p in self.root.rglob('*') if p.is_file()}
 

@@ -8,6 +8,8 @@ inline const Json allowedTools={"execute_query","get_metadata","execute_code"};
 inline const Json formTools={"execute_query","get_metadata","execute_code","get_event_log",
     "get_object_by_link","get_link_of_object","find_references_to_object",
     "get_access_rights","get_bsl_syntax_help","get_screenshot"};
+inline const Json diagnosticTools={"inspect_document","compare_objects","analyze_query",
+    "get_background_jobs","explain_access","inspect_form"};
 inline const Json controlTools={"set_approval_mode","restart_1c_session","close_1c_session"};
 
 // The DLL may be newer than the form. Only the form can opt into the
@@ -16,6 +18,13 @@ inline bool takeFormFlag(Json& report,const char* name) {
     if(!report.is_object()) return false;
     const bool enabled=report.contains(name) && report.at(name)==true;
     report.erase(name);
+    return enabled;
+}
+
+inline Json takeDiagnostics(Json& report) {
+    auto enabled=Json::array();
+    for(const auto& name:diagnosticTools)
+        if(takeFormFlag(report,("diag_"+name.get<std::string>()).c_str())) enabled.push_back(name);
     return enabled;
 }
 
@@ -61,7 +70,7 @@ inline Json takeDebugEndpoint(Json& report) {
 struct Features {
     bool debugRelay=false, debugAlias=false, debugJournal=false;
     bool monitor=false, versions=false, closeAck=false, shortResult=false, recovery=false, formReads=false, directCode=false;
-    Json controls=Json::array();
+    Json controls=Json::array(), diagnostics=Json::array();
 
     static Json offer(bool hasReport,bool extended=false,bool direct=false,const Json& controls=Json::array(),bool debug=false) {
         auto caps=capabilities;
@@ -82,7 +91,7 @@ struct Features {
         return caps;
     }
 
-    static Features select(const Json& caps,bool hasReport,bool extended=false,bool direct=false,const Json& controls=Json::array(),bool debug=false,bool journal=false) {
+    static Features select(const Json& caps,bool hasReport,bool extended=false,bool direct=false,const Json& controls=Json::array(),bool debug=false,bool journal=false,const Json& offeredDiagnostics=Json::array()) {
         check(caps.is_array());
         Features f;
         auto expected=capabilities;
@@ -106,12 +115,14 @@ struct Features {
         f.debugRelay=debug && take("debug_relay_v1");
         f.debugAlias=f.debugRelay && take("debug_alias_v1");
         f.debugJournal=f.debugRelay && journal && take("debug_journal_v1");
+        for(const auto& name:offeredDiagnostics)
+            if(f.formReads && take(("diag_"+name.get<std::string>()).c_str())) f.diagnostics.push_back(name);
         check(caps==expected);
         return f;
     }
 
     bool acceptsTools(const Json& tools) const {
-        return formReads ? tools==withControls(formTools,controls) :
+        return formReads ? tools==withControls(withControls(formTools,controls),diagnostics) :
             (tools==withControls(allowedTools,controls) || (!directCode && tools==withControls(readTools,controls)));
     }
 

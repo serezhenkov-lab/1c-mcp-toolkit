@@ -169,8 +169,17 @@ var dvcFormReads = []string{
 	"get_access_rights", "get_bsl_syntax_help", "get_screenshot",
 }
 
+// Keep the v1 set intact for older peers. Each diagnostic requires a
+// separate capability from the connected form and a local schema.
+var dvcDiagnostics = []string{
+	"inspect_document", "compare_objects", "analyze_query",
+	"get_background_jobs", "explain_access", "inspect_form",
+}
+
+var dvcExtendedReads = slices.Concat(dvcFormReads, dvcDiagnostics)
+
 func dvcReadTool(name string) bool {
-	return name == "execute_query" || name == "get_metadata" || slices.Contains(dvcFormReads, name)
+	return name == "execute_query" || name == "get_metadata" || slices.Contains(dvcExtendedReads, name)
 }
 
 func dvcUUID(v string) bool { return canonical(v) && v != uuid.Nil.String() }
@@ -217,6 +226,9 @@ func (m *dvcHello) negotiate(index map[string]*definition) string {
 	extended := slices.Contains(m.Caps, dvcFormReadsCap) &&
 		!slices.ContainsFunc(dvcFormReads, func(name string) bool { return index[name] == nil })
 	m.Tools = slices.DeleteFunc(m.Tools, func(v string) bool {
+		if slices.Contains(dvcDiagnostics, v) {
+			return !extended || !slices.Contains(m.Caps, "diag_"+v) || index[v] == nil || index[v].Scope != "diagnostic"
+		}
 		return v != "execute_query" && v != "get_metadata" && v != "execute_code" && !(extended && slices.Contains(dvcFormReads, v)) &&
 			!(slices.Contains(dvcControls, v) && slices.Contains(m.Caps, v+"_v1") && index[v] != nil &&
 				(!dvcExit(v) || slices.Contains(m.Caps, "close_ack") && slices.Contains(m.Caps, "recovery_v1")))
@@ -824,6 +836,11 @@ func (h *dvcHub) serve(ctx context.Context, p dvcStream) {
 		if slices.Contains(m.Caps, debugJournalCap) {
 			caps = append(caps, debugJournalCap)
 			s.journal = new(debugQueue)
+		}
+	}
+	for _, name := range dvcDiagnostics {
+		if slices.Contains(s.tools, name) {
+			caps = append(slices.Clone(caps), "diag_"+name)
 		}
 	}
 	if w.send(dWelcome, object{"generation": s.gen, "binding_id": m.Binding, "attempt": m.Attempt, "proxy_id": h.proxy,
