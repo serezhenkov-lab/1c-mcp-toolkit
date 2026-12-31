@@ -1,4 +1,5 @@
 #include "http_transport.h"
+#include "debug_journal_time.h"
 #include "encoding_utils.h"
 
 // Define before including httplib
@@ -12,7 +13,6 @@
 #include <cctype>
 #include <map>
 #include <vector>
-#include <ctime>
 
 #if defined(_WIN32) || defined(_WINDOWS)
 #ifndef NOMINMAX
@@ -62,19 +62,6 @@ httplib::Headers DebugHeaders(int session_number, const std::string& binding_id,
 }
 
 using Json = nlohmann::json;
-
-std::string DebugJournalTime() {
-    const std::time_t now = std::time(nullptr);
-    std::tm local{};
-#ifdef _WIN32
-    if (localtime_s(&local, &now) != 0) return {};
-#else
-    if (!localtime_r(&now, &local)) return {};
-#endif
-    char value[15]{};
-    std::strftime(value, sizeof(value), "%Y%m%d%H%M%S", &local);
-    return value;
-}
 
 constexpr auto journal_header = "X-Toolkit-Debug-Journal";
 
@@ -507,14 +494,14 @@ bool HttpTransport::HandleDebugCall(const httplib::Request& req, httplib::Respon
     Json notice = {{"id", journal_id}, {"tool", known ? tool : "unknown_tool"},
                    {"started_ms", ms}, {"transport", legacy_owner.empty() ? "Streamable HTTP" : "SSE"}};
     Json start = notice;
-    start.update(Json{{"phase", "start"}, {"time", DebugJournalTime()}, {"session_number", binding.session_number},
+    start.update(Json{{"phase", "start"}, {"time", DebugJournalTime(ms)}, {"session_number", binding.session_number},
                       {"arguments", Json::object()}});
     const bool recorded = known && BeginDebugJournal(journal_id, start.dump());
     const auto finish = [&](const std::string& code) {
         if (!known) return;
         const auto duration = std::chrono::duration_cast<std::chrono::milliseconds>(
             std::chrono::steady_clock::now() - started).count();
-        const auto when = DebugJournalTime();
+        const auto when = DebugJournalTime(ms + duration);
         notice["execution_ms"] = duration;
         notice["outcome"] = code;
         const auto body = notice.dump();

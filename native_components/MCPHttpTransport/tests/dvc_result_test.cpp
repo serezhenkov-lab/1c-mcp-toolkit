@@ -2,6 +2,7 @@
 #include "dvc_debug_ui.h"
 #include "dvc.h"
 #include "dbgs_limits.h"
+#include "debug_journal_time.h"
 #include <functional>
 #include <future>
 #include <iostream>
@@ -12,6 +13,21 @@ template<class F> void reject(F attempt) {
     try { attempt(); }
     catch(const Rejected&) { return; }
     throw std::runtime_error("invalid response accepted");
+}
+
+static void debugJournalTimeBoundary() {
+    std::tm local{};
+    local.tm_year = 2026 - 1900;
+    local.tm_mon = 11;
+    local.tm_mday = 31;
+    local.tm_hour = 15;
+    local.tm_min = 45;
+    local.tm_sec = 49;
+    local.tm_isdst = -1;
+    const std::int64_t start = std::mktime(&local) * 1000LL + 999;
+    check(mcp::DebugJournalTime(start) == "20261231154549");
+    check(mcp::DebugJournalTime(start + 1) == "20261231154550");
+    check(mcp::DebugJournalTime(start + 69) == "20261231154550");
 }
 
 static void debugCleanup() {
@@ -715,6 +731,7 @@ int main() try {
     debugResponseLimits();
     std::cout<<"DBGS response headers, chunks, empty ping and total timeout OK\n";
     debugNegotiation();
+    debugJournalTimeBoundary();
     debugCleanup();
     debugAliasCleanup();
     std::cout<<"DVC owned UI cleanup and explicit profile handoff OK\n";
