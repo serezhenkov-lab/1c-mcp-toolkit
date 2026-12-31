@@ -18,11 +18,11 @@
 
 ### Modified Capabilities
 
-- [openspec/specs/proxy-monitor/spec.md](../../specs/proxy-monitor/spec.md) — [дополнительные требования к обоим журналам](specs/proxy-monitor/spec.md).
+- [openspec/specs/proxy-monitor/spec.md](../../../specs/proxy-monitor/spec.md) — [дополнительные требования к обоим журналам](specs/proxy-monitor/spec.md).
 
 ## Impact
 
-Затронуты внешняя обработка MCPToolkit, встроенный HTTP-сервер и MCPHttpTransport, GoProxy и его монитор. Проверка охватывает локальный файл, перенаправленный диск RDP, HTTP, RDP DVC и пересылку Python → GoProxy. Самостоятельный Python-прокси и COM не получают новых инструментов. Основная конфигурация 1С, правила допуска и [хранение профилей](../../specs/bsl-profiling/spec.md) остаются прежними.
+Затронуты внешняя обработка MCPToolkit, встроенный HTTP-сервер и MCPHttpTransport, GoProxy и его монитор. Проверка охватывает локальный файл, перенаправленный диск RDP, HTTP, RDP DVC и пересылку Python → GoProxy. Самостоятельный Python-прокси и COM не получают новых инструментов. Основная конфигурация 1С, правила допуска и [хранение профилей](../../../specs/bsl-profiling/spec.md) остаются прежними.
 
 ## Неизвестные и ограничения
 
