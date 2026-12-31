@@ -1,6 +1,6 @@
 """Cross-check independent executor allowlists, without starting 1C or a proxy.
 
-The DVC wire accepts three legacy jobs, seven optional reads and three opt-in controls.
+The DVC wire accepts three legacy jobs, seven optional reads, negotiated diagnostics and three opt-in controls.
 Go SDK tests check the corresponding public catalogs, including local calls.
 """
 import json
@@ -69,20 +69,25 @@ class CatalogProfilesTests(unittest.TestCase):
             'get_access_rights', 'get_bsl_syntax_help', 'get_screenshot',
         ]
 
+        diagnostics = [item['name'] for item in json.loads((GO / 'catalog.json').read_text(encoding='utf-8'))
+                       if item['scope'] == 'diagnostic']
         # The native challenge compares whole arrays, including order.
         header = CPP.with_name('dvc_result.h')
         for key, expected in [('readTools', reads), ('allowedTools', jobs), ('formTools', jobs + extra),
-                              ('controlTools', controls)]:
+                              ('controlTools', controls), ('diagnosticTools', diagnostics)]:
             names = self.declaration(header, rf'const\s+Json\s+{key}\s*=\s*\{{([^}}]+)\}}')
             self.assertEqual(json.loads('[' + names + ']'), expected)
         offer = self.declaration(CPP, r'\{"tools",\s*([^}]+)\}')
-        self.assertEqual(''.join(offer.split()), 'withControls(extended?formTools:allowedTools,controls)')
+        self.assertEqual(offer, 'offeredTools')
+        self.assertIn('offeredTools.push_back(name)', CPP.read_text(encoding='utf-8'))
+        base = self.declaration(CPP, r'auto offeredTools=([^;]+);')
+        self.assertEqual(''.join(base.split()), 'withControls(extended?formTools:allowedTools,controls)')
         selected = self.declaration(header, r'f\.formReads\s*=\s*([^;]+);')
         self.assertRegex(selected, r'^extended\s*&&\s*take\("form_reads_v1"\)$')
         direct = self.declaration(header, r'f\.directCode\s*=\s*([^;]+);')
         self.assertRegex(direct, r'^direct\s*&&\s*take\("direct_code_v1"\)$')
         accept = self.declaration(header, r'bool\s+acceptsTools\([^)]*\)\s*const\s*\{\s*return\s+([^;]+);')
-        self.assertEqual(''.join(accept.split()), 'formReads?tools==withControls(formTools,controls):'
+        self.assertEqual(''.join(accept.split()), 'formReads?tools==withControls(withControls(formTools,controls),diagnostics):'
                          '(tools==withControls(allowedTools,controls)||(!directCode&&tools==withControls(readTools,controls)))')
 
         # Read the complete exclusion predicates. An extra clause, a changed
@@ -97,7 +102,12 @@ class CatalogProfilesTests(unittest.TestCase):
         self.assertEqual(' '.join(guard.split()), 'slices.Contains(m.Caps, dvcFormReadsCap) && '
                          '!slices.ContainsFunc(dvcFormReads, func(name string) bool { return index[name] == nil })')
         full = self.declaration(go, r'm\.Tools\s*=\s*slices\.DeleteFunc\(m\.Tools,\s*'
-                                    r'func\(v string\) bool\s*\{\s*return\s+([^}]+)\}')
+                                    r'func\(v string\) bool\s*\{(.*?)\n\s*\}\)')
+        diagnostic, full = full.split('}', 1)
+        self.assertEqual(' '.join(diagnostic.split()), 'if slices.Contains(dvcDiagnostics, v) { return !extended || '
+                         '!slices.Contains(m.Caps, "diag_"+v) || index[v] == nil || index[v].Scope != "diagnostic"')
+        self.assertTrue(full.strip().startswith('return '))
+        full = full.strip().removeprefix('return ')
         self.assertEqual(' '.join(full.split()), ' && '.join(
             [f'v != "{name}"' for name in jobs] + ['!(extended && slices.Contains(dvcFormReads, v))',
               '!(slices.Contains(dvcControls, v) && slices.Contains(m.Caps, v+"_v1") && index[v] != nil && '
@@ -106,7 +116,7 @@ class CatalogProfilesTests(unittest.TestCase):
         self.assertEqual(internal, '!dvcReadTool(c.tool)')
         allowed = self.declaration(go, r'func\s+dvcReadTool\(name string\) bool\s*\{\s*return\s+([^}]+)\}')
         self.assertEqual(' '.join(allowed.split()), ' || '.join(
-            [f'name == "{name}"' for name in reads] + ['slices.Contains(dvcFormReads, name)']))
+            [f'name == "{name}"' for name in reads] + ['slices.Contains(dvcExtendedReads, name)']))
 
         # The form opts in locally and rejects any job outside the union.
         module = EPF / 'Forms/Форма/Ext/Form/Module.bsl'
@@ -116,7 +126,8 @@ class CatalogProfilesTests(unittest.TestCase):
         self.assertEqual(flag, 'Истина')
         form = self.declaration(module, r'Задание\s*=\s*ПрочитатьJSON2\(СобытиеDVC\);\s*'
                                        r'(?://[^\n]*\n\s*)*Если\s+(.+?)\s+Тогда\s+ВызватьИсключение')
-        self.assertCountEqual(re.split(r'\s+И\s+', form), [f'Задание.tool <> "{name}"' for name in jobs + extra + controls])
+        self.assertCountEqual(re.split(r'\s+И\s+', form), [f'Задание.tool <> "{name}"' for name in jobs + extra + controls]
+                              + ['РазрешенияДиагностикиMCP(Задание.tool) = Неопределено'])
         for name, value in zip(controls, ('Истина', 'ИнструментВключен_Restart1cSession', 'ИнструментВключен_Close1cSession')):
             self.assertEqual(self.declaration(module, rf'СведенияDVC\.Вставить\("{name}_v1",\s*([^)]+)\);'), value)
 
