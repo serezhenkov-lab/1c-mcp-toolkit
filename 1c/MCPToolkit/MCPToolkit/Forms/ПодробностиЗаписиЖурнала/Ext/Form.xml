@@ -3,19 +3,212 @@
 	<CommandBarLocation>None</CommandBarLocation>
 	<AutoCommandBar name="ФормаКоманднаяПанель" id="-1"/>
 	<ChildItems>
-		<InputField name="ПолеИдВызова" id="1"><DataPath>ИдВызова</DataPath><Title><v8:item><v8:lang>ru</v8:lang><v8:content>ID вызова</v8:content></v8:item></Title><ReadOnly>true</ReadOnly></InputField>
-		<InputField name="ПолеНачало" id="2"><DataPath>Начало</DataPath><Title><v8:item><v8:lang>ru</v8:lang><v8:content>Начало</v8:content></v8:item></Title><ReadOnly>true</ReadOnly></InputField>
-		<InputField name="ПолеОкончание" id="3"><DataPath>Окончание</DataPath><Title><v8:item><v8:lang>ru</v8:lang><v8:content>Завершение</v8:content></v8:item></Title><ReadOnly>true</ReadOnly></InputField>
-		<InputField name="ПолеСостояние" id="4"><DataPath>Состояние</DataPath><Title><v8:item><v8:lang>ru</v8:lang><v8:content>Статус</v8:content></v8:item></Title><ReadOnly>true</ReadOnly></InputField>
-		<InputField name="ПолеЗапрос" id="5"><DataPath>Запрос</DataPath><Title><v8:item><v8:lang>ru</v8:lang><v8:content>Запрос</v8:content></v8:item></Title><ReadOnly>true</ReadOnly><MultiLine>true</MultiLine><Width>80</Width><Height>8</Height><VerticalStretch>true</VerticalStretch></InputField>
-		<InputField name="ПолеОтвет" id="6"><DataPath>Ответ</DataPath><Title><v8:item><v8:lang>ru</v8:lang><v8:content>Ответ</v8:content></v8:item></Title><ReadOnly>true</ReadOnly><MultiLine>true</MultiLine><Width>80</Width><Height>8</Height><VerticalStretch>true</VerticalStretch></InputField>
+		<UsualGroup name="ШапкаЗаписи" id="7">
+			<HorizontalStretch>true</HorizontalStretch>
+			<VerticalStretch>false</VerticalStretch>
+			<Group>AlwaysHorizontal</Group>
+			<Representation>None</Representation>
+			<ShowTitle>false</ShowTitle>
+			<ExtendedTooltip name="ШапкаЗаписиРасширеннаяПодсказка" id="8"/>
+			<ChildItems>
+				<LabelField name="ПолеСостояние" id="4">
+					<DataPath>Состояние</DataPath>
+					<Title>
+						<v8:item>
+							<v8:lang>ru</v8:lang>
+							<v8:content>Статус</v8:content>
+						</v8:item>
+					</Title>
+					<TitleLocation>Top</TitleLocation>
+					<Width>10</Width>
+					<HorizontalStretch>false</HorizontalStretch>
+					<Font ref="style:NormalFont" bold="true" kind="StyleItem"/>
+					<ContextMenu name="ПолеСостояниеКонтекстноеМеню" id="36"/>
+					<ExtendedTooltip name="ПолеСостояниеРасширеннаяПодсказка" id="37"/>
+				</LabelField>
+				<InputField name="ПолеНачало" id="2">
+					<DataPath>Начало</DataPath>
+					<ReadOnly>true</ReadOnly>
+					<Title>
+						<v8:item>
+							<v8:lang>ru</v8:lang>
+							<v8:content>Начало</v8:content>
+						</v8:item>
+					</Title>
+					<TitleLocation>Top</TitleLocation>
+					<Width>15</Width>
+					<HorizontalStretch>false</HorizontalStretch>
+					<ContextMenu name="ПолеНачалоКонтекстноеМеню" id="26"/>
+					<ExtendedTooltip name="ПолеНачалоРасширеннаяПодсказка" id="27"/>
+				</InputField>
+				<InputField name="ПолеДлительность" id="19">
+					<DataPath>Длительность</DataPath>
+					<ReadOnly>true</ReadOnly>
+					<Title>
+						<v8:item>
+							<v8:lang>ru</v8:lang>
+							<v8:content>Длительность</v8:content>
+						</v8:item>
+					</Title>
+					<TitleLocation>Top</TitleLocation>
+					<Width>10</Width>
+					<HorizontalStretch>false</HorizontalStretch>
+					<ContextMenu name="ПолеДлительностьКонтекстноеМеню" id="20"/>
+					<ExtendedTooltip name="ПолеДлительностьРасширеннаяПодсказка" id="21"/>
+				</InputField>
+				<InputField name="ПолеСводка" id="22">
+					<DataPath>Сводка</DataPath>
+					<ReadOnly>true</ReadOnly>
+					<Title>
+						<v8:item>
+							<v8:lang>ru</v8:lang>
+							<v8:content>Результат</v8:content>
+						</v8:item>
+					</Title>
+					<TitleLocation>Top</TitleLocation>
+					<Width>16</Width>
+					<HorizontalStretch>false</HorizontalStretch>
+					<ContextMenu name="ПолеСводкаКонтекстноеМеню" id="23"/>
+					<ExtendedTooltip name="ПолеСводкаРасширеннаяПодсказка" id="24"/>
+				</InputField>
+				<InputField name="ПолеРазмерОтвета" id="25">
+					<DataPath>РазмерОтвета</DataPath>
+					<ReadOnly>true</ReadOnly>
+					<Title>
+						<v8:item>
+							<v8:lang>ru</v8:lang>
+							<v8:content>Размер ответа</v8:content>
+						</v8:item>
+					</Title>
+					<TitleLocation>Top</TitleLocation>
+					<Width>11</Width>
+					<HorizontalStretch>false</HorizontalStretch>
+					<InputHint>
+						<v8:item>
+							<v8:lang>ru</v8:lang>
+							<v8:content>—</v8:content>
+						</v8:item>
+					</InputHint>
+					<ContextMenu name="ПолеРазмерОтветаКонтекстноеМеню" id="28"/>
+					<ExtendedTooltip name="ПолеРазмерОтветаРасширеннаяПодсказка" id="29"/>
+				</InputField>
+				<InputField name="ПолеИдВызова" id="1">
+					<DataPath>ИдВызова</DataPath>
+					<ReadOnly>true</ReadOnly>
+					<Title>
+						<v8:item>
+							<v8:lang>ru</v8:lang>
+							<v8:content>ID вызова</v8:content>
+						</v8:item>
+					</Title>
+					<TitleLocation>Top</TitleLocation>
+					<Width>23</Width>
+					<AutoMaxWidth>false</AutoMaxWidth>
+					<HorizontalStretch>true</HorizontalStretch>
+					<ContextMenu name="ПолеИдВызоваКонтекстноеМеню" id="30"/>
+					<ExtendedTooltip name="ПолеИдВызоваРасширеннаяПодсказка" id="31"/>
+				</InputField>
+			</ChildItems>
+		</UsualGroup>
+		<UsualGroup name="Сравнение" id="9">
+			<HorizontalStretch>true</HorizontalStretch>
+			<VerticalStretch>true</VerticalStretch>
+			<Group>AlwaysHorizontal</Group>
+			<Representation>None</Representation>
+			<ShowTitle>false</ShowTitle>
+			<ExtendedTooltip name="СравнениеРасширеннаяПодсказка" id="10"/>
+			<ChildItems>
+				<InputField name="ПолеЗапрос" id="5">
+					<DataPath>Запрос</DataPath>
+					<ReadOnly>true</ReadOnly>
+					<Title>
+						<v8:item>
+							<v8:lang>ru</v8:lang>
+							<v8:content>Запрос</v8:content>
+						</v8:item>
+					</Title>
+					<TitleFont ref="style:NormalFont" bold="true" kind="StyleItem"/>
+					<TitleLocation>Top</TitleLocation>
+					<Width>45</Width>
+					<Height>23</Height>
+					<AutoMaxHeight>false</AutoMaxHeight>
+					<HorizontalStretch>false</HorizontalStretch>
+					<VerticalStretch>true</VerticalStretch>
+					<MultiLine>true</MultiLine>
+					<Font faceName="Consolas" height="10" kind="Absolute"/>
+					<ContextMenu name="ПолеЗапросКонтекстноеМеню" id="32"/>
+					<ExtendedTooltip name="ПолеЗапросРасширеннаяПодсказка" id="33"/>
+				</InputField>
+				<InputField name="ПолеОтвет" id="6">
+					<DataPath>Ответ</DataPath>
+					<ReadOnly>true</ReadOnly>
+					<Title>
+						<v8:item>
+							<v8:lang>ru</v8:lang>
+							<v8:content>Ответ</v8:content>
+						</v8:item>
+					</Title>
+					<TitleFont ref="style:NormalFont" bold="true" kind="StyleItem"/>
+					<TitleLocation>Top</TitleLocation>
+					<Width>66</Width>
+					<AutoMaxWidth>false</AutoMaxWidth>
+					<Height>23</Height>
+					<AutoMaxHeight>false</AutoMaxHeight>
+					<HorizontalStretch>true</HorizontalStretch>
+					<VerticalStretch>true</VerticalStretch>
+					<MultiLine>true</MultiLine>
+					<Font faceName="Consolas" height="10" kind="Absolute"/>
+					<ContextMenu name="ПолеОтветКонтекстноеМеню" id="34"/>
+					<ExtendedTooltip name="ПолеОтветРасширеннаяПодсказка" id="35"/>
+				</InputField>
+			</ChildItems>
+		</UsualGroup>
 	</ChildItems>
 	<Attributes>
-		<Attribute name="ИдВызова" id="1"><Type><v8:Type>xs:string</v8:Type></Type></Attribute>
-		<Attribute name="Начало" id="2"><Type><v8:Type>xs:string</v8:Type></Type></Attribute>
-		<Attribute name="Окончание" id="3"><Type><v8:Type>xs:string</v8:Type></Type></Attribute>
-		<Attribute name="Состояние" id="4"><Type><v8:Type>xs:string</v8:Type></Type></Attribute>
-		<Attribute name="Запрос" id="5"><Type><v8:Type>xs:string</v8:Type></Type></Attribute>
-		<Attribute name="Ответ" id="6"><Type><v8:Type>xs:string</v8:Type></Type></Attribute>
+		<Attribute name="ИдВызова" id="1">
+			<Type>
+				<v8:Type>xs:string</v8:Type>
+			</Type>
+		</Attribute>
+		<Attribute name="Начало" id="2">
+			<Type>
+				<v8:Type>xs:string</v8:Type>
+			</Type>
+		</Attribute>
+		<Attribute name="Окончание" id="3">
+			<Type>
+				<v8:Type>xs:string</v8:Type>
+			</Type>
+		</Attribute>
+		<Attribute name="Состояние" id="4">
+			<Type>
+				<v8:Type>xs:string</v8:Type>
+			</Type>
+		</Attribute>
+		<Attribute name="Запрос" id="5">
+			<Type>
+				<v8:Type>xs:string</v8:Type>
+			</Type>
+		</Attribute>
+		<Attribute name="Ответ" id="6">
+			<Type>
+				<v8:Type>xs:string</v8:Type>
+			</Type>
+		</Attribute>
+		<Attribute name="Длительность" id="7">
+			<Type>
+				<v8:Type>xs:string</v8:Type>
+			</Type>
+		</Attribute>
+		<Attribute name="Сводка" id="8">
+			<Type>
+				<v8:Type>xs:string</v8:Type>
+			</Type>
+		</Attribute>
+		<Attribute name="РазмерОтвета" id="9">
+			<Type>
+				<v8:Type>xs:string</v8:Type>
+			</Type>
+		</Attribute>
 	</Attributes>
 </Form>
