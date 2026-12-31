@@ -1,5 +1,5 @@
 {
-  "epf_version": "26.D31.R37",
-  "epf_sha256": "4bb24cf479af3786b42089690e4b3129a136c611e11aee64e8362d7325d955e6",
-  "embedded_transport_sha256": "78525f58b8bb3d451dcd71881b6438abe42e1b7b4eb0f35c5e984d5dcf4b7cde"
+  "epf_version": "26.D31.R49",
+  "epf_sha256": "7190166521e4f47ccff72ef5d496ad01821e099374150a26d9842d6d5f3dafad",
+  "embedded_transport_sha256": "f2dd967dc1247b63822a1662ee4c8da7770a8177af1a241be1f6eb4b59609514"
 }
