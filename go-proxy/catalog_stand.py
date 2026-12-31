@@ -162,7 +162,7 @@ async def inspect(url, probe, transport, embedded_debug=False, legacy_debug=Fals
             return {t.name: t.inputSchema for t in tools}, has_items
 
 
-async def run(args):
+async def run(args, *, verify=None):
     work = args.stand.resolve(strict=True)
     if work.parent != (ROOT / '.local').resolve() or not work.name.startswith('catalog'):
         raise ValueError('Use a new catalog stand inside .local')
@@ -234,6 +234,8 @@ async def run(args):
                                        + ': ' + response.text[:80])
         else:
             await asyncio.sleep(6)
+        if verify is not None:
+            return await verify(endpoint, child.pid)
         results = []
         for transport in (streamablehttp_client, sse_client):
             result, has_items = await inspect(endpoint, args.probe, transport, debug_port is not None, args.legacy_debug,

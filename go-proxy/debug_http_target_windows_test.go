@@ -93,7 +93,10 @@ func checkHTTPDebugTarget(t *testing.T, sse bool) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := append(slices.Collect(maps.Keys(hub.index)), strings.Fields(`get_channel_status list_channels get_operation_by_request_id
+	legacy := slices.DeleteFunc(slices.Collect(maps.Keys(hub.index)), func(name string) bool {
+		return hub.index[name].Scope == "diagnostic"
+	})
+	want := append(legacy, strings.Fields(`get_channel_status list_channels get_operation_by_request_id
 		debug_status debug_attach debug_set_breakpoint debug_wait_for_stop debug_get_call_stack
 		debug_get_variables debug_continue debug_clear_breakpoint debug_detach`)...)
 	catalogNames(t, list.Tools, want)

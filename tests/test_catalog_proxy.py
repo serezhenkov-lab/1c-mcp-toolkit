@@ -48,13 +48,39 @@ class CatalogProtocolTests(unittest.IsolatedAsyncioTestCase):
         dispatch.start()
         self.addCleanup(dispatch.stop)
 
+    async def test_diagnostic_requires_a_fresh_capability_even_for_direct_calls(self):
+        consumer_registry.bind('default', 'legacy')
+        owner = consumer_registry.consumers['default']
+        entries = {r['name']: r for r in read_catalog() if r['scope'] == 'diagnostic'}
+        current = {'version': 1, 'capabilities': ['diag_' + name for name in entries]}
+        async with create_connected_server_and_client_session(self.mcp) as client:
+            for reports, ttl in [([current, {}], 30), ([current], 0), ([dict(current, version=True)], 30)]:
+                owner.observe_diagnostics(reports, ttl)
+                self.assertFalse(entries.keys() & {t.name for t in (await client.list_tools()).tools})
+                reply = await client.call_tool('analyze_query', {'query': 'SELECT 1'})
+                self.assertIn('tool_unavailable', reply.content[0].text)
+            self.execute.assert_not_awaited()
+            owner.observe_diagnostics([current], 30)
+            visible = {t.name: t for t in (await client.list_tools()).tools}
+            for name, entry in entries.items():
+                self.assertEqual(visible[name].inputSchema, entry['inputSchema'])
+                Draft202012Validator.check_schema(visible[name].inputSchema)
+            bad = await client.call_tool('inspect_document', {'link': 'x', 'registers': [{'resources': []}]})
+            self.assertTrue(bad.isError)
+            self.execute.assert_not_awaited()
+            self.execute.return_value = {'success': False, 'error': 'delivery_unknown'}
+            reply = await client.call_tool('analyze_query', {'query': 'SELECT 1'})
+            self.assertIn('delivery_unknown', reply.content[0].text)
+            self.execute.assert_awaited_once()
+
     async def test_public_schemas_and_handlers(self):
         entries = {row['name']: row for row in read_catalog()}
         consumer_registry.bind('default', 'legacy')
         async with create_connected_server_and_client_session(self.mcp) as client:
             published = (await client.list_tools()).tools
             local = {'get_operation_by_request_id', 'get_channel_status', 'list_channels'}
-            self.assertCountEqual([t.name for t in published], set(entries) | local)
+            legacy = {name for name, row in entries.items() if row['scope'] != 'diagnostic'}
+            self.assertCountEqual([t.name for t in published], legacy | local)
             for t in published:
                 if t.name not in local:
                     entry = entries[t.name]

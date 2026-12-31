@@ -226,7 +226,8 @@ class ProxyLocalToolsTests(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual((await http.get('/mcp' + suffix, headers={'Accept': 'text/event-stream'})).status_code, 400)
             owner = consumer_registry.consumers['alpha']
             seen = owner.last_seen_monotonic
-            catalog = {entry['name']: entry for entry in read_catalog()}
+            # The simulated 1C consumer never announces the diagnostic capabilities.
+            catalog = {entry['name']: entry for entry in read_catalog() if entry['scope'] != 'diagnostic'}
             for transport in (streamablehttp_client, sse_client):
                 with self.subTest(transport=transport.__name__):
                     async with connect(transport, url, 'alpha') as client:

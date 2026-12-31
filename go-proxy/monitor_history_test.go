@@ -137,18 +137,32 @@ func TestMonitorQueueAndDisk(t *testing.T) {
 }
 
 func TestMonitorLateReceipt(t *testing.T) {
+	for _, tool := range []string{"execute_query", "analyze_query"} {
+		t.Run(tool, func(t *testing.T) { checkLateReceipt(t, tool) })
+	}
+}
+
+func checkLateReceipt(t *testing.T, tool string) {
+	t.Helper()
 	root, l, j := localFixture(t)
 	scope := map[string]channelInfo{l.name: {}}
 	h := testHistory(t, scope)
 	l.monitor = &proxyMonitor{history: h, channels: scope}
 	old := l.directory
-	lost := testRead("ВЫБРАТЬ 7")
+	lost := fileJob(tool)
+	lost.args = object{"query": "ВЫБРАТЬ 7 КАК Число"}
 	trace := &callTrace{id: uuid.NewString(), channel: l.name, h: h}
 	lost.trace = trace
-	trace.event(callEvent{Stage: "started", Tool: "execute_query"})
+	trace.event(callEvent{Stage: "started", Tool: tool})
 	wait := sendLocal(t, l, lost, true)
 	markClaim(t, l, lost.id)
-	if err := l.reconcile(root, j); err != nil {
+	err := l.reconcile(root, j)
+	if tool == "analyze_query" {
+		// A batch is never classified as a safe constant probe.
+		if err != uncertain || !l.isBlocked() {
+			t.Fatal("expected a blocked channel after losing a batch", err)
+		}
+	} else if err != nil {
 		t.Fatal(err)
 	}
 	expect(t, wait, "error", "delivery_unknown")
@@ -168,7 +182,16 @@ func TestMonitorLateReceipt(t *testing.T) {
 		t.Fatal("missing outcome", expected)
 		return callRecord{}
 	}
-	check("unknown")
+	unknown := check("unknown")
+	dispatches := 0
+	for _, stage := range unknown.Order {
+		if stage == "dispatched" {
+			dispatches++
+		}
+	}
+	if dispatches != 1 || unknown.Job != lost.id {
+		t.Fatal("expected exactly one dispatch of the original job", unknown.Order)
+	}
 	stats := readMonitor(t, h, "stats", nil)
 	for i := 0; i < 2; i++ {
 		respond(t, old, lost.id, true)

@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -103,7 +104,7 @@ func schemaInstance(v any) any {
 func (d *definition) prepare(args object) object {
 	// Preserve null-as-omitted only for legacy tools. New form reads
 	// must reject invalid properties before any normalisation.
-	if d.Scope != "form_read" {
+	if d.Scope != "form_read" && d.Scope != "diagnostic" {
 		for key, v := range args {
 			if v == nil {
 				delete(args, key)
@@ -111,6 +112,9 @@ func (d *definition) prepare(args object) object {
 		}
 	}
 	if err := d.compiled.Validate(schemaInstance(args)); err != nil {
+		if d.Scope == "diagnostic" {
+			return failure("invalid_params")
+		}
 		return failure("invalid_params: " + err.Error())
 	}
 	for key, s := range d.ValidationSchema.Properties {
@@ -263,6 +267,42 @@ func asMCP(name string, out object) (*mcp.CallToolResult, error) {
 	return &mcp.CallToolResult{Content: []mcp.Content{t}, StructuredContent: object{"result": out}}, err
 }
 
+// The next poll may come from any live form on the channel. Require all of them
+// to advertise the read. The EPF checks its own permissions again on dispatch.
+func (l *lane) diagnosticAvailableLocked(d *definition, now time.Time) bool {
+	if d == nil || d.Scope != "diagnostic" {
+		return true
+	}
+	if l.host != nil || l.hostReleased || l.retired || l.parked {
+		return false
+	}
+	capability := "diag_" + d.Name
+	found := false
+	if l.fileChannel {
+		for _, f := range l.visibleFormsLocked() {
+			if f.fresh(now) {
+				if f.Version != 1 || !slices.Contains(f.Capabilities, capability) {
+					return false
+				}
+				found = true
+			}
+		}
+	} else if l.registration.database != "" {
+		for _, f := range l.registration.forms {
+			if now.Sub(f.seen) < registrationTTL {
+				if f.report.version != 1 || !slices.Contains(f.report.capabilities, capability) {
+					return false
+				}
+				found = true
+			}
+		}
+	} else {
+		return now.Sub(l.httpDetails.seen) < registrationTTL && l.httpReport.version == 1 &&
+			slices.Contains(l.httpReport.capabilities, capability)
+	}
+	return found
+}
+
 func toolServer(l *lane, j *journal, index map[string]*definition, overview *channelDirectory) *mcp.Server {
 	return toolServerWithDebugger(l, j, index, overview, nil)
 }
@@ -286,7 +326,7 @@ func toolServerWithDebugger(l *lane, j *journal, index map[string]*definition, o
 				if direct != nil && strings.HasPrefix(name, "debug_") {
 					valid = valid && direct.validLocked()
 				}
-				allowed := l.host == nil || l.host.tools[name]
+				allowed := (l.host == nil || l.host.tools[name]) && l.diagnosticAvailableLocked(index[name], time.Now())
 				published := !l.hostReleased && allowed
 				debug := valid && published && strings.HasPrefix(name, "debug_") && server.publication.contains(name)
 				var sink debugSink
@@ -315,6 +355,15 @@ func toolServerWithDebugger(l *lane, j *journal, index map[string]*definition, o
 			}
 			l.mutex.Lock()
 			defer l.mutex.Unlock()
+			now := time.Now()
+			filtered := *result.(*mcp.ListToolsResult)
+			filtered.Tools = make([]*mcp.Tool, 0, len(result.(*mcp.ListToolsResult).Tools))
+			for _, tool := range result.(*mcp.ListToolsResult).Tools {
+				if l.diagnosticAvailableLocked(index[tool.Name], now) {
+					filtered.Tools = append(filtered.Tools, tool)
+				}
+			}
+			result = &filtered
 			if direct != nil && (!direct.validLocked() || !direct.freshLocked()) {
 				visible := server.publication.filterHTTPDebug(direct.validLocked(), direct.freshLocked())
 				list := *result.(*mcp.ListToolsResult)
@@ -346,6 +395,7 @@ func toolServerWithDebugger(l *lane, j *journal, index map[string]*definition, o
 			}
 			if l.monitor != nil && !l.retired && !l.parked && stamp == l.registration.route && stamp.current() && direct == l.httpDebug {
 				l.publication = server.publication
+				l.catalogIndex = index
 				l.publishLocked(true)
 			}
 			return result, nil
@@ -433,6 +483,7 @@ func toolServerWithDebugger(l *lane, j *journal, index map[string]*definition, o
 	l.mutex.Lock()
 	if !l.retired && !l.parked && stamp == l.registration.route && stamp.current() && direct == l.httpDebug {
 		l.publication = publication
+		l.catalogIndex = index
 		l.publishLocked(false)
 	}
 	l.mutex.Unlock()

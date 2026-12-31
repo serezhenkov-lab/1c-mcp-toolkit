@@ -68,8 +68,9 @@ type lane struct {
 	lastReset     string
 	stopFiles     context.CancelFunc
 	monitor       *proxyMonitor
-	publication   toolPublication // protected by mutex
-	fileChannel   bool            // immutable once published to the router
+	publication   toolPublication        // protected by mutex
+	catalogIndex  map[string]*definition // immutable, associated with publication
+	fileChannel   bool                   // immutable once published to the router
 	diag          fileDiagnostics
 	presence      presenceSnapshot
 	clockRequest  *clockRequest // protected by mutex, serviced by observeForms

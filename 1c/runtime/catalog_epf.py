@@ -88,7 +88,7 @@ def _handler(runtime, name, method):
     return '&НаКлиенте\n' + source
 
 
-def _render_core(text, base, server, extensions=()):
+def _render_core(text, base, server, extensions=(), diagnostics=()):
     context = 'КонтекстРантайма.' if server else ''
     flags = re.findall(r'ИмяИнструмента = "(\w+)" Тогда Включен = '
                        + re.escape(context) + r'ИнструментВключен_(\w+);', text)
@@ -115,6 +115,16 @@ def _render_core(text, base, server, extensions=()):
     registration.append('')
     for item in base:
         registration.extend(_base_registration(text, item, server))
+    for item in diagnostics:
+        name = item['name']
+        names.append(name)
+        guard = 'СерверныеИнструменты.Найти(ИмяИнструмента) <> Неопределено И ' if server else ''
+        registration.extend([
+            f'\tИмяИнструмента = "{name}";',
+            f'\tЕсли {guard}ПроверитьДоступностьИнструментаMCP({context[:-1] + ", " if context else ""}ИмяИнструмента) = Неопределено Тогда',
+            '\t\tИнструменты.Добавить(СхемаДиагностикиMCP(ИмяИнструмента));',
+            '\tКонецЕсли;',
+        ])
     for item in extensions:
         names.append(item['name'])
         registration.append(f'\tИнструменты.Добавить(СхемаЧтения_{item["name"]}());')
@@ -133,11 +143,11 @@ def _render_core(text, base, server, extensions=()):
     ]))
 
 
-def render_object(text, base):
-    return _render_core(text, base, server=True)
+def render_object(text, base, diagnostics=()):
+    return _render_core(text, base, server=True, diagnostics=diagnostics)
 
 
-def render_form(text, extensions, runtime=RUNTIME, base=None):
+def render_form(text, extensions, runtime=RUNTIME, base=None, diagnostics=()):
     """Сформировать статические вызовы обработчиков и схемы по единому каталогу."""
     if base is None:
         catalog = json.loads((RUNTIME.parents[1] / 'onec_mcp_toolkit_proxy/catalog.json').read_text(encoding='utf-8'))
@@ -179,7 +189,7 @@ def render_form(text, extensions, runtime=RUNTIME, base=None):
             f'\t\tВозврат {handler}(Команда.params);',
             '\tКонецЕсли;',
         ])
-    text = _render_core(text, base, server=False, extensions=extensions)
+    text = _render_core(text, base, server=False, extensions=extensions, diagnostics=diagnostics)
     for label, code in (('CALL', calls), ('ACCESS', access), ('REST', rest)):
         text = _replace(text, 'FORM TOOLS: ' + label, '\n'.join(code), '\t')
     return _replace(text, 'FORM TOOLS: METHODS', '\n\n'.join(methods))

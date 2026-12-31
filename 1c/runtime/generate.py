@@ -99,6 +99,11 @@ def check_catalog(entries):
         if (not re.fullmatch('[a-z][a-z0-9_]{0,63}', name) or name in reserved or name.startswith('debug_')
                 or not item.get('description') or 'validationSchema' in item):
             raise ValueError(f'Недопустимое описание команды {name}')
+        if item.get('scope') == 'diagnostic':
+            if (name not in DIAGNOSTICS or item.get('requires') != DIAGNOSTICS[name]
+                    or 'handler' in item or item['inputSchema'].get('additionalProperties') is not False):
+                raise ValueError(f'Недопустимая диагностика {name}')
+            continue
         scope = special.get(name, 'form_read' if 'handler' in item else 'form')
         if item.get('scope') != scope or ('handler' in item) != (scope == 'form_read'):
             raise ValueError(f'Проверьте область выполнения {name}')
@@ -142,10 +147,43 @@ def go_catalog(entries):
     return json.dumps(tools, ensure_ascii=False, indent=2, allow_nan=False) + '\n'
 
 
+DIAGNOSTICS = {
+    'inspect_document': ['get_object_by_link', 'get_metadata', 'execute_query'],
+    'compare_objects': ['get_object_by_link', 'get_metadata', 'execute_query'],
+    'analyze_query': ['execute_query'],
+    'get_background_jobs': ['get_event_log'],
+    'explain_access': ['get_access_rights'],
+    'inspect_form': ['get_screenshot'],
+}
+CLIENT_READS = {'inspect_form'}
+
+
+def diagnostic_code(runtime, diagnostics, is_form):
+    # Static call sites stay in BSL. The catalog only supplies schemas and dependencies.
+    shared = '&НаКлиентеНаСервереБезКонтекста\n' if is_form else ''
+    parts = []
+    for method, values in (
+        ('СхемаДиагностикиMCP', [public_schema(row) for row in diagnostics]),
+        ('РазрешенияДиагностикиMCP', [row['requires'] for row in diagnostics]),
+    ):
+        lines = [shared + f'Функция {method}(Имя)']
+        for row, value in zip(diagnostics, values):
+            lines.append(f'\tЕсли Имя = "{row["name"]}" Тогда Возврат {catalog_epf._literal(value)}; КонецЕсли;')
+        parts.append('\n'.join(lines + ['\tВозврат Неопределено;', 'КонецФункции']))
+    for file, directive in (('diagnostic_contract', shared), ('diagnostics', '&НаСервереБезКонтекста\n' if is_form else '')):
+        body = (runtime / (file + '.bsl')).read_text(encoding='utf-8-sig').strip()
+        if '// BEGIN GENERATED' in body or '// END GENERATED' in body or re.search(r'(?m)^\s*&', body):
+            raise ValueError(f'Недопустимая граница или директива в {file}')
+        parts.append(re.sub(r'(?m)^(?=Функция |Процедура )', directive, body))
+    return '\n\n'.join(parts)
+
+
 def generate(text, is_form, runtime=RUNTIME, catalog=None):
     if catalog is None:
         catalog = read_catalog()
     base = [t for t in catalog if t['scope'] == 'form']
+    diagnostics = [t for t in catalog if t['scope'] == 'diagnostic' and (is_form or t['name'] not in CLIENT_READS)]
+    text = catalog_epf._replace(text, 'DIAGNOSTICS', diagnostic_code(runtime, diagnostics, is_form))
     for name, source, group, directive, export in sources(runtime):
         start, stop = method_span(text, name)
         if is_form:
@@ -169,9 +207,9 @@ def generate(text, is_form, runtime=RUNTIME, catalog=None):
         start, stop = marked_block(expected, 'EMBEDDED LIFECYCLE')
         text = text[:left] + expected[start:stop] + text[right:]
         extensions = [t for t in catalog if t['scope'] == 'form_read']
-        text = catalog_epf.render_form(text, extensions, runtime, base)
+        text = catalog_epf.render_form(text, extensions, runtime, base, diagnostics)
     else:
-        text = catalog_epf.render_object(text, base)
+        text = catalog_epf.render_object(text, base, diagnostics)
     return text
 
 

@@ -70,7 +70,12 @@ func catalogObject(t *testing.T, v any) object {
 
 func catalogRoute(t *testing.T, tools []*mcp.Tool, defs map[string]*definition, via routeTransport, debug bool) map[string]*mcp.Tool {
 	t.Helper()
-	want := append(slices.Collect(maps.Keys(defs)), "get_channel_status", "list_channels", "get_operation_by_request_id")
+	want := []string{"get_channel_status", "list_channels", "get_operation_by_request_id"}
+	for name, d := range defs {
+		if d.Scope != "diagnostic" { // No form has advertised diagnostics in these profiles.
+			want = append(want, name)
+		}
+	}
 	if via == routeDVC {
 		want = strings.Fields("execute_query get_metadata execute_code_operation get_operation get_operation_by_request_id get_channel_status list_channels")
 	}
@@ -382,6 +387,41 @@ func TestCatalogExtension(t *testing.T) {
 
 func TestCatalogFormOnly(t *testing.T) {
 	testFormOnlyCommand(t, "get_screenshot", object{"target": "toolkit"}, object{"target": "invalid"})
+}
+
+func TestCatalogDiagnosticsFollowLiveForm(t *testing.T) {
+	h := testDVCHub(t)
+	l := newLane("diagnostics")
+	client := catalogClient(t, toolServer(l, nil, h.index, nil))
+	const name = "analyze_query"
+	check := func(want bool) {
+		t.Helper()
+		list, err := client.ListTools(t.Context(), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		l.mutex.Lock()
+		p := l.publicationLocked()
+		l.mutex.Unlock()
+		visible := slices.ContainsFunc(list.Tools, func(v *mcp.Tool) bool { return v.Name == name })
+		if visible != want || p.contains(name) != want || !p.contains("execute_query") {
+			t.Fatalf("list %t, monitor %t, want %t", visible, p.contains(name), want)
+		}
+	}
+	check(false)
+	l.mutex.Lock()
+	l.httpDetails.seen = time.Now()
+	l.httpReport.version = 1
+	l.httpReport.capabilities = []string{"diag_" + name}
+	l.mutex.Unlock()
+	check(true)
+	l.mutex.Lock()
+	l.httpDetails.seen = time.Now().Add(-registrationTTL)
+	l.mutex.Unlock()
+	check(false)
+	if got := catalogCall(t, client, name, object{"query": "SELECT 1"}); got["error"] != "tool_unavailable" {
+		t.Fatal(got)
+	}
 }
 
 func testFormOnlyCommand(t *testing.T, name string, args object, invalid ...object) {

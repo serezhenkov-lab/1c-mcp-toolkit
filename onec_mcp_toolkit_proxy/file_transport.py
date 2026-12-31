@@ -5,11 +5,14 @@ import json
 import logging
 import os
 import re
+import time
 from datetime import timedelta
 from pathlib import Path
 from uuid import uuid4
 
 import anyio
+
+from .consumer_registry import consumer_registry
 
 logger = logging.getLogger(__name__)
 
@@ -62,6 +65,17 @@ class FileTransport:
         write_json(self.directory.parent / 'current.json', {
             'version': 1, 'channel': channel, 'session': self.directory.name,
         })
+        self._probe = str(uuid4())
+        self._signals = {}
+        self._next_scan = 0
+        self._presence = self.directory.parent / 'presence'
+        try:
+            self._presence.mkdir(exist_ok=True)
+            if not self._presence.is_symlink() and self._presence.resolve().parent == self.directory.parent:
+                write_json(self._presence / 'probe.json', dict(version=1, channel=channel,
+                                                             session=self.directory.name, id=self._probe))
+        except OSError:
+            logger.warning('Form discovery unavailable for %s', channel)
         logger.info('RDP file channel: %s (channel=%s)', self.directory.parent, channel)
         logger.info('RDP file session: %s (channel=%s)', self.directory, channel)
 
@@ -96,7 +110,48 @@ class FileTransport:
             return True
         return False
 
+    def _observe_forms(self):
+        # A redirected drive may retain files across restarts. Only a new sequence
+        # in our session renews freshness, measured on the proxy clock.
+        owner = consumer_registry.consumers.get(self.channel)
+        now = time.monotonic()
+        if not owner or owner.mode != 'file' or now < self._next_scan:
+            return
+        self._next_scan = now + 2
+        reports = []
+        try:
+            if self._presence.resolve().parent != self.directory.parent:
+                return
+            for path in self._presence.glob('*.json'):
+                if not re.fullmatch('[a-f0-9-]{36}', path.stem) or path.is_symlink():
+                    continue
+                try:
+                    with path.open('rb') as stream:
+                        raw = stream.read(4097)
+                    if len(raw) > 4096:
+                        continue
+                    row = json.loads(raw)
+                except (ValueError, RecursionError, OSError):
+                    continue
+                if (not isinstance(row, dict) or row.get('channel') != self.channel
+                        or row.get('session') != self.directory.name or row.get('instance') != path.stem
+                        or row.get('probe') != self._probe or type(row.get('seq')) is not int):
+                    continue
+                seq, seen = self._signals.get(path.stem, (0, 0))
+                if row['seq'] > seq:
+                    if len(self._signals) >= 128 and path.stem not in self._signals:
+                        owner.observe_diagnostics([], 0)
+                        return
+                    self._signals[path.stem] = row['seq'], now
+                    seen = now
+                if now - seen < 18:
+                    reports.append(row)
+        except OSError:
+            reports.clear()
+        owner.observe_diagnostics(reports, 2.5)
+
     async def step(self):
+        self._observe_forms()
         if await self._collect(self.active):
             self.active = None
             self.active_tool = None

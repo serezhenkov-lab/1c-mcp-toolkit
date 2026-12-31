@@ -30,6 +30,25 @@ class Consumer:
     last_seen_at: datetime | None = None
     connection_details: dict | None = None
     connection_observed_at: float | None = None
+    diagnostic_reads: frozenset = frozenset()
+    diagnostic_until: float = 0
+
+    def has_diagnostic(self, name):
+        return (not self.retired and time.monotonic() < self.diagnostic_until
+                and name in self.diagnostic_reads)
+
+    def observe_diagnostics(self, reports, ttl):
+        supported = None
+        for report in reports:
+            caps = report.get('capabilities')
+            if (type(report.get('version')) is not int or report['version'] != 1
+                    or not isinstance(caps, list) or len(caps) > 32):
+                supported = set()
+                break
+            names = {v[5:] for v in caps if isinstance(v, str) and v.startswith('diag_')}
+            supported = names if supported is None else supported & names
+        self.diagnostic_reads = frozenset(supported or ())
+        self.diagnostic_until = time.monotonic() + ttl
 
     @property
     def diagnostics_enabled(self):

@@ -1745,5 +1745,439 @@
       "type": "object"
     },
     "scope": "operation"
+  },
+  {
+    "name": "inspect_document",
+    "description": "Read document flags, table counts and balance-register groups by e1cib link. Select numeric resources and all relevant dimensions. Request details only for one register. Supply the observed version for a follow-up.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "link": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 512
+        },
+        "tables": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 100
+          },
+          "minItems": 1,
+          "maxItems": 12
+        },
+        "registers": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "name": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 200
+              },
+              "dimensions": {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 100
+                },
+                "minItems": 1,
+                "maxItems": 12
+              },
+              "resources": {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 100
+                },
+                "minItems": 1,
+                "maxItems": 12
+              },
+              "unit_field": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 100
+              },
+              "details": {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 100
+                },
+                "minItems": 1,
+                "maxItems": 12
+              }
+            },
+            "required": [
+              "name",
+              "resources"
+            ],
+            "additionalProperties": false
+          },
+          "minItems": 1,
+          "maxItems": 8
+        },
+        "expected_version": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "limit": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 100
+        }
+      },
+      "required": [
+        "link"
+      ],
+      "additionalProperties": false
+    },
+    "outputSchema": {
+      "type": "object",
+      "properties": {
+        "result": {
+          "type": "object"
+        }
+      },
+      "required": [
+        "result"
+      ],
+      "additionalProperties": false
+    },
+    "scope": "diagnostic",
+    "requires": [
+      "get_object_by_link",
+      "get_metadata",
+      "execute_query"
+    ]
+  },
+  {
+    "name": "compare_objects",
+    "description": "Compare typed fields of documents, a table or balance movements. Use two links for live, right only to capture, right and a complete prior capture for baseline. Omit table and register to compare headers.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "mode": {
+          "type": "string",
+          "enum": [
+            "live",
+            "capture",
+            "baseline"
+          ]
+        },
+        "left": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 512
+        },
+        "right": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 512
+        },
+        "baseline": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 65536
+        },
+        "table": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "register": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "fields": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 100
+          },
+          "minItems": 1,
+          "maxItems": 12
+        },
+        "match": {
+          "type": "string",
+          "enum": [
+            "key",
+            "multiset"
+          ]
+        },
+        "key": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 100
+          },
+          "minItems": 1,
+          "maxItems": 12
+        },
+        "limit": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 100
+        }
+      },
+      "required": [
+        "mode",
+        "right",
+        "fields",
+        "match"
+      ],
+      "additionalProperties": false
+    },
+    "outputSchema": {
+      "type": "object",
+      "properties": {
+        "result": {
+          "type": "object"
+        }
+      },
+      "required": [
+        "result"
+      ],
+      "additionalProperties": false
+    },
+    "scope": "diagnostic",
+    "requires": [
+      "get_object_by_link",
+      "get_metadata",
+      "execute_query"
+    ]
+  },
+  {
+    "name": "analyze_query",
+    "description": "Only on explicit permission, run one query batch once. Returns stage counts where known and total time without row data. Never retry after uncertain delivery.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "query": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 65536
+        },
+        "params": {
+          "type": "object",
+          "additionalProperties": true
+        }
+      },
+      "required": [
+        "query"
+      ],
+      "additionalProperties": false
+    },
+    "outputSchema": {
+      "type": "object",
+      "properties": {
+        "result": {
+          "type": "object"
+        }
+      },
+      "required": [
+        "result"
+      ],
+      "additionalProperties": false
+    },
+    "scope": "diagnostic",
+    "requires": [
+      "execute_query"
+    ]
+  },
+  {
+    "name": "get_background_jobs",
+    "description": "Read visible background jobs started in [start,end) in session time, at most 31 days. Filter by exact method or scheduled job UUID. No job is launched.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "start": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 19
+        },
+        "end": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 19
+        },
+        "method": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "scheduled_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 36
+        },
+        "job_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 36
+        },
+        "state": {
+          "type": "string",
+          "enum": [
+            "active",
+            "completed",
+            "failed",
+            "cancelled"
+          ]
+        },
+        "limit": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 100
+        },
+        "offset": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 5000
+        }
+      },
+      "required": [
+        "start",
+        "end"
+      ],
+      "additionalProperties": false
+    },
+    "outputSchema": {
+      "type": "object",
+      "properties": {
+        "result": {
+          "type": "object"
+        }
+      },
+      "required": [
+        "result"
+      ],
+      "additionalProperties": false
+    },
+    "scope": "diagnostic",
+    "requires": [
+      "get_event_log"
+    ]
+  },
+  {
+    "name": "explain_access",
+    "description": "Check named metadata rights independently for selected roles and optionally a user. Record and form visibility require separate evidence in that user's session.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "metadata_object": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "user_name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "roles_filter": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 100
+          },
+          "minItems": 1,
+          "maxItems": 32
+        },
+        "rights_filter": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 100
+          },
+          "minItems": 1,
+          "maxItems": 12
+        }
+      },
+      "required": [
+        "metadata_object",
+        "rights_filter",
+        "roles_filter"
+      ],
+      "additionalProperties": false
+    },
+    "outputSchema": {
+      "type": "object",
+      "properties": {
+        "result": {
+          "type": "object"
+        }
+      },
+      "required": [
+        "result"
+      ],
+      "additionalProperties": false
+    },
+    "scope": "diagnostic",
+    "requires": [
+      "get_access_rights"
+    ]
+  },
+  {
+    "name": "inspect_form",
+    "description": "List open client forms without activation, then inspect an element branch by temporary instance_id. Optional dcs_source reads separate settings layers of Список or Отчет, never effective filters or values.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "form_name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 300
+        },
+        "instance_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "dcs_source": {
+          "type": "string",
+          "enum": ["list", "report"]
+        },
+        "element": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "limit": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 100
+        }
+      },
+      "required": [],
+      "additionalProperties": false
+    },
+    "outputSchema": {
+      "type": "object",
+      "properties": {
+        "result": {
+          "type": "object"
+        }
+      },
+      "required": [
+        "result"
+      ],
+      "additionalProperties": false
+    },
+    "scope": "diagnostic",
+    "requires": [
+      "get_screenshot"
+    ]
   }
 ]

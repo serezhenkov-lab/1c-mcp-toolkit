@@ -2,6 +2,7 @@ package main
 
 import (
 	"slices"
+	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
@@ -62,6 +63,12 @@ func (p toolPublication) forLaneLocked(l *lane) toolPublication {
 
 func (l *lane) publicationLocked() toolPublication {
 	p := l.publication.forLaneLocked(l)
+	if l.catalogIndex != nil && p.Names != nil {
+		now := time.Now()
+		p.Names = slices.DeleteFunc(slices.Clone(p.Names), func(name string) bool {
+			return !l.diagnosticAvailableLocked(l.catalogIndex[name], now)
+		})
+	}
 	if d := l.httpDebug; d != nil {
 		return p.filterHTTPDebug(d.validLocked(), d.freshLocked())
 	}

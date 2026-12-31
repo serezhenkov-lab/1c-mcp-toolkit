@@ -64,7 +64,7 @@ func (l *lane) recordIntent(cmd *job, data []byte, expires string) error {
 		role = "control"
 	}
 	switch cmd.tool {
-	case "execute_query":
+	case "execute_query", "analyze_query":
 		risk = "query"
 	case "execute_code":
 		risk = "code"

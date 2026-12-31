@@ -65,10 +65,14 @@ class CatalogMCP(FastMCP):
         native = {tool.name for tool in self._tool_manager.list_tools()}
         tools = {}
         extensions = set()
+        diagnostics = set()
         validators = {}
         for entry in entries:
             name = entry['name']
             tools[name] = Tool(**public_schema(entry), outputSchema=entry.get('outputSchema'))
+            if entry.get('scope') == 'diagnostic':
+                diagnostics.add(name)
+                extensions.add(name)
             if 'handler' in entry:
                 if name in native or not entry['handler'] or entry.get('scope') != 'form_read':
                     raise ValueError(f'Invalid form tool: {name}')
@@ -88,6 +92,7 @@ class CatalogMCP(FastMCP):
             tools[tool.name] = tool
         self._catalog = tools
         self._extensions = extensions
+        self._diagnostics = diagnostics
         self._validators = validators
         self._server_descriptions = {
             entry['name']: entry['serverDescription'] for entry in entries if 'serverDescription' in entry
@@ -104,9 +109,13 @@ class CatalogMCP(FastMCP):
 
     async def list_tools(self):
         # A server-host session may narrow a nested enum. Keep the original intact.
-        allowed, _ = self._host_tools(_get_channel_from_context(self.get_context()))
+        channel = _get_channel_from_context(self.get_context())
+        allowed, _ = self._host_tools(channel)
+        owner = consumer_registry.consumers.get(channel)
         tools = []
         for name, template in self._catalog.items():
+            if name in self._diagnostics and (not owner or not owner.has_diagnostic(name)):
+                continue
             if allowed is not None and name not in allowed:
                 continue
             tool = template.model_copy(deep=True)
@@ -126,6 +135,10 @@ class CatalogMCP(FastMCP):
             return self._result({'success': False, 'error': reason})
         if name == LOOKUP or name in DIAGNOSTICS:
             return self._result(await read_local(name, channel, arguments))
+        if name in self._diagnostics:
+            owner = consumer_registry.consumers.get(channel)
+            if not owner or not owner.has_diagnostic(name):
+                return self._result({'success': False, 'error': 'tool_unavailable'})
         validator = self._validators.get(name)
         if validator is not None and not validator.is_valid(arguments):
             raise ToolError(f'invalid_params: {name}')

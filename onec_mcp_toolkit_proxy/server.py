@@ -10,6 +10,7 @@ Provides endpoints for:
 Validates: Requirements 1.4, 2.1, 3.1, 4.1, 5.3, 5.4, 6.2, 6.3, 6.4
 """
 
+import base64
 import json
 import logging
 import math
@@ -276,6 +277,11 @@ async def poll_command(request: Request) -> Response:
     details = request.headers.get("x-toolkit-connection", "")
     if recorded:
         from .runtime_diagnostics import decode_connection_details
+        try:
+            report = json.loads(base64.b64decode(details, validate=True)) if 0 < len(details) <= 4096 else {}
+        except (ValueError, RecursionError):
+            report = {}
+        consumer.observe_diagnostics([report] if isinstance(report, dict) else [], 60)
         consumer.connection_details = decode_connection_details(details) if details and len(details) <= 1024 else None
         consumer.connection_observed_at = time.monotonic() if consumer.connection_details else None
     
