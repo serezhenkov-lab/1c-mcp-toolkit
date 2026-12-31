@@ -2,6 +2,7 @@
 const $ = s => document.querySelector(s);
 const view = $('#view'), login = $('#login'), health = $('#health');
 const labels = {
+  debug:'Локальный отладчик',embedded:'Встроенный сервер',
   operation_quota_exceeded:'Исчерпан лимит журнала',key_limit:'Исчерпан лимит ключей',active_limit:'Достигнут предел активных операций',
   payload_limit:'Нет места для данных',page_reserve:'Остался только резерв страниц',sqlite_full:'Хранилище заполнено',
   completion_reserve:'Недостаточно резерва для завершения',channel_read_limit:'Достигнут лимит чтений канала',
@@ -938,13 +939,19 @@ function summary(r) {
 function back() {return button('← Назад',()=>{if(history.state?.inside)history.back();else location.hash='#log'})}
 function card(d) {
   const r=d.call, times=r.Times;
+  const debug=r.Tool.startsWith('debug_');
+  const delivery={queued:'Передано в очередь формы',native:'Буфер встроенного сервера',unsupported:'Форма не согласовала приём событий',
+    no_form:'Нет привязанной формы',ambiguous:'Найдено несколько форм',stale:'Подключение изменилось',unconfirmed:'Связь с формой не подтверждена'};
   const span=(a,b)=>times[a] && times[b]?ms(Math.max(0,Date.parse(times[b])-Date.parse(times[a]))):'Нет замера';
   const result=el('section','',heading(r.Tool,back(),button('Обновить',()=>render())),
     el('div','summary',badge(r.Outcome),summary(r)),facts({
-      'Проект':projectCell(r.Info),'Канал':link(r.Channel,'channels',{channel:r.Channel}),'Назначение базы':base(r.Info),'Подключение':label(r.Info.connection),
-      'Вызов':r.ID,'Транспорт MCP':r.Transport,'Задание 1С':r.Job||'Не наблюдалось',...(!d.channel_status?{'Сеанс выдачи':r.Session||'Не наблюдался'}:{}),
-      'Итог MCP':label(r.MCP),'Ответ 1С':r.Receipt?label(r.Receipt):'Не наблюдался','Длительность вызова':ms(r.Duration),'Исполнение по данным 1С':ms(r.Execution),
-      'Очередь':span('queued','publishing'),'Ожидание подтверждения':span('approval','running'),'Выдача до ответа':span('dispatched','received'),'Причина':r.Reason?label(r.Reason):'—'
+      'Проект':projectCell(r.Info),'Канал':r.Channel.startsWith('@')?r.Channel:link(r.Channel,'channels',{channel:r.Channel}),'Назначение базы':base(r.Info),'Подключение':label(r.Info.connection),
+      [debug?'ID вызова':'Вызов']:r.ID,'Транспорт MCP':r.Transport,
+      ...(debug?{'Журнал формы':delivery[r.FormJournal]||'Сведения о доставке отсутствуют'}:{
+        'Задание 1С':r.Job||'Не наблюдалось',...(!d.channel_status?{'Сеанс выдачи':r.Session||'Не наблюдался'}:{}),
+        'Ответ 1С':r.Receipt?label(r.Receipt):'Не наблюдался','Исполнение по данным 1С':ms(r.Execution),
+        'Очередь':span('queued','publishing'),'Ожидание подтверждения':span('approval','running'),'Выдача до ответа':span('dispatched','received')}),
+      'Итог MCP':label(r.MCP),'Длительность вызова':ms(r.Duration),'Причина':r.Reason?label(r.Reason):'—'
     }));
   if(r.Operation || r.DeliveryStatus)result.append(el('h2','','Исполнение и доставка'),facts({
     'Исход исполнения':label(r.ExecutionOutcome),'Доставка':label(r.DeliveryStatus),
@@ -956,6 +963,10 @@ function card(d) {
   result.append(el('h2','','Ход команды · UTC'));
   const line=el('ol','timeline');
   for(const k of r.Order || Object.keys(times).sort((a,b)=>Date.parse(times[a])-Date.parse(times[b])))line.append(el('li','',el('time','',date(times[k])),el('span','',label(k))));
+  if(debug) {
+    result.append(line,small('Для сверки с журналом формы 1С используйте ID вызова. На точке останова форма обновится после продолжения. Длительность относится к команде.'));
+    return result;
+  }
   result.append(line,small('Показаны только полученные этапы. Решение о выполнении принимается в 1С.'));
   if(r.Operation)result.append(el('h2','','Операция · '+label(r.OperationState)),el('code','',r.Operation),...d.related.map(id=>link(id,'call',{id},'related')));
   result.append(el('h2','','Запрос и результат'),!d.details?el('p','','Сводка скрыта настройками канала.'):facts({'Лимит строк':r.Limit,'Получено строк':r.Rows}),

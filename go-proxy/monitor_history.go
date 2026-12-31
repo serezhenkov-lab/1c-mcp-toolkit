@@ -20,6 +20,7 @@ type historyLimits struct {
 var defaultLimits = historyLimits{age: 30 * 24 * time.Hour, count: 100000, pages: 32768, queue: 4096, daily: defaultDailyLimits}
 
 type callHistory struct {
+	localDebug atomic.Bool
 	db         *sql.DB
 	scope      map[string]channelInfo
 	extra      atomic.Pointer[map[string]channelInfo]
@@ -114,9 +115,9 @@ func (h *callHistory) gapTime() any {
 	}
 	return nil
 }
-func (h *callHistory) enqueue(e callEvent) {
+func (h *callHistory) enqueue(e callEvent) bool {
 	if h.db == nil || e.Stage == "" && e.Tool == "" {
-		return
+		return false
 	}
 	if e.At.IsZero() {
 		e.At = time.Now()
@@ -127,8 +128,10 @@ func (h *callHistory) enqueue(e callEvent) {
 	}
 	select {
 	case h.events <- e:
+		return true
 	default:
 		h.markGap()
+		return false
 	}
 }
 func (h *callHistory) close() {
@@ -203,7 +206,7 @@ func (h *callHistory) write(batch []callEvent) error {
 	changed := false
 	linked := false
 	for _, e := range batch {
-		info, ok := h.allowed()[e.Channel]
+		info, ok := h.historySource(e.Channel)
 		if !ok || info.obsolete {
 			continue
 		}

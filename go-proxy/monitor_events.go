@@ -21,6 +21,7 @@ type callEvent struct {
 	ID, Channel, Tool, Transport            string
 	Job, Session, Operation, OperationState string
 	Stage, Outcome, Reason, Receipt         string
+	FormJournal                             string
 	At                                      time.Time
 	Duration, Limit, Rows, Execution        *int64
 }
@@ -34,13 +35,13 @@ type callTrace struct {
 type traceKey struct{}
 
 func traceFrom(ctx context.Context) *callTrace { t, _ := ctx.Value(traceKey{}).(*callTrace); return t }
-func (t *callTrace) event(e callEvent) {
+func (t *callTrace) event(e callEvent) bool {
 	if t == nil {
-		return
+		return false
 	}
 	e.ID, e.Channel = t.id, t.channel
 	e.sourceKey = t.sourceKey
-	t.h.enqueue(e)
+	return t.h.enqueue(e)
 }
 func (l *lane) fileEvent(d evidence, e callEvent) {
 	if l.monitor == nil || e.Stage == "" {
@@ -252,12 +253,16 @@ type callRecord struct {
 	Start                                   time.Time
 	Job, Session, Operation, OperationState string
 	Outcome, MCP, Reason, Receipt           string
+	FormJournal                             string `json:",omitempty"`
 	Duration, Limit, Rows, Execution        *int64
 	Times                                   map[string]time.Time
 	Order                                   []string
 }
 
 func (r *callRecord) apply(e callEvent) {
+	if e.FormJournal != "" {
+		r.FormJournal = e.FormJournal
+	}
 	if e.Tool != "" {
 		r.Tool = e.Tool
 	}

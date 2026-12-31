@@ -374,6 +374,18 @@ void disconnectDuringDebug(std::future<std::string>,std::function<void()>);
 // Inject only the worker boundary. This uses the real queue and persistence
 // checks with an in-memory profile. No WTS channel or user profile is opened.
 struct DvcQueueTest {
+    static void debugJournal() {
+        DvcTransport t;
+        const auto stream=uuid();
+        t.journalStream_=stream;
+        t.journal_=":journal:batch";
+        t.status_=":ready";
+        check(t.Next()==":ready" && t.Next()==":journal:batch" && t.Next().empty());
+        check(!t.Mark(uuid(),"journal:7") && !t.Mark(stream,"journal:bad"));
+        check(t.Mark(stream,"journal:7") && t.journalAck_=="7");
+        check(!t.Mark(stream,"running") && t.response_.empty() && t.job_.empty());
+    }
+
     static void debugDisconnect() {
         for(bool exit:{false,true}) {
             DvcTransport t;
@@ -663,6 +675,15 @@ static void debugNegotiation() {
     reject([&]{Features::select(caps,true,true,true,controlTools);});
     const auto selected=Features::select(caps,true,true,true,controlTools,true);
     check(selected.debugRelay && selected.debugAlias && caps.back()=="debug_alias_v1");
+    check(!selected.debugJournal);
+    auto withJournal=caps;
+    withJournal.push_back("debug_journal_v1");
+    reject([&]{Features::select(withJournal,true,true,true,controlTools,true);});
+    check(Features::select(withJournal,true,true,true,controlTools,true,true).debugJournal);
+    withJournal.erase(withJournal.end()-2);
+    check(Features::select(withJournal,true,true,true,controlTools,true,true).debugJournal);
+    withJournal.erase(withJournal.end()-2);
+    reject([&]{Features::select(withJournal,true,true,true,controlTools,true,true);});
     auto legacy=caps;
     legacy.erase(legacy.end()-1);
     auto old=Features::select(legacy,true,true,true,controlTools,true);
@@ -706,6 +727,8 @@ int main() try {
     mcp::DvcQueueTest::run();
     mcp::DvcQueueTest::exits();
     mcp::DvcQueueTest::debugDisconnect();
+    mcp::DvcQueueTest::debugJournal();
+    std::cout<<"DVC journal negotiation and independent ACK OK\n";
     std::cout<<"DVC admission revoked before pending debugger join OK\n";
     std::cout<<"DVC control negotiation, one-shot exit, expiry and ACK faults OK\n";
     std::cout<<"DVC reply queue closure and final drain OK\n";

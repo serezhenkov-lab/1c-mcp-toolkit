@@ -59,7 +59,7 @@ inline Json takeDebugEndpoint(Json& report) {
 }
 
 struct Features {
-    bool debugRelay=false, debugAlias=false;
+    bool debugRelay=false, debugAlias=false, debugJournal=false;
     bool monitor=false, versions=false, closeAck=false, shortResult=false, recovery=false, formReads=false, directCode=false;
     Json controls=Json::array();
 
@@ -82,7 +82,7 @@ struct Features {
         return caps;
     }
 
-    static Features select(const Json& caps,bool hasReport,bool extended=false,bool direct=false,const Json& controls=Json::array(),bool debug=false) {
+    static Features select(const Json& caps,bool hasReport,bool extended=false,bool direct=false,const Json& controls=Json::array(),bool debug=false,bool journal=false) {
         check(caps.is_array());
         Features f;
         auto expected=capabilities;
@@ -105,6 +105,7 @@ struct Features {
         }
         f.debugRelay=debug && take("debug_relay_v1");
         f.debugAlias=f.debugRelay && take("debug_alias_v1");
+        f.debugJournal=f.debugRelay && journal && take("debug_journal_v1");
         check(caps==expected);
         return f;
     }

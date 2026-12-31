@@ -73,6 +73,7 @@ type dvcRoute struct {
 	lastConnection         lastConnection
 }
 type dvcSession struct {
+	journal       *debugQueue
 	challenge     string
 	location      string // v2 address admitted with this exact form
 	plugin        pluginTag
@@ -820,6 +821,10 @@ func (h *dvcHub) serve(ctx context.Context, p dvcStream) {
 		if debugConfig.AutoInfobaseID && slices.Contains(m.Caps, dvcDebugAliasCap) {
 			caps = append(caps, dvcDebugAliasCap)
 		}
+		if slices.Contains(m.Caps, debugJournalCap) {
+			caps = append(caps, debugJournalCap)
+			s.journal = new(debugQueue)
+		}
 	}
 	if w.send(dWelcome, object{"generation": s.gen, "binding_id": m.Binding, "attempt": m.Attempt, "proxy_id": h.proxy,
 		"minor": 0, "caps": caps, "required": dvcCaps, "tools": s.tools, "limits": m.Limits}) != nil {
@@ -958,6 +963,12 @@ func (s *dvcSession) loop(ctx context.Context) {
 	if s.debug != nil {
 		debugRequests = s.debug.requests
 	}
+	var journalTick <-chan time.Time
+	if s.debug != nil && s.journal != nil {
+		ticker := time.NewTicker(time.Second)
+		defer ticker.Stop()
+		journalTick = ticker.C
+	}
 	var exitReceipt string
 	shutdown := ctx.Done()
 	var closing <-chan time.Time
@@ -967,6 +978,7 @@ func (s *dvcSession) loop(ctx context.Context) {
 			shutdown = nil
 			next = nil
 			debugRequests = nil
+			journalTick = nil
 			s.route.setState("stopping", "stopping")
 			if s.signal(dClose) != nil {
 				return
@@ -978,6 +990,12 @@ func (s *dvcSession) loop(ctx context.Context) {
 			if time.Since(last) >= 10*time.Second && nonce == "" {
 				nonce = uuid.NewString()
 				if s.w.send(dPing, object{"generation": s.gen, "nonce": nonce}) != nil {
+					return
+				}
+			}
+		case <-journalTick:
+			if batch := s.journal.batch("", 0, 16); len(batch.Events) > 0 {
+				if s.w.send(dDebugRequest, object{"generation": s.gen, "journal": batch}) != nil {
 					return
 				}
 			}
@@ -1029,6 +1047,9 @@ func (s *dvcSession) loop(ctx context.Context) {
 				return
 			}
 			if packet.kind == dDebugResponse {
+				if s.journal != nil && s.ackJournal(packet.raw) {
+					continue
+				}
 				if s.debug == nil || !s.debug.receive(packet.raw) {
 					s.error("protocol_error")
 					return

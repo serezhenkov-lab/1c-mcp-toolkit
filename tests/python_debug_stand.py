@@ -36,7 +36,7 @@ def capture(tools, transport, sse):
     print(transport, 'SSE' if sse else 'Streamable HTTP', len(schemas), 'tools', flush=True)
 
 
-async def exercise(port, key, transport):
+async def exercise(port, key, transport, *, first_sse=False):
     headers = {'X-Toolkit-Profile-Key': key}
     url = f'http://{HOST}:{port}/mcp?channel={CHANNEL}'
     async with httpx.AsyncClient(trust_env=False) as http:
@@ -50,8 +50,11 @@ async def exercise(port, key, transport):
                            code=f'Результат = PilotClient.{method}();')
         assert value['success'] and value['data'] == 'PILOT-CLIENT:42/TEST-SERVER:2/TEST-SERVER:4/TEST-SERVER:6'
 
-    async with session(url, headers) as owner, session(url, headers, sse=True) as reader:
-        for client, sse in [(owner, False), (reader, True)]:
+    def connect(first):
+        return session(url, headers, sse=first_sse if first else not first_sse)
+
+    async with connect(True) as owner, connect(False) as reader:
+        for client, sse in [(owner, first_sse), (reader, not first_sse)]:
             capture((await client.list_tools()).tools, transport, sse)
             assert (await call(client, 'get_channel_status'))['transport'] == transport
             assert (await call(client, 'list_channels'))['channel_count'] == 1
@@ -70,7 +73,7 @@ async def exercise(port, key, transport):
                 assert locals_['frame']['line'] == 18 and locals_['variables']
                 assert (await owner.call_tool('debug_detach', {'extra': True})).isError
                 assert (await call(owner, 'debug_get_call_stack'))['frames'][0]['line'] == 18
-                async with session(url, headers, sse=True) as other:
+                async with connect(False) as other:
                     for command in ('debug_get_call_stack', 'debug_get_variables', 'debug_continue'):
                         assert (await other.call_tool(command, {})).isError, command
                 assert not task.done()
@@ -87,7 +90,7 @@ async def exercise(port, key, transport):
             await owner.call_tool('debug_detach', {})
             raise
 
-    async with session(url, headers, sse=True) as new, session(url, headers) as reader:
+    async with connect(False) as new, connect(True) as reader:
         first = start['measurement_id']
         await call(new, 'debug_measure_recover', measurement_id=first)
         try:
@@ -116,13 +119,13 @@ async def exercise(port, key, transport):
             assert len((await call(new, 'debug_measure_list'))['items']) == 1
         finally:
             assert (await call(new, 'debug_detach'))['success']
-        print('Streamable → SSE recovery, client/server measures, comparison, pin and deletion passed', flush=True)
+        print('Recovery, client/server measures, comparison, pin and deletion passed', flush=True)
 
-    async with session(url, headers, sse=True) as owner:
+    async with connect(False) as owner:
         await call(owner, 'debug_attach')
         timed = await call(owner, 'debug_measure_start', include_server=True,
                            scenario='Python timer', timeout_seconds=6)
-    async with session(url, headers) as reader:
+    async with connect(True) as reader:
         active = timed['measurement_id']
         await call(reader, 'debug_measure_recover', measurement_id=active)
         await run(reader, 'ПроверитьСервер')
@@ -136,7 +139,7 @@ async def exercise(port, key, transport):
                 break
         else:
             raise TimeoutError('No timeout profile')
-        print('SSE → Streamable recovery and timer passed', flush=True)
+        print('Reverse recovery and timer passed', flush=True)
 
 
 async def offline(port, key):

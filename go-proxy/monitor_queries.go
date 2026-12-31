@@ -70,7 +70,7 @@ func (h *callHistory) read(ctx context.Context, path string, q url.Values) (obje
 		return nil, 503
 	}
 	defer tx.Rollback()
-	scope := h.allowed()
+	scope := h.historyScope()
 	names := make(map[string]string, len(scope))
 	for name, info := range scope {
 		if info.obsolete {

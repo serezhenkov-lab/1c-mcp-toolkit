@@ -29,12 +29,14 @@ type channelBinding struct {
 	file, dynamic  bool
 }
 type formConnection struct {
-	receipt string
-	lease   *formLease
-	monitor formDetails
-	attempt string
-	seen    time.Time
-	report  formReport
+	debugNumber int
+	journal     *debugQueue
+	receipt     string
+	lease       *formLease
+	monitor     formDetails
+	attempt     string
+	seen        time.Time
+	report      formReport
 }
 type channelRegistration struct {
 	route routeStamp
@@ -334,6 +336,8 @@ func (r *channelRegistry) bind(name, db, instance, attempt string, file bool, no
 	f := l.registration.forms[instance]
 	if f.lease != lease {
 		f.receipt = uuid.NewString()
+		f.journal = nil
+		f.debugNumber = 0
 	}
 	f.lease = lease
 	l.registration.forms[instance] = f
@@ -675,6 +679,8 @@ func (r *channelRegistry) poll(w http.ResponseWriter, req *http.Request, l *lane
 		return false
 	}
 	w.Header().Set("X-Toolkit-Lease", receipt)
+	r.pollDebugJournal(w, b, h.Get("X-Toolkit-Instance"), receipt, h.Get(debugJournalHeader))
+	r.localDebugForm(b.name, h.Get("X-Toolkit-Instance"), receipt, h.Get(localJournalHeader))
 	if r.negotiateHTTPDebug(b, h.Get("X-Toolkit-Instance"), receipt, h) {
 		w.Header().Set(httpDebugHeader, "1")
 	}

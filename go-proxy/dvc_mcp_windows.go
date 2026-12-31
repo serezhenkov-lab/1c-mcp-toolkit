@@ -157,8 +157,14 @@ func (r *dvcRoute) mcpServer(names []string, generation string) *toolRegistratio
 	server := newToolRegistration("dvc")
 	server.AddReceivingMiddleware(func(next mcp.MethodHandler) mcp.MethodHandler {
 		return func(ctx context.Context, method string, req mcp.Request) (mcp.Result, error) {
-			if call, ok := req.(*mcp.CallToolRequest); ok && method == "tools/call" && call.Params != nil && r.h.monitor != nil {
-				return r.h.monitor.observe(ctx, r.name, r, call, server.publication.contains(call.Params.Name), next)
+			if call, ok := req.(*mcp.CallToolRequest); ok && method == "tools/call" && call.Params != nil {
+				known := server.publication.contains(call.Params.Name)
+				if known && strings.HasPrefix(call.Params.Name, "debug_") {
+					return r.debugSink(generation).observe(ctx, call, next)
+				}
+				if r.h.monitor != nil {
+					return r.h.monitor.observe(ctx, r.name, r, call, known, next)
+				}
 			}
 			result, err := next(ctx, method, req)
 			if method == "tools/list" && err == nil {

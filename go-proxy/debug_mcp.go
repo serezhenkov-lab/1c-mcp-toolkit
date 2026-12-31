@@ -16,12 +16,16 @@ import (
 )
 
 type localDebugger struct {
-	client     dbgsClient
-	mu         sync.Mutex
-	owner      string
-	session    *dbgsSession
-	breakpoint debugBreakpoint
-	frames     []dbgsFrame
+	registry        *channelRegistry
+	monitor         *proxyMonitor
+	localJournal    *localJournalBinding
+	embeddedJournal embeddedJournal
+	client          dbgsClient
+	mu              sync.Mutex
+	owner           string
+	session         *dbgsSession
+	breakpoint      debugBreakpoint
+	frames          []dbgsFrame
 
 	// A measurement belongs to the attached target. Both transports use
 	// the same timer and journal, but give saved profiles different scopes.
@@ -88,6 +92,7 @@ func newLocalDebugger(port int) *localDebugger {
 
 func (d *localDebugger) handler(lifetime context.Context) http.Handler {
 	server := mcp.NewServer(&mcp.Implementation{Name: "1C MCP Toolkit Debug Prototype", Version: "0.1.0"}, nil)
+	server.AddReceivingMiddleware(d.localJournalMiddleware)
 	addDebugTool(lifetime, server, d, "debug_attach", "Attach to the only local client or its file-mode server context.", d.attach)
 	addDebugTool(lifetime, server, d, "debug_set_breakpoint", "Replace the breakpoint in a common module of the main configuration.", d.setBreakpoint)
 	addDebugTool(lifetime, server, d, "debug_wait_for_stop", "Wait up to 20 seconds for the attached target to stop.", d.waitForStop)
@@ -119,6 +124,9 @@ func addDebugTool[In, Out any](
 			if name != "debug_attach" && d.owner != req.Session.ID() {
 				return nil, empty, errors.New("attach from this MCP session first")
 			}
+			if d.session != nil && d.owner == req.Session.ID() {
+				d.beginLocalCall(ctx, d.localJournal)
+			}
 			result, err := run(ctx, req.Session, args)
 			return nil, result, err
 		})
@@ -131,6 +139,8 @@ func (d *localDebugger) attach(ctx context.Context, owner *mcp.ServerSession, op
 		return target, err
 	}
 	s := d.session
+	d.localJournal = d.matchLocalJournal(target)
+	d.beginLocalCall(ctx, d.localJournal)
 	go func() {
 		_ = owner.Wait()
 		d.mu.Lock()
@@ -369,6 +379,7 @@ func (d *localDebugger) detach(ctx context.Context, _ *mcp.ServerSession, _ stru
 		return debugOK{}, errors.Join(measureErr, breakErr, runErr, err)
 	}
 	d.owner, d.session, d.frames = "", nil, nil
+	d.localJournal = nil
 	d.breakpoint = debugBreakpoint{}
 	if err := errors.Join(measureErr, breakErr, runErr); err != nil {
 		return debugOK{}, fmt.Errorf("detached with warnings: %w", err)

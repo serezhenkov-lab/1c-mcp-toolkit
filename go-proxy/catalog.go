@@ -288,6 +288,11 @@ func toolServerWithDebugger(l *lane, j *journal, index map[string]*definition, o
 				}
 				allowed := l.host == nil || l.host.tools[name]
 				published := !l.hostReleased && allowed
+				debug := valid && published && strings.HasPrefix(name, "debug_") && server.publication.contains(name)
+				var sink debugSink
+				if debug {
+					sink = l.debugSinkLocked()
+				}
 				l.mutex.Unlock()
 				if !valid {
 					return asMCP(name, failure("consumer_changed"))
@@ -296,6 +301,9 @@ func toolServerWithDebugger(l *lane, j *journal, index map[string]*definition, o
 				// status lookups have no 1C dispatch to enforce admission.
 				if !diagnostic && !allowed {
 					return asMCP(name, failure("tool_unavailable"))
+				}
+				if debug {
+					return sink.observe(ctx, call, next)
 				}
 				if l.monitor != nil {
 					return l.monitor.observe(ctx, l.name, nil, call, published && server.publication.contains(name), next)

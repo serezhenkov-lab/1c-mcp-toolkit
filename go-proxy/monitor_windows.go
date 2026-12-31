@@ -237,6 +237,7 @@ func startMonitor(cfg settings, lookup func(string) *lane) (*proxyMonitor, error
 		m.password = parseMonitorPassword(cfg.Monitor.PasswordHash)
 	}
 	m.history = openHistory(filepath.Join(dir, "calls.sqlite3"), scope, defaultLimits)
+	m.history.localDebug.Store(!m.explicitScope && cfg.debugPort != 0)
 	return m, nil
 }
 func (m *proxyMonitor) close() {
@@ -361,7 +362,11 @@ func (m *proxyMonitor) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if name := q.Get("channel"); name != "" {
-		if _, ok := m.visible()[name]; !ok {
+		_, visible := m.visible()[name]
+		if callHistoryPath(r.URL.Path) {
+			_, visible = m.history.historySource(name)
+		}
+		if !visible {
 			w.WriteHeader(404)
 			return
 		}

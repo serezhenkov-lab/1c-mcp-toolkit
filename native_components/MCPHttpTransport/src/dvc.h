@@ -43,6 +43,7 @@ private:
     bool closed_=false; // read only after joining the worker
     std::mutex lifecycle_, mutex_;
     std::string status_, job_, id_, response_;
+    std::string journal_, journalStream_, journalAck_;
     enum class Phase { None, Offered, Awaiting, Running, Finished, Replied, ExitSaved, ExitTaken, ExitCommitted };
     Phase phase_=Phase::None;
     bool notifyApproval_=false, notifyRunning_=false, invalidate_=false;

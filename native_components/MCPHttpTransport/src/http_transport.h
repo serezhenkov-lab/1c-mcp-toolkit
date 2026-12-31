@@ -171,6 +171,8 @@ private:
         std::string id;
         std::string token;
         bool profiles = false;
+        std::string journal;
+        std::unordered_set<std::string> tools;
     };
     std::mutex debug_mutex_;
     DebugBinding debug_;
@@ -191,6 +193,7 @@ private:
         bool announced = false;
     };
     std::deque<DebugJournalCall> debug_journal_;
+    std::deque<std::string> journal_retry_;
     unsigned debug_journal_dropped_ = 0;
 
     std::atomic<int> request_timeout_sec_{180};

@@ -24,22 +24,26 @@ const (
 )
 
 type formSignal struct {
-	DetailsRef   string `json:"details_ref"`
-	Enabled      bool
-	ApprovalMode string `json:"approval_mode"`
-	firstReport  bool
-	monitor      formDetails
-	Version      int
-	Channel      string
-	Session      string
-	Instance     string
-	State        string
-	Build        string
-	Probe        string
-	Seq          uint64
-	Capabilities []string
-	Connection   object
-	Clock        json.RawMessage
+	JournalAttempt string `json:"journal_attempt"`
+	JournalLease   string `json:"journal_lease"`
+	JournalStream  string `json:"journal_stream"`
+	JournalAck     int64  `json:"journal_ack"`
+	DetailsRef     string `json:"details_ref"`
+	Enabled        bool
+	ApprovalMode   string `json:"approval_mode"`
+	firstReport    bool
+	monitor        formDetails
+	Version        int
+	Channel        string
+	Session        string
+	Instance       string
+	State          string
+	Build          string
+	Probe          string
+	Seq            uint64
+	Capabilities   []string
+	Connection     object
+	Clock          json.RawMessage
 }
 
 type formObservation struct {
@@ -115,9 +119,12 @@ func (l *lane) observeForms(ctx context.Context) {
 		force := req != nil && req.challenge == "" && now.Sub(reader.lastMeasurement) >= probeInterval && now.Sub(reader.sent) >= probeGrace
 		reader.scanWithClock(dir, l.name, now, force)
 		snapshot := presenceSnapshot{reader.session, maps.Clone(reader.forms)}
+		var target *fileJournalTarget
+		var signal formSignal
 		l.mutex.Lock()
 		if l.directory == dir {
 			l.presence = snapshot
+			target, signal = l.fileJournalLocked(dir, now)
 			for _, form := range snapshot.forms {
 				l.lastConnection.remember(form.seen, form.monitor.fields, form.Build)
 			}
@@ -131,6 +138,7 @@ func (l *lane) observeForms(ctx context.Context) {
 			}
 		}
 		l.mutex.Unlock()
+		target.deliver(signal)
 	}
 }
 
@@ -184,7 +192,7 @@ func (r *presenceReader) scanWithClock(sessionDir, channel string, now time.Time
 		}
 		if err = publish(filepath.Join(folder, "probe.json"), object{"version": 1, "id": nextProbe, "session": session, "channel": channel,
 			"clock_id": nextClock.id, "measure_clock": scheduled, "presence_ready": true, "monitor_details": 1,
-			"details_cache": true, "details_request": strings.Join(missing, ",")}); err != nil {
+			"details_cache": true, debugJournalCap: true, "details_request": strings.Join(missing, ",")}); err != nil {
 			return
 		}
 		// A failed replace leaves the published challenge on disk. Rotate only

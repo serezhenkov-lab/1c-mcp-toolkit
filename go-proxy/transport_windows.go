@@ -47,6 +47,7 @@ func (j *job) wire() object {
 }
 
 type lane struct {
+	fileJournal                   *fileJournalTarget
 	pendingAdmissions             int
 	retryLookup                   atomic.Bool
 	legacyInstance, legacyAttempt string

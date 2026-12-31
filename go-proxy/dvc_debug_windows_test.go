@@ -176,8 +176,9 @@ func dvcDebugClient(t *testing.T, r *dvcRoute, sse bool, key string) *mcp.Client
 
 // Simulate only the terminal's local relay, with a fixed test dbgs. A debug
 // call that uses the BSL queue would produce dRequest here and fail the test.
-func driveDVCRelay(t *testing.T, w *dvcWire, gen string, d *localDebugger, variant string) {
+func driveDVCRelay(t *testing.T, w *dvcWire, gen string, d *localDebugger, variant string) <-chan debugBatch {
 	done := make(chan struct{})
+	batches := make(chan debugBatch, 16)
 	go func() {
 		defer close(done)
 		for {
@@ -191,6 +192,23 @@ func driveDVCRelay(t *testing.T, w *dvcWire, gen string, d *localDebugger, varia
 			}
 			if kind == dPing {
 				if w.write(dPong, b) != nil {
+					return
+				}
+				continue
+			}
+			var packet struct {
+				Generation string
+				Journal    debugBatch
+			}
+			if kind == dDebugRequest && dvcDecode(b, &packet) == nil && packet.Generation == gen && len(packet.Journal.Events) > 0 {
+				select {
+				case batches <- packet.Journal:
+				default:
+					t.Error("unacknowledged journal batches")
+					return
+				}
+				last := packet.Journal.Events[len(packet.Journal.Events)-1]
+				if w.send(dDebugResponse, object{"generation": gen, "journal_stream": packet.Journal.Stream, "journal_ack": last.Seq}) != nil {
 					return
 				}
 				continue
@@ -227,6 +245,7 @@ func driveDVCRelay(t *testing.T, w *dvcWire, gen string, d *localDebugger, varia
 		}
 	}()
 	t.Cleanup(func() { w.pipe.Close(); <-done })
+	return batches
 }
 
 func TestDVCDebugRelay(t *testing.T) {
@@ -242,6 +261,7 @@ func TestDVCDebugRelay(t *testing.T) {
 			m := controlHello()
 			m.Caps = append(m.Caps, dvcDebugCap)
 			if variant == "store" {
+				m.Caps = append(m.Caps, debugJournalCap)
 				h.connectMonitor(testDVCMonitor(t, true, map[string]channelInfo{m.Channel: {Connection: "rdp_dvc"}}))
 			}
 			cfg := testDVCConfig(m)
@@ -263,7 +283,10 @@ func TestDVCDebugRelay(t *testing.T) {
 			sendDVC(t, w, dBound, object{"generation": gen, "binding_id": m.Binding, "proxy_id": h.proxy, "debug": object{"port": 1550, "number": 7}})
 			readyDVC(t, h, w, gen)
 			r := h.routes[m.Channel]
-			driveDVCRelay(t, w, gen, fixture, variant)
+			if strings.Contains(fmt.Sprint(ack["caps"]), debugJournalCap) != (variant == "store") {
+				t.Fatal("unexpected journal negotiation")
+			}
+			batches := driveDVCRelay(t, w, gen, fixture, variant)
 			key := uuid.NewString()
 			owner := dvcDebugClient(t, r, false, key)
 			other := dvcDebugClient(t, r, true, uuid.NewString())
@@ -338,8 +361,29 @@ func TestDVCDebugRelay(t *testing.T) {
 							}
 						}
 						sum := readMonitor(t, h.monitor.history, "stats", nil)["totals"].(totals)
-						return sum.Count == len(calls) && sum.Success == 8 && sum.Errors == 5
+						// The foreign MCP session's detach is a denial, not a dbgs error.
+						return sum.Count == len(calls) && sum.Success == 8 && sum.Errors == 4 && sum.Denied == 1
 					})
+					received := map[string]debugNotice{}
+					timeout := time.After(10 * time.Second)
+					for len(received) < 13 {
+						select {
+						case batch := <-batches:
+							for _, notice := range batch.Events {
+								if notice.Phase == "finish" {
+									received[notice.ID] = notice
+								}
+							}
+						case <-timeout:
+							t.Fatal("DVC journal delivery", len(received))
+						}
+					}
+					for _, rec := range readMonitor(t, h.monitor.history, "log", nil)["calls"].([]callRecord) {
+						n := received[rec.ID]
+						if n.Tool != rec.Tool || n.Outcome != rec.Outcome || n.Start != rec.Start.UnixMilli() {
+							t.Fatal("DVC journal mismatch", rec.ID, n)
+						}
+					}
 					monitorBrowser(t, h.monitor, h)("debug")
 				}
 			}

@@ -122,6 +122,9 @@ bool DvcTransport::Stop() {
     if(worker_.joinable()) worker_.join();
     std::lock_guard<std::mutex> lock(mutex_);
     status_.clear();
+    journal_.clear();
+    journalStream_.clear();
+    journalAck_.clear();
     id_.clear();
     job_.clear();
     response_.clear();
@@ -166,6 +169,7 @@ std::string DvcTransport::Next() {
         job_.clear();
         response_=Json{{"success",false},{"id",id_},{"error","timeout"}}.dump();
     }
+    if(status_.empty() && !journal_.empty()) return std::exchange(journal_,{});
     return std::exchange(status_,{});
 }
 
@@ -185,6 +189,12 @@ ReplyStatus DvcTransport::Reply(const std::string& id,std::string body,const std
 // current form already took from the queue can advance to running.
 bool DvcTransport::Mark(const std::string& id,const std::string& state) {
     std::lock_guard<std::mutex> lock(mutex_);
+    if(!stop_ && !journalStream_.empty() && id==journalStream_ && state.rfind("journal:",0)==0) {
+        auto seq=state.substr(8);
+        if(seq.empty() || seq.size()>16 || seq.find_first_not_of("0123456789")!=std::string::npos) return false;
+        journalAck_=seq;
+        return true;
+    }
     if(stop_ || id.empty() || id!=id_ || !job_.empty() || !response_.empty() || GetTickCount64()>=deadline_) return false;
     if(state=="commit_exit" && phase_==Phase::ExitTaken) {
         phase_=Phase::ExitCommitted;
@@ -204,6 +214,9 @@ bool DvcTransport::Mark(const std::string& id,const std::string& state) {
 
 void DvcTransport::Expire(bool disconnected) {
     if(disconnected) {
+        journal_.clear();
+        journalStream_.clear();
+        journalAck_.clear();
         invalidate_=true;
         if(status_==":ready") status_.clear();
         if(phase_==Phase::Replied) phase_=Phase::Finished;
@@ -278,7 +291,9 @@ void DvcTransport::Run(std::string channel,std::string database,std::string user
         const bool direct=takeFormFlag(report,"direct_code_v1");
         const auto controls=takeControls(report);
         const auto endpoint=takeDebugEndpoint(report);
+        const bool journal=takeFormFlag(report,"debug_journal_v1") && endpoint.is_object();
         auto offered=Features::offer(report.is_object(),extended,direct,controls,endpoint.is_object());
+        if(journal) offered.push_back("debug_journal_v1");
         // Only a supporting form can confirm a second Hello. Never forward
         // the one-time proof with monitor details or store it in the profile.
         std::string form,proof;
@@ -337,6 +352,16 @@ void DvcTransport::Run(std::string channel,std::string database,std::string user
                 while(!stop_) {
                     collect();
                     relay.flush(wire,link);
+                    if(debugReady && features.debugJournal) {
+                        std::string ack,stream;
+                        {
+                            std::lock_guard<std::mutex> lock(mutex_);
+                            ack=std::exchange(journalAck_,{});
+                            stream=journalStream_;
+                        }
+                        if(!ack.empty()) send(DebugResponse,Json{{"generation",generation},
+                            {"journal_stream",stream},{"journal_ack",std::stoll(ack)}});
+                    }
                     if(synced && !HoldReady(savedExit)) {
                         savedExit.clear();
                         send(Ready,gen);
@@ -404,7 +429,7 @@ void DvcTransport::Run(std::string channel,std::string database,std::string user
                         check(kind==Welcome && m.size()==9 && m.at("binding_id")==binding && m.at("attempt")==attempt &&
                               m.at("minor")==0 && m.at("limits")==limits &&
                               m.at("required")==capabilities);
-                        features=Features::select(m.at("caps"),report.is_object(),extended,direct,controls,endpoint.is_object());
+                        features=Features::select(m.at("caps"),report.is_object(),extended,direct,controls,endpoint.is_object(),journal);
                         wire.debugRelay=features.debugRelay;
                         check(features.acceptsTools(m.at("tools")));
                         missing.welcome(features.recovery);
@@ -430,6 +455,15 @@ void DvcTransport::Run(std::string channel,std::string database,std::string user
                     switch(kind) {
                     case DebugRequest:
                         check(debugReady);
+                        if(features.debugJournal && m.contains("journal")) {
+                            const auto& batch=m.at("journal");
+                            check(m.size()==2 && validUuid(batch.at("stream")) && batch.at("events").is_array()
+                                && batch.at("events").size()<=16 && raw.size()<=8192);
+                            std::lock_guard<std::mutex> lock(mutex_);
+                            journalStream_=batch.at("stream").get<std::string>();
+                            journal_=":journal:"+batch.dump();
+                            break;
+                        }
                         relay.submit(endpoint.at("port").get<int>(),std::move(m),features.debugAlias);
                         break;
                     case Ping:

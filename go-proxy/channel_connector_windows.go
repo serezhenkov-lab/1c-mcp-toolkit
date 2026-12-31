@@ -31,7 +31,9 @@ func channel(r *http.Request) string {
 
 func (c channelConnector) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	name := channel(req)
-	if !validChannel.MatchString(name) || len(req.URL.Query()["channel"]) > 1 {
+	// History filters may select local sources. They are never routing IDs.
+	historyFilter := req.Method == http.MethodGet && callHistoryPath(req.URL.Path) && debugHistorySource(name)
+	if (!historyFilter && !validChannel.MatchString(name)) || len(req.URL.Query()["channel"]) > 1 {
 		http.Error(w, "invalid channel", http.StatusBadRequest)
 		return
 	}

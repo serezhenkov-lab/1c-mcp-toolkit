@@ -148,6 +148,11 @@ func (r *channelRegistry) acceptFile(id, epoch, probe, previous string) {
 	reply := object{"version": 1, "attempt": id, "epoch": epoch, "success": reason == "", "dynamic": b.dynamic && reason == "", "error": b.registrationReason(name, db, reason)}
 	if reason == "" {
 		reply["lease"] = r.receipt(name, instance, attempt)
+		if body[debugJournalCap] == true && r.registerJournal(name, instance, reply["lease"].(string), true) != nil {
+			reply[debugJournalCap] = true
+			local, _ := body["debug_local"].(string)
+			r.localDebugForm(name, instance, reply["lease"].(string), local)
+		}
 		if attempt != id {
 			reply["connection_attempt"] = attempt
 		}

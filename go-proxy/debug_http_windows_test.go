@@ -1,6 +1,8 @@
 package main
 
 import (
+	"encoding/base64"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -40,12 +42,16 @@ func TestDebugHTTPPolling(t *testing.T) {
 			cfg := httpDebugConfig{DatabaseID: form.DB, Port: port, InfobaseID: target.BaseID}
 			reg.cfg.DebugHTTPChannels = map[string]httpDebugConfig{form.Channel: cfg}
 			reg.cfg.fileProfiles = fixture.profiles
+			journalHeader := ""
 			poll := func(values ...string) http.Header {
 				t.Helper()
 				r := httptest.NewRequest("GET", "/1c/poll?channel="+form.Channel, nil)
 				r.Header.Set("X-Toolkit-Instance", form.Instance)
 				r.Header.Set("X-Toolkit-Attempt", form.Attempt)
 				r.Header.Set("X-Toolkit-Database", form.DB)
+				if journalHeader != "" {
+					r.Header.Set(debugJournalHeader, journalHeader)
+				}
 				for _, v := range values {
 					r.Header.Add(httpDebugHeader, v)
 				}
@@ -73,6 +79,7 @@ func TestDebugHTTPPolling(t *testing.T) {
 				t.Fatal("wrong database")
 			}
 			reg.cfg.DebugHTTPChannels[form.Channel] = cfg
+			journalHeader = "1/" + receipt + "//0"
 			poll(confirm)
 			d := lane.httpDebug
 			if d == nil {
@@ -125,6 +132,17 @@ func TestDebugHTTPPolling(t *testing.T) {
 			debugSSECall(t, first, "debug_attach", object{}, true)
 			debugSSECall(t, other, "debug_attach", object{}, false)
 			debugSSECall(t, other, "debug_detach", object{}, false)
+			raw, err := base64.StdEncoding.DecodeString(poll(confirm).Get(debugJournalHeader))
+			var batch debugBatch
+			if err != nil || json.Unmarshal(raw, &batch) != nil || len(batch.Events) != 8 ||
+				batch.Events[0].Tool != "debug_status" || batch.Events[7].Outcome != "denied" ||
+				batch.Events[6].ID != batch.Events[7].ID || strings.Contains(string(raw), key) {
+				t.Fatal(err, batch)
+			}
+			journalHeader = "1/" + receipt + "/" + batch.Stream + "/8"
+			if poll(confirm).Get(debugJournalHeader) != "1" {
+				t.Fatal("unconfirmed journal")
+			}
 			start := debugSSECall(t, first, "debug_measure_start", object{"timeout_seconds": 30}, true)
 			ref := object{"measurement_id": start["measurement_id"]}
 			first.Close()

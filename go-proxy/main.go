@@ -267,6 +267,7 @@ func run() error {
 	mcpHandler := channelMCPHandler(func(r *http.Request) *mcp.Server { return serverForLane(laneFor(r)) })
 	if cfg.debugPort != 0 {
 		debugger := newLocalDebugger(cfg.debugPort)
+		debugger.registry, debugger.monitor = registry, monitor
 		debugger.profiles = profiles
 		defer debugger.close()
 		mux.Handle("/debug/mcp", debugger.handler(ctx))

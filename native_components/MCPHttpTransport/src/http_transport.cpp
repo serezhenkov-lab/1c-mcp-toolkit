@@ -76,80 +76,32 @@ std::string DebugJournalTime() {
     return value;
 }
 
-void CopyDebugFields(Json& out, const Json& in, std::initializer_list<const char*> fields) {
-    for (const auto* field : fields) {
-        const auto value = in.find(field);
-        if (value == in.end()) continue;
-        if (value->is_number() || value->is_boolean()) out[field] = *value;
-        if (value->is_string()) out[field] = value->get_ref<const std::string&>().substr(0, 256);
-    }
+constexpr auto journal_header = "X-Toolkit-Debug-Journal";
+
+bool SendJournal(int port, httplib::Headers headers, const std::string& proof, const std::string& body) {
+    if (proof.empty()) return false;
+    // No profile key, public headers, arguments or raw response on this path.
+    httplib::Client client("127.0.0.1", port);
+    client.set_connection_timeout(0, 150000);
+    client.set_read_timeout(0, 200000);
+    client.set_write_timeout(0, 150000);
+    headers.emplace(journal_header, proof);
+    auto reply = client.Put(debug_path, headers, body, "application/json");
+    return reply && reply->status == 204;
 }
 
-Json DebugJournalFrame(const Json& source) {
-    Json frame = Json::object();
-    CopyDebugFields(frame, source, {"line"});
-    if (source.contains("module")) {
-        Json module = Json::object();
-        CopyDebugFields(module, source["module"], {"object_id", "property_id", "type"});
-        frame["module"] = std::move(module);
-    }
-    return frame;
-}
-
-Json DebugJournalOutcome(int status, const std::string& payload) {
+std::string DebugJournalOutcome(int status, const std::string& payload, const std::string& code) {
+    if (status == 401 || status == 403) return "denied";
+    if (status != 200) return "unknown";
     const auto message = Json::parse(payload, nullptr, false);
-    Json outcome = {{"http_status", status}, {"success", false}};
     const auto result = message.find("result");
-    if (status != 200 || result == message.end() || !result->is_object()) {
-        outcome["error"] = status == 200 ? "Invalid MCP response" : "HTTP " + std::to_string(status);
-        return outcome;
-    }
-    const auto tool_error = result->find("isError");
-    if (tool_error != result->end() && *tool_error == true) {
-        outcome["error"] = "Debug tool failed";
-        const auto content = result->find("content");
-        if (content != result->end() && content->is_array() && !content->empty()) {
-            Json item = Json::object();
-            CopyDebugFields(item, (*content)[0], {"text"});
-            if (item.contains("text")) outcome["error"] = item["text"];
-        }
-        return outcome;
-    }
-    const auto data = result->find("structuredContent");
-    if (data == result->end() || !data->is_object()) {
-        outcome["error"] = "Missing MCP result";
-        return outcome;
-    }
-    Json summary = Json::object();
-    CopyDebugFields(summary, *data, {"success", "session_number", "target_id", "target_type",
-                                    "available", "attached", "reason", "object_id", "line",
-                                    "configured_breakpoint", "delivery"});
-    if (data->contains("target")) {
-        Json target = Json::object();
-        CopyDebugFields(target, (*data)["target"], {"target_id", "target_type", "session_number"});
-        summary["target"] = std::move(target);
-    }
-    if (data->contains("frame")) summary["frame"] = DebugJournalFrame((*data)["frame"]);
-    if (const auto frames = data->find("frames"); frames != data->end() && frames->is_array()) {
-        summary["frame_count"] = frames->size();
-        auto list = Json::array();
-        for (size_t i = 0; i < std::min<size_t>(frames->size(), 12); ++i)
-            list.push_back(DebugJournalFrame((*frames)[i]));
-        summary["frames"] = std::move(list);
-    }
-    if (const auto variables = data->find("variables"); variables != data->end() && variables->is_array()) {
-        summary["variable_count"] = variables->size();
-        auto list = Json::array();
-        for (size_t i = 0; i < std::min<size_t>(variables->size(), 32); ++i) {
-            Json item = Json::object();
-            CopyDebugFields(item, (*variables)[i], {"name", "type"});
-            list.push_back(std::move(item));
-        }
-        summary["variables"] = std::move(list);
-    }
-    outcome["data"] = std::move(summary);
-    outcome["success"] = true;
-    return outcome;
+    if (result == message.end() || !result->is_object()) return "unknown";
+    if (code == "denied" || code == "cancelled" || code == "timeout" || code == "error" || code == "unknown")
+        return code;
+    if (result->contains("isError") && result->at("isError") == true) return "error";
+    if (!result->contains("structuredContent") || !result->at("structuredContent").is_object()) return "unknown";
+    const auto& data = result->at("structuredContent");
+    return data.contains("success") && data.at("success") == false ? "error" : "success";
 }
 } // namespace
 
@@ -289,12 +241,15 @@ bool HttpTransport::StopLocked() {
         debug_sessions_.clear();
         legacy_debug_.clear();
         debug_journal_.clear();
+        journal_retry_.clear();
         debug_journal_dropped_ = 0;
     }
     if (binding.proxy_port) {
         httplib::Client client("127.0.0.1", binding.proxy_port);
         ConfigureDebugClient(client, 9);
-        client.Delete(debug_path, DebugHeaders(binding.session_number, binding.id, ""));
+        auto headers = DebugHeaders(binding.session_number, binding.id, "");
+        if (!binding.journal.empty()) headers.emplace(journal_header, binding.journal);
+        client.Delete(debug_path, headers);
     }
     return true;
 }
@@ -433,14 +388,21 @@ std::string HttpTransport::ConfigureDebug(int proxy_port, int session_number, co
     if (proxy_port < 1 || proxy_port > 65535 || proxy_port == port_ || session_number < 1) return {};
     httplib::Client client("127.0.0.1", proxy_port);
     ConfigureDebugClient(client, 2);
-    auto catalog = client.Get(debug_path, httplib::Headers{{profile_capability, "1"}});
+    auto binding = GenerateUUID();
+    auto headers = DebugHeaders(session_number, binding, "");
+    headers.emplace(profile_capability, "1");
+    headers.emplace(journal_header, "1");
+    auto catalog = client.Get(debug_path, headers);
     if (!catalog || catalog->status != 200) return {};
     auto document = nlohmann::json::parse(catalog->body, nullptr, false);
     if (!document.is_object() || !document.contains("tools") || !document["tools"].is_array()) return {};
     std::lock_guard<std::mutex> lock(debug_mutex_);
     if (stopped_ || debug_.proxy_port) return {};
-    debug_ = {proxy_port, session_number, GenerateUUID(), token,
-              catalog->get_header_value(profile_capability) == "1"};
+    debug_ = {proxy_port, session_number, binding, token,
+              catalog->get_header_value(profile_capability) == "1", catalog->get_header_value(journal_header), {}};
+    for (const auto& item : document["tools"])
+        if (item.contains("name") && item.at("name").is_string())
+            debug_.tools.insert(item.at("name").get<std::string>());
     document["legacy_sse_debug"] = true;
     return document.dump();
 }
@@ -476,6 +438,20 @@ void HttpTransport::FinishDebugJournal(const std::string& id, std::string event)
 }
 
 std::string HttpTransport::DrainDebugJournal() {
+    DebugBinding binding;
+    std::string retry;
+    {
+        std::lock_guard<std::mutex> lock(debug_mutex_);
+        if (!journal_retry_.empty()) {
+            binding = debug_;
+            retry = journal_retry_.front();
+        }
+    }
+    if (!retry.empty() && SendJournal(binding.proxy_port, DebugHeaders(binding.session_number,binding.id,""),
+                                      binding.journal, retry)) {
+        std::lock_guard<std::mutex> lock(debug_mutex_);
+        if (!journal_retry_.empty() && journal_retry_.front() == retry) journal_retry_.pop_front();
+    }
     std::lock_guard<std::mutex> lock(debug_mutex_);
     std::string batch = R"({"events":[)";
     bool first = true;
@@ -525,35 +501,59 @@ bool HttpTransport::HandleDebugCall(const httplib::Request& req, httplib::Respon
     const auto started = std::chrono::steady_clock::now();
     const auto journal_id = GenerateUUID();
     const auto& tool = params["name"].get_ref<const std::string&>();
-    Json args = Json::object();
-    if (tool == "debug_set_breakpoint" && params.contains("arguments"))
-        CopyDebugFields(args, params["arguments"], {"object_id", "line"});
-    const Json start = {{"id", journal_id}, {"phase", "start"}, {"time", DebugJournalTime()},
-        {"tool", tool.substr(0, 96)}, {"session_number", binding.session_number}, {"arguments", std::move(args)}};
-    const bool recorded = BeginDebugJournal(journal_id, start.dump(-1, ' ', false, Json::error_handler_t::replace));
-    const auto finish = [&](Json outcome) {
-        if (!recorded) return;
-        outcome["execution_ms"] = std::chrono::duration_cast<std::chrono::milliseconds>(
+    const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::system_clock::now().time_since_epoch()).count();
+    const bool known = binding.tools.count(tool) != 0;
+    Json notice = {{"id", journal_id}, {"tool", known ? tool : "unknown_tool"},
+                   {"started_ms", ms}, {"transport", legacy_owner.empty() ? "Streamable HTTP" : "SSE"}};
+    Json start = notice;
+    start.update(Json{{"phase", "start"}, {"time", DebugJournalTime()}, {"session_number", binding.session_number},
+                      {"arguments", Json::object()}});
+    const bool recorded = known && BeginDebugJournal(journal_id, start.dump());
+    const auto finish = [&](const std::string& code) {
+        if (!known) return;
+        const auto duration = std::chrono::duration_cast<std::chrono::milliseconds>(
             std::chrono::steady_clock::now() - started).count();
-        const Json end = {{"id", journal_id}, {"phase", "finish"}, {"time", DebugJournalTime()},
+        const auto when = DebugJournalTime();
+        notice["execution_ms"] = duration;
+        notice["outcome"] = code;
+        const auto body = notice.dump();
+        const bool delivered = SendJournal(binding.proxy_port, DebugHeaders(binding.session_number, binding.id, ""),
+                                           binding.journal, body);
+        if (!delivered && !binding.journal.empty()) {
+            std::lock_guard<std::mutex> lock(debug_mutex_);
+            if (debug_.id == binding.id) {
+                if (journal_retry_.size() >= 300) journal_retry_.pop_front();
+                journal_retry_.push_back(body);
+            }
+        }
+        if (!recorded) return;
+        Json outcome = {{"success", code == "success"}, {"outcome", code}, {"execution_ms", duration},
+                        {"monitor", delivered}, {"data", Json::object()}};
+        if (code != "success") outcome["error"] = code;
+        const Json end = {{"id", journal_id}, {"phase", "finish"}, {"time", when},
             {"session_number", binding.session_number}, {"result", std::move(outcome)}};
-        FinishDebugJournal(journal_id, end.dump(-1, ' ', false, Json::error_handler_t::replace));
+        FinishDebugJournal(journal_id, end.dump());
     };
     if (!valid_session) {
-        finish({{"success", false}, {"http_status", 404}, {"error", "Unknown MCP session"}});
+        finish("denied");
         SendErrorResponse(res, 404, "Unknown MCP session");
         return true;
     }
     httplib::Client client("127.0.0.1", binding.proxy_port);
     ConfigureDebugClient(client, 23);
     auto headers = DebugHeaders(binding.session_number, binding.id, session);
+    if (known && !binding.journal.empty()) {
+        headers.emplace(journal_header, binding.journal);
+        headers.emplace("X-Toolkit-Debug-Start", notice.dump());
+    }
     // Only the negotiated, local profiling endpoint needs the recovery credential.
     // Do not forward arbitrary client headers, including the Toolkit bearer token.
     if (binding.profiles && tool.rfind("debug_measure_", 0) == 0) {
         headers.emplace(profile_capability, "1");
         if (req.has_header(profile_key)) {
             if (req.get_header_value_count(profile_key) != 1) {
-                finish({{"success", false}, {"http_status", 400}, {"error", "Duplicate profile key"}});
+                finish("error");
                 SendErrorResponse(res, 400, "Duplicate profile key");
                 return true;
             }
@@ -562,11 +562,11 @@ bool HttpTransport::HandleDebugCall(const httplib::Request& req, httplib::Respon
     }
     auto result = client.Post(debug_path, headers, req.body, "application/json");
     if (!result) {
-        finish({{"success", false}, {"http_status", 503}, {"error", "Toolkit debug proxy unavailable"}});
+        finish("unknown");
         SendErrorResponse(res, 503, "Toolkit debug proxy unavailable");
         return true;
     }
-    if (recorded) finish(DebugJournalOutcome(result->status, result->body));
+    finish(DebugJournalOutcome(result->status, result->body, result->get_header_value(journal_header)));
     res.status = result->status;
     res.set_header("Mcp-Session-Id", session);
     res.set_content(result->body, result->get_header_value("Content-Type"));

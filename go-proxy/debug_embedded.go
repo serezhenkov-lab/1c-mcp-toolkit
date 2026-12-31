@@ -67,6 +67,15 @@ func embeddedProfileChannel(prefix, session string, key [32]byte) string {
 
 func (d *localDebugger) embeddedHTTP(lifetime context.Context) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
+		verified := d.journalGrant(w, r)
+		if r.Method == http.MethodPut {
+			if !verified {
+				w.WriteHeader(http.StatusForbidden)
+				return
+			}
+			d.nativeFinish(w, r)
+			return
+		}
 		supportsProfiles := r.Header.Get(debugProfilesHeader) == "1"
 		if r.Method == http.MethodGet {
 			catalog := embeddedDebugCatalog(false)
@@ -123,12 +132,16 @@ func (d *localDebugger) embeddedHTTP(lifetime context.Context) http.HandlerFunc 
 			http.Error(w, "invalid debug tool call", 400)
 			return
 		}
+		if verified {
+			var event nativeNotice
+			if raw := r.Header.Get(debugStartHeader); len(raw) <= 512 && json.Unmarshal([]byte(raw), &event) == nil && event.Tool == request.Params.Name {
+				d.nativeStart(event)
+			}
+		}
 		ctx, cancel := context.WithTimeout(r.Context(), 20*time.Second)
 		defer cancel()
 		stop := context.AfterFunc(lifetime, cancel)
 		defer stop()
-		d.mu.Lock()
-		defer d.mu.Unlock()
 		name := request.Params.Name
 		var val any
 		var callErr error
@@ -141,7 +154,16 @@ func (d *localDebugger) embeddedHTTP(lifetime context.Context) http.HandlerFunc 
 			callErr = errors.New("profile recovery key must contain at least 32 bytes")
 		default:
 			channel := embeddedProfileChannel(prefix, session, key)
+			d.mu.Lock()
 			val, callErr = d.callBound(ctx, owner, number, channel, name, request.Params.Arguments, extra)
+			d.mu.Unlock()
+		}
+		if verified {
+			outcome, reason := debugOutcome(&mcp.CallToolResult{StructuredContent: val}, callErr)
+			if reason == "timeout" {
+				outcome = "timeout"
+			}
+			w.Header().Set(debugJournalHeader, outcome)
 		}
 		if status, ok := val.(object); ok && name == "debug_status" && d.profiles == nil {
 			status["profiles_available"] = false

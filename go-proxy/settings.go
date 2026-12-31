@@ -61,23 +61,24 @@ func (v *cleanupInterval) UnmarshalJSON(raw []byte) error {
 }
 
 type settings struct {
-	RDPEnvironment                string                     `json:"rdp_environment,omitempty"`
-	RequireIdentity               bool                       `json:"require_identity_v2,omitempty"`
-	DatabaseAliases               map[string]locationAlias   `json:"database_aliases,omitempty"`
-	DatabaseMove                  *databaseMove              `json:"database_move,omitempty"`
-	RDP                           bool                       `json:"rdp_dvc,omitempty"`
-	AgentTerminals                map[string]agentOptions    `json:"rdp_agent,omitempty"`
-	DiscoveryChannels             []string                   `json:"mcp_discovery_channels"`
-	AutoRegister                  bool                       `json:"auto_register,omitempty"`
-	Monitor                       monitorSettings            `json:"monitor"`
-	JournalCleanupInterval        cleanupInterval            `json:"journal_cleanup_interval"`
-	Port                          int                        `json:"port"`
-	Channels                      []string                   `json:"channels"`
-	DebugHTTPChannels             map[string]httpDebugConfig `json:"debug_http_channels,omitempty"`
-	DebugDVCChannels              map[string]dvcDebugConfig  `json:"debug_dvc_channels,omitempty"`
-	DebugFileChannels             []string                   `json:"debug_file_channels,omitempty"`
-	DebugFileAliases              map[string]string          `json:"debug_file_aliases,omitempty"`
-	DebugFileEndpoints            map[string]string          `json:"debug_file_endpoints,omitempty"`
+	RDPEnvironment                string                        `json:"rdp_environment,omitempty"`
+	RequireIdentity               bool                          `json:"require_identity_v2,omitempty"`
+	DatabaseAliases               map[string]locationAlias      `json:"database_aliases,omitempty"`
+	DatabaseMove                  *databaseMove                 `json:"database_move,omitempty"`
+	RDP                           bool                          `json:"rdp_dvc,omitempty"`
+	AgentTerminals                map[string]agentOptions       `json:"rdp_agent,omitempty"`
+	DiscoveryChannels             []string                      `json:"mcp_discovery_channels"`
+	AutoRegister                  bool                          `json:"auto_register,omitempty"`
+	Monitor                       monitorSettings               `json:"monitor"`
+	JournalCleanupInterval        cleanupInterval               `json:"journal_cleanup_interval"`
+	Port                          int                           `json:"port"`
+	Channels                      []string                      `json:"channels"`
+	DebugHTTPChannels             map[string]httpDebugConfig    `json:"debug_http_channels,omitempty"`
+	DebugLocalChannels            map[string]localJournalConfig `json:"debug_local_channels,omitempty"`
+	DebugDVCChannels              map[string]dvcDebugConfig     `json:"debug_dvc_channels,omitempty"`
+	DebugFileChannels             []string                      `json:"debug_file_channels,omitempty"`
+	DebugFileAliases              map[string]string             `json:"debug_file_aliases,omitempty"`
+	DebugFileEndpoints            map[string]string             `json:"debug_file_endpoints,omitempty"`
 	debugPort                     int
 	debugFile                     bool
 	localRecovery                 bool
@@ -229,6 +230,11 @@ func readSettings() (settings, error) {
 	}
 	if err := cfg.validateDebugFileChannels(); err != nil {
 		return cfg, err
+	}
+	for name, entry := range cfg.DebugLocalChannels {
+		if !cfg.AutoRegister || len(cfg.DebugLocalChannels) > maxBindings || !validChannel.MatchString(name) || !databaseID.MatchString(entry.DatabaseID) || !dvcUUID(entry.InfobaseID) {
+			return cfg, errors.New("debug_local_channels requires auto_register, channel, database_id and infobase_id")
+		}
 	}
 	cfg.fileDebugEndpoints = make(map[string]fileDebugEndpoint, len(cfg.DebugFileEndpoints))
 	for name, address := range cfg.DebugFileEndpoints {
