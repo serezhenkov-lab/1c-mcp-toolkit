@@ -278,11 +278,22 @@ void DvcTransport::Run(std::string channel,std::string database,std::string user
         const bool direct=takeFormFlag(report,"direct_code_v1");
         const auto controls=takeControls(report);
         const auto endpoint=takeDebugEndpoint(report);
-        const auto offered=Features::offer(report.is_object(),extended,direct,controls,endpoint.is_object());
+        auto offered=Features::offer(report.is_object(),extended,direct,controls,endpoint.is_object());
+        // Only a supporting form can confirm a second Hello. Never forward
+        // the one-time proof with monitor details or store it in the profile.
+        std::string form,proof;
+        if(report.is_object() && report.contains("rebind_v1")) {
+            form=report.at("rebind_v1").get<std::string>();
+            proof=report.value("rebind_proof",std::string{});
+            report.erase("rebind_v1");
+            report.erase("rebind_proof");
+            check(validUuid(form) && (proof.empty() || validUuid(proof)));
+            offered.push_back("rebind_v1");
+        }
         const auto subject=principal(logicalDatabase(database),user);
         // A form keeps its identity across HTTP/file/DVC. A fresh attempt
         // and session are still required on every new transport.
-        const auto instance=endpoint.contains("instance")?endpoint.at("instance").get<std::string>():uuid();
+        const auto instance=!form.empty()?form:endpoint.contains("instance")?endpoint.at("instance").get<std::string>():uuid();
         const auto session=uuid();
         Record record("binding/"+subject+"/"+channel);
         auto& state=record.data;
@@ -315,10 +326,13 @@ void DvcTransport::Run(std::string channel,std::string database,std::string user
                 Features features;
                 Json receipt,gen,tools;
                 auto send=[&](Kind kind,const Json& data) { wire.send(link,kind,data.dump()); };
-                send(Hello,{{"minor",0},{"caps",offered},{"required",capabilities},{"tools",withControls(extended?formTools:allowedTools,controls)},
+                Json hello={{"minor",0},{"caps",offered},{"required",capabilities},{"tools",withControls(extended?formTools:allowedTools,controls)},
                             {"limits",limits},{"binding_id",binding},{"principal_id",subject},{"database_id",database},
                             {"channel",channel},{"session",session},{"instance",instance},{"attempt",attempt},
-                            {"resume",state.at("proxy_id")!=""}});
+                            {"resume",state.at("proxy_id")!=""}};
+                if(!proof.empty() && state.at("proxy_id")=="" && !state.contains("pending"))
+                    hello["rebind"]=proof;
+                send(Hello,hello);
                 auto opened=GetTickCount64();
                 while(!stop_) {
                     collect();
@@ -377,6 +391,12 @@ void DvcTransport::Run(std::string channel,std::string database,std::string user
                         check(!code.empty() && code.size()<=64 &&
                               code.find_first_not_of("abcdefghijklmnopqrstuvwxyz_")==std::string::npos);
                         CloseQueue();
+                        if(!form.empty() && proof.empty() && generation.empty() && code=="access_denied" && m.contains("rebind")) {
+                            const auto nonce=m.at("rebind").get<std::string>();
+                            check(validUuid(nonce));
+                            Status("rebind:"+attempt.substr(0,8)+":"+nonce);
+                            return;
+                        }
                         Status(code);
                         return;
                     }

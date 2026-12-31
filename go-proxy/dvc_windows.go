@@ -25,23 +25,32 @@ import (
 // DVC has its own protected MCP handlers. A legacy poll, host or file
 // registration must never obtain a pointer to a DVC queue or journal.
 type dvcHub struct {
-	agentStream agentReceiver
-	debugConfig map[string]dvcDebugConfig
-	profiles    *profileStore
-	discovery   []string // immutable MCP scope, independent of monitor visibility
-	removed     map[string]bool
-	owners      *channelOwners
-	monitor     *proxyMonitor
-	router      *sync.Mutex
-	lanes       map[string]*lane
-	registry    *channelRegistry
-	index       map[string]*definition
-	routes      map[string]*dvcRoute
-	proxy, root string
-	j           *journal
-	memory      atomic.Int64
+	blockedRebind   map[string]bool
+	previous        map[string][]string
+	retiredBindings map[string]bool
+	rebound         map[string]bool
+	reservations    map[string]rebindVersion
+	refusals        map[string]dvcDenial // local profile only, protected by router
+	agentStream     agentReceiver
+	debugConfig     map[string]dvcDebugConfig
+	profiles        *profileStore
+	discovery       []string // immutable MCP scope, independent of monitor visibility
+	removed         map[string]bool
+	owners          *channelOwners
+	monitor         *proxyMonitor
+	router          *sync.Mutex
+	lanes           map[string]*lane
+	registry        *channelRegistry
+	index           map[string]*definition
+	routes          map[string]*dvcRoute
+	proxy, root     string
+	j               *journal
+	memory          atomic.Int64
 }
 type dvcRoute struct {
+	priorKeys              []string
+	revoked                atomic.Bool
+	protectedOnly          bool
 	reviewID               string
 	revision               uint64
 	resetting              bool
@@ -64,6 +73,7 @@ type dvcRoute struct {
 	lastConnection         lastConnection
 }
 type dvcSession struct {
+	challenge     string
 	plugin        pluginTag
 	debug         *dvcDebugger
 	recovery      bool
@@ -88,6 +98,7 @@ type dvcSession struct {
 	failure       string
 }
 type dvcHello struct {
+	Proof     string    `json:"rebind,omitempty"`
 	Minor     *int      `json:"minor"`
 	Caps      []string  `json:"caps"`
 	Required  []string  `json:"required"`
@@ -162,6 +173,9 @@ func dvcReadTool(name string) bool {
 
 func dvcUUID(v string) bool { return canonical(v) && v != uuid.Nil.String() }
 func (m *dvcHello) negotiate(index map[string]*definition) string {
+	if m.Proof != "" && (!dvcUUID(m.Proof) || !slices.Contains(m.Caps, rebindCap)) {
+		return "protocol_error"
+	}
 	if m.Minor == nil || *m.Minor != 0 {
 		return "incompatible_version"
 	}
@@ -301,7 +315,7 @@ func (h *dvcHub) load(root string) error {
 	if _, err := db.Exec(databaseSchema); err != nil {
 		return err
 	}
-	if _, err = db.Exec(dvcSchema + dvcReviewSchema); err != nil {
+	if _, err = db.Exec(dvcSchema + dvcReviewSchema + rebindSchema); err != nil {
 		return err
 	}
 	// A pending delivery can predate the reserve column. Do not infer
@@ -324,6 +338,9 @@ func (h *dvcHub) load(root string) error {
 	storeID := ""
 	if h.registry != nil {
 		storeID = h.registry.storeID
+	}
+	if err := h.loadRebindings(); err != nil {
+		return err
 	}
 	rows, err := db.Query(`SELECT b.name,b.binding,b.principal,b.db,b.bound, EXISTS(SELECT 1 FROM dvc_delivery d WHERE d.binding=b.binding AND d.digest IS NULL), l.binding IS NOT NULL,
  COALESCE(l.version=1 AND l.store_id=? AND l.profile=? AND l.name=b.name COLLATE BINARY
@@ -452,6 +469,8 @@ func (h *dvcHub) install(m dvcHello, generation string) (*dvcRoute, error) {
 		}
 	}
 	r := &dvcRoute{h: h, name: m.Channel, binding: m.Binding, principal: m.Principal, db: m.DB, reason: "consumer_unavailable", stage: "offline"}
+	r.protectedOnly = h.rebound[m.Binding]
+	r.priorKeys = h.previous[m.Binding]
 	r.token = token
 	r.handler = r.mcpHandler()
 	if h.registry != nil {
@@ -465,7 +484,7 @@ func (h *dvcHub) install(m dvcHello, generation string) (*dvcRoute, error) {
 }
 
 func (r *dvcRoute) authorized(header http.Header) bool {
-	return len(header.Values("Authorization")) == 1 && subtle.ConstantTimeCompare([]byte(header.Get("Authorization")), []byte("Bearer "+r.token)) == 1
+	return !r.revoked.Load() && len(header.Values("Authorization")) == 1 && subtle.ConstantTimeCompare([]byte(header.Get("Authorization")), []byte("Bearer "+r.token)) == 1
 }
 
 func (h *dvcHub) route(name string, w http.ResponseWriter, req *http.Request) bool {
@@ -496,7 +515,7 @@ func (h *dvcHub) route(name string, w http.ResponseWriter, req *http.Request) bo
 	}
 	if h.registry != nil && r.name == name {
 		if h.owners.localActive(name) {
-			if len(req.Header.Values("Authorization")) == 0 || req.URL.Path != "/mcp" && !message {
+			if len(req.Header.Values("Authorization")) == 0 && !r.protectedOnly || req.URL.Path != "/mcp" && !message {
 				return false
 			}
 			if !authorized(r) || !r.credentialValid() || !r.matchesEndpointContext(req.Context()) {
@@ -523,6 +542,9 @@ func (h *dvcHub) route(name string, w http.ResponseWriter, req *http.Request) bo
 }
 
 func (r *dvcRoute) credentialValid() bool {
+	if r.revoked.Load() {
+		return false
+	}
 	path := filepath.Join(r.h.root, "mcp-"+r.h.proxy+"-"+r.binding+".token")
 	if plain(path, false) != nil {
 		return false
@@ -531,11 +553,12 @@ func (r *dvcRoute) credentialValid() bool {
 	return err == nil && subtle.ConstantTimeCompare(data, []byte(r.token)) == 1
 }
 
-// Lock ordering matches channelRegistry.attach. Registration never replaces
-// a routing entry (including a case-only collision or a cached MCP server).
+// Lock ordering matches channelRegistry.attach. Only applyRebind may
+// replace an offline entry after checking both explicit confirmations.
 func (h *dvcHub) attach(m dvcHello, s *dvcSession) string {
 	id, ok := parseIdentity(m.DB)
 	if !ok {
+		h.rejectHello(m, "protocol_error")
 		return "access_denied"
 	}
 	m.DB = id.id
@@ -545,54 +568,87 @@ func (h *dvcHub) attach(m dvcHello, s *dvcSession) string {
 	}
 	h.router.Lock()
 	defer h.router.Unlock()
-	if h.removed[strings.ToLower(m.Channel)] {
+	key := strings.ToLower(m.Channel)
+	reject := func(reason, code string) string {
+		h.recordRefusal(m, id, s, "registration", reason)
+		return code
+	}
+	if h.removed[key] {
+		return reject("channel_obsolete", "access_denied")
+	}
+	if h.blockedRebind[key] {
+		return "storage_unavailable"
+	}
+	if h.retiredBindings[m.Binding] {
+		return reject("peer_mismatch", "access_denied")
+	}
+	if v, ok := h.reserved(key, time.Now()); ok {
+		if why := h.applyRebind(m, id, s, v); why != "" {
+			return why
+		}
+	} else if m.Proof != "" {
 		return "access_denied"
 	}
-	r := h.routes[strings.ToLower(m.Channel)]
-	admit := func() bool {
+	r := h.routes[key]
+	admit := func() string {
+		if why := h.endpointRefusal(m); why != "" {
+			return why
+		}
 		db := h.j.db
 		existing := r != nil
 		if reg := h.registry; reg != nil {
 			existing = existing || reg.bindings[strings.ToLower(m.Channel)].database != ""
-			return reg.admitDatabase(id, existing) == ""
+			return reg.admitDatabase(id, existing)
 		}
-		return id.admit(db, existing) == ""
+		return id.admit(db, existing)
 	}
 	if r == nil {
-		if *m.Resume || len(h.routes) >= maxBindings || !h.admitEndpoint(m) {
-			return "access_denied"
+		if *m.Resume {
+			return reject("peer_mismatch", "access_denied")
+		}
+		if len(h.routes) >= maxBindings {
+			return reject("registration_limit", "access_denied")
 		}
 		for _, existing := range h.routes {
 			if existing.binding == m.Binding {
-				return "access_denied"
+				return reject("binding_conflict", "access_denied")
 			}
 		}
-		if !admit() {
-			return "access_denied"
+		if why := admit(); why != "" {
+			return reject(why, "access_denied")
 		}
 		var err error
 		r, err = h.install(m, s.gen)
 		if err != nil {
-			return "storage_unavailable"
+			return reject("storage_unavailable", "storage_unavailable")
 		}
-	} else if r.binding != m.Binding || r.principal != m.Principal || r.name != m.Channel || r.db != m.DB {
-		return "access_denied"
-	} else if !h.admitEndpoint(m) || !admit() {
-		return "access_denied"
+	} else if r.name != m.Channel {
+		return reject("channel_conflict", "access_denied")
+	} else if r.db != m.DB {
+		return reject("database_mismatch", "access_denied")
+	} else if r.binding != m.Binding || r.principal != m.Principal {
+		return reject("peer_mismatch", "access_denied")
+	} else if why := admit(); why != "" {
+		return reject(why, "access_denied")
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if r.active != nil {
-		return "channel_busy"
+		return reject("channel_busy", "channel_busy")
 	}
 	lease, reason := h.owners.reserveAttempt(channelBinding{name: m.Channel, database: m.DB, dynamic: true}, routeDVC, m.Instance, m.Attempt, *m.Resume)
 	if reason != "" {
-		return "access_denied"
+		return reject(reason, "access_denied")
 	}
-	if err := requireTransition(h.j.db.Exec("UPDATE dvc_binding SET generation=? WHERE binding=? AND (bound=0 OR ?)", s.gen, m.Binding, *m.Resume)); err != nil {
+	res, err := h.j.db.Exec("UPDATE dvc_binding SET generation=? WHERE binding=? AND (bound=0 OR ?)", s.gen, m.Binding, *m.Resume)
+	if requireTransition(res, err) != nil {
 		lease.rollback()
-		return "access_denied"
+		if err != nil {
+			return reject("storage_unavailable", "access_denied")
+		}
+		return reject("peer_mismatch", "access_denied")
 	}
+	delete(h.refusals, key)
 	s.lease = lease
 	if h.registry != nil {
 		delete(h.registry.servers, m.Channel)
@@ -700,10 +756,14 @@ func (h *dvcHub) serve(ctx context.Context, p dvcStream) {
 	kind, raw, err := w.read(until)
 	var m dvcHello
 	if err != nil || kind != dHello || !dvcShape(kind, raw) || dvcDecode(raw, &m) != nil {
+		if err == nil && kind == dHello && json.Unmarshal(raw, &m) == nil {
+			h.rejectHello(m, "protocol_error")
+		}
 		s.error("protocol_error")
 		return
 	}
 	if why := m.negotiate(h.index); why != "" {
+		h.rejectHello(m, why)
 		s.error(why)
 		return
 	}
@@ -712,7 +772,11 @@ func (h *dvcHub) serve(ctx context.Context, p dvcStream) {
 	// Its presence alone does not opt in to the synchronous MCP entry.
 	s.directCode = slices.Contains(m.Caps, dvcDirectCodeCap) && slices.Contains(s.tools, "execute_code") && h.index["execute_code"] != nil
 	if why := h.attach(m, s); why != "" {
-		s.error(why)
+		if s.challenge != "" {
+			s.w.send(dError, object{"code": why, "rebind": s.challenge})
+		} else {
+			s.error(why)
+		}
 		return
 	}
 	defer s.release()

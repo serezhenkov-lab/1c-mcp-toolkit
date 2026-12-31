@@ -26,7 +26,16 @@ type admissionExecutor struct {
 
 func startAdmissionExecutor(t *testing.T, db string) *admissionExecutor {
 	t.Helper()
-	cmd := exec.CommandContext(t.Context(), "pwsh", "-NoProfile", "-File", "admission_1c.ps1", "-Database", db)
+	return startStandExecutor(t, db, false)
+}
+
+func startStandExecutor(t *testing.T, db string, rebind bool) *admissionExecutor {
+	t.Helper()
+	args := []string{"-NoProfile", "-File", "admission_1c.ps1", "-Database", db}
+	if rebind {
+		args = append(args, "-Rebind")
+	}
+	cmd := exec.CommandContext(t.Context(), "pwsh", args...)
 	cmd.Stderr = os.Stderr
 	in, err := cmd.StdinPipe()
 	if err != nil {

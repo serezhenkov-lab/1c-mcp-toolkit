@@ -77,6 +77,11 @@ func (h *callHistory) read(ctx context.Context, path string, q url.Values) (obje
 			continue
 		}
 		names[info.storageKey(name)] = name
+		if r := info.priorRoute(); r != nil {
+			for _, key := range r.priorKeys {
+				names[key] = name
+			}
+		}
 		if info.linkedKey != "" {
 			names[info.linkedKey] = name
 		}
@@ -149,8 +154,15 @@ func (h *callHistory) read(ctx context.Context, path string, q url.Values) (obje
 				if !ok || info.obsolete {
 					return nil, 404
 				}
-				where += " AND channel IN (?,?)"
+				where += " AND channel IN (?,?"
 				args = append(args, info.storageKey(value), info.linkedKey)
+				if r := info.priorRoute(); r != nil {
+					for _, old := range r.priorKeys {
+						where += ",?"
+						args = append(args, old)
+					}
+				}
+				where += ")"
 				continue
 			}
 			if key == "project" && value == "~" {

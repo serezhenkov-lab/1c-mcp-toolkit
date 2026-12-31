@@ -51,6 +51,7 @@ type channelInfo struct {
 }
 
 type proxyMonitor struct {
+	dvc            *dvcHub
 	agents         monitorAgents
 	mainJournal    *journal
 	rdpJournal     *journal
@@ -303,7 +304,7 @@ func (m *proxyMonitor) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		m.agentReport(w, r)
 		return
 	}
-	if r.URL.Path == "/ui/reset" || r.URL.Path == "/ui/delete" || r.URL.Path == "/ui/reconcile" {
+	if r.URL.Path == "/ui/reset" || r.URL.Path == "/ui/delete" || r.URL.Path == "/ui/reconcile" || r.URL.Path == "/ui/rebind" || r.URL.Path == "/ui/cancel-rebind" {
 		m.manage(w, r, strings.TrimPrefix(r.URL.Path, "/ui/"))
 		return
 	}
@@ -403,7 +404,10 @@ func (m *proxyMonitor) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			}
 			row := channelView(name, c, state)
 			if l != nil && !l.describeRegistration(row, now) {
-				continue
+				if !m.dvc.offlineRefusal(name, now) {
+					continue
+				}
+				row = object{"name": name, "info": c, "signal": "stale", "can_dispatch": false, "session_count": 0}
 			}
 			visible[name] = row["info"].(channelInfo)
 			if settings {
@@ -435,6 +439,9 @@ func (m *proxyMonitor) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			}
 			row["last"] = m.history.last(name)
 			rows = append(rows, row)
+		}
+		if !settings && m.dvc != nil {
+			m.dvc.describeRefusals(rows, now)
 		}
 		policy := object{"auto_register": m.autoRegister, "visibility": "automatic"}
 		if m.rdpEnabled {

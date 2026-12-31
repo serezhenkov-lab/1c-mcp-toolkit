@@ -60,7 +60,7 @@ CREATE TABLE IF NOT EXISTS channel_actions (
  id INTEGER PRIMARY KEY, started INTEGER NOT NULL, channel TEXT NOT NULL,
  action TEXT NOT NULL, forms INTEGER NOT NULL, queued INTEGER NOT NULL,
  awaiting INTEGER NOT NULL, outcome TEXT NOT NULL);
-UPDATE channel_actions SET outcome='unknown' WHERE outcome='pending';
+UPDATE channel_actions SET outcome='unknown' WHERE outcome IN ('pending','waiting_form');
 CREATE TRIGGER IF NOT EXISTS limit_channel_actions AFTER INSERT ON channel_actions
 BEGIN
  DELETE FROM channel_actions WHERE outcome!='pending' AND id<=NEW.id-10000;

@@ -206,6 +206,7 @@ const deletionReasons={
   unsettled:'Дождитесь завершения команд и сверки файлового канала.'
 };
 const actionOutcomes={
+  waiting_form:'Ожидается подтверждение из формы 1С',cancelled:'Перепривязка отменена',
   reviewed:'Сверка подтверждена',
   accepted:'Действие принято',reset:'Канал сброшен',deleted:'Канал удалён из настроек',
   reset_unknown:'Канал сброшен. Исход переданной команды неизвестен.',
@@ -217,11 +218,22 @@ const actionOutcomes={
   channel_busy:'Канал занят. Дождитесь завершения обмена.',
   storage_unavailable:'Недоступен журнал операций. Проверьте диск.'
 };
+const rebindBlocks={
+  busy:'Есть активная форма или очередь. Дождитесь отключения и завершения команд.',
+  unverified:'Попытка не подтверждена. Подключите новую форму через совместимый компонент и плагин RDP.',
+  unresolved:'Сначала сверьте исход прежних команд и дождитесь квитанций.',
+  location:'Проверьте идентификатор и размещение базы. Не подменяйте оригинал копией.',
+  binding_conflict:'Привязка уже используется. Проверьте действующий канал.',
+  changed:'Регистрация изменилась. Заново проверьте канал.',
+  storage:'Проверьте доступность обоих журналов.'
+};
 function channelActions(c) {
-  if(!c.can_reset && !c.can_delete && !c.delete_reason && !c.can_reconcile)return null;
+  if(!c.can_reset && !c.can_delete && !c.delete_reason && !c.can_reconcile && !c.can_rebind && !c.rebind_waiting)return null;
   return el('div','channel-actions',
     c.can_reconcile?button('Подтвердить сверку',()=>confirmChannel(c.name,'reconcile')):null,
     c.can_reset?button('Сбросить',()=>confirmChannel(c.name,'reset')):null,
+    c.can_rebind?button('Сбросить с перепривязкой',()=>confirmChannel(c.name,'rebind')):null,
+    c.rebind_waiting?button('Отменить перепривязку',()=>confirmChannel(c.name,'cancel-rebind')):null,
     c.can_delete?button('Удалить',()=>confirmChannel(c.name,'delete')):null,
     c.delete_reason?small('Удаление недоступно. '+(deletionReasons[c.delete_reason]||'Проверьте настройку '+c.delete_reason)):null);
 }
@@ -232,7 +244,8 @@ async function confirmChannel(channel,action) {
   const close=()=>dialog.close();
   const cancel=button('Отмена',close);
   const remove=action==='delete',review=action==='reconcile';
-  const title=el('h2','',review?'Подтвердить сверку в 1С?':remove?'Удалить канал?':'Сбросить канал?');
+  const replace=action==='rebind',release=action==='cancel-rebind';
+  const title=el('h2','',replace?'Сбросить с перепривязкой?':release?'Отменить перепривязку?':review?'Подтвердить сверку в 1С?':remove?'Удалить канал?':'Сбросить канал?');
   dialog.append(title,el('p','','Проверяем состояние канала…'),cancel);
   document.body.append(dialog);
   dialog.onclose=()=>dialog.remove();
@@ -253,16 +266,17 @@ async function confirmChannel(channel,action) {
     const p=await send();
     if(!p || !dialog.open)return;
     const checks=[];
-    const accept=button(review?'Подтвердить сверку':remove?'Удалить канал':'Сбросить канал',async()=>{
+    const accept=button(replace?'Подтвердить попытку':release?'Снять резерв':review?'Подтвердить сверку':remove?'Удалить канал':'Сбросить канал',async()=>{
       if(accept.disabled)return;
       accept.disabled=cancel.disabled=true;
       for(const field of checks)field.disabled=true;
       dialog.oncancel=e=>e.preventDefault();
       try{
-        const response=await send(p.confirmation,review?{operation_id:p.operation_id,...Object.fromEntries(checks.map(c=>[c.name,c.checked]))}:null);
+        const response=await send(p.confirmation,replace?{data_verified:checks[0].checked}:review?{operation_id:p.operation_id,...Object.fromEntries(checks.map(c=>[c.name,c.checked]))}:null);
         if(response?.outcome){
           const outcome=response.outcome;
-          const detail=outcome==='reviewed'?
+          const detail=outcome==='waiting_form'?'Подтвердите попытку '+p.candidate.attempt+' в выбранной форме до '+date(p.expires)+' UTC. Затем проверьте готовность канала и обновите закреплённую привязку клиента.':
+            outcome==='cancelled'?'Прежняя привязка сохранена.':outcome==='reviewed'?
             'Подключите прежнюю форму Toolkit с тем же профилем и именем канала. На ПК и терминале используйте согласованный комплект с поддержкой восстановления. Не удаляйте канал. Исход операции остаётся неизвестным. Команда не будет отправлена повторно.':
             ['verification_required','reset_unknown'].includes(outcome)?
             'Проверьте последнюю команду и состояние формы в 1С. Не повторяйте команду до сверки.':
@@ -275,6 +289,24 @@ async function confirmChannel(channel,action) {
       finally{dialog.oncancel=null}
     });
     accept.classList.add('danger');
+    if(replace || release){
+      const f=p.candidate;
+      if(!f || p.channel!==channel){show('Попытка недоступна.');return}
+      dialog.replaceChildren(title,facts({'Канал':channel,'Попытка':f.attempt,'Прежняя база':f.previous,'Новая база':f.requested,
+        'Транспорт':(f.transport==='file'?'Файлы':'RDP DVC')+' → RDP DVC','Активные формы':0,'В очереди':0,'До':date(p.expires)+' UTC'}));
+      if(replace){
+        const field=el('input');
+        field.type='checkbox';
+        checks.push(field);
+        accept.disabled=true;
+        field.onchange=()=>{accept.disabled=!field.checked};
+        dialog.append(el('p','warn','Обычный сброс сохраняет базу. Перепривязка заменит её после подтверждения в 1С. Старые ключи и сеансы перестанут работать. Обновите привязку клиентов через их настройки. История и соседние каналы сохранятся.'),
+          el('label','review-check',field,'Я сверил обе базы и номер попытки с формой 1С.'));
+      }else dialog.append(el('p','','Прежняя привязка останется в силе.'));
+      dialog.append(el('div','channel-actions',cancel,accept));
+      cancel.focus();
+      return;
+    }
     if(review){
       if(!p.operation_id || p.channel!==channel){show('Данные сверки недоступны.');return}
       accept.disabled=true;
@@ -299,7 +331,7 @@ async function confirmChannel(channel,action) {
     dialog.replaceChildren(title,facts({'Канал':channel,'База':p.database_label||p.bases?.join(', ')||'Неизвестна',
       'ID базы':p.database_id||'Нет данных','Активные формы':p.forms,'В очереди':p.queued,'Ожидают ответа':p.awaiting}),
       el('p','',remove?'Прокси удалит канал, его подпись и настройки отладки этого канала. История сохранится.'+(p.auto_register?' При новом подключении возможна временная регистрация.':''):
-        'Выдача команд приостановится. Команды в очереди будут отозваны. Уже переданная работа может завершиться в 1С. Откат не гарантирован.'),
+        'Привязка базы сохранится. Выдача команд приостановится. Команды в очереди будут отозваны. Уже переданная работа может завершиться в 1С. Откат не гарантирован.'),
       el('div','channel-actions',cancel,accept));
     cancel.focus();
   }catch{show('Не удалось получить состояние канала. Действие не отправлено.')}
@@ -329,6 +361,7 @@ function workload(c) {
 function diagnosis(c) {
   const dvc=c.transport==='rdp_dvc';
   const box=el('div','',dvc?dispatch(c):c.admission && c.admission!=='open'?label(c.admission):c.can_dispatch!=null?dispatch(c):'Допуск неизвестен');
+  if(c.dvc_refusal)box.append(small(c.rebind_waiting?'Ожидается подтверждение из формы 1С':c.dvc_refusal.hint));
   if(c.dispatch_reason && c.dispatch_reason!==c.reason)box.append(small(label(c.dispatch_reason)));
   if(c.journal_limit)box.append(small('Новые операции · '+label(c.journal_limit)));
   if(c.reset_result){
@@ -498,6 +531,17 @@ function channels(d,p) {
     if(c.signal==='obsolete'){
       result.append(el('p','policy','Сведения сохранены для сверки. Для работы создайте канал с другим ID.'));
       return result;
+    }
+    if(c.rebound)result.append(small('Привязка изменена. Для MCP используйте ключ новой привязки. Готовность проверяйте по допуску к командам.'));
+    const f=c.dvc_refusal;
+    if(f){
+      result.append(el('h2','',c.rebind_waiting?'Ожидается подтверждение из формы 1С':'Последний отказ RDP'),
+        facts({'Время UTC':date(f.at),'Этап':f.stage==='hello'?'Согласование протокола':'Регистрация','Попытка':f.attempt||'Нет номера',
+          'Код':f.reason,'Прежняя база':f.previous||'Нет данных','Запрошенная база':f.requested||'Нет данных'}),
+        el('p','policy',f.hint));
+      if(f.possible_bsp)result.append(small('Прежний ID совпал с адресом. Возможен переход на идентификатор БСП. Сверьте базу вручную.'));
+      if(f.alternatives?.length)result.append(small('Проверьте другой канал этой базы — '+f.alternatives.join(', ')));
+      if(f.blocked)result.append(small('Перепривязка недоступна. '+rebindBlocks[f.blocked]));
     }
     const actions=channelActions(c);
     if(actions)result.append(actions);

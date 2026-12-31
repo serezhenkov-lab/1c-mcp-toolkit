@@ -82,6 +82,7 @@ type commandVersion struct {
 	Epoch           uint64
 }
 type actionState struct {
+	Rebind                                rebindVersion
 	Operation                             string
 	RouteGeneration                       uint64
 	Database, FileVersion, Session, Label string
@@ -203,6 +204,15 @@ func (m *proxyMonitor) manage(w http.ResponseWriter, r *http.Request, action str
 	dec.DisallowUnknownFields()
 	if dec.Decode(&req) != nil || dec.Decode(new(any)) != io.EOF || req.Channel == "" {
 		w.WriteHeader(400)
+		return
+	}
+	if action == "rebind" || action == "cancel-rebind" {
+		if req.Operation != "" || req.Stopped || req.Unknown || req.Verified != (action == "rebind" && req.Confirmation != "") {
+			w.WriteHeader(400)
+			return
+		}
+		code, result := m.manageRebind(r, req.Channel, action, req.Confirmation)
+		writeJSON(w, code, result)
 		return
 	}
 	if (action != "reconcile" || req.Confirmation == "") && (req.Operation != "" || req.Stopped || req.Verified || req.Unknown) {

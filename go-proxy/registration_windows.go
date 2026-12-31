@@ -157,7 +157,7 @@ func (r *channelRegistry) load() error {
 	if _, err := r.j.db.Exec(databaseSchema); err != nil {
 		return err
 	}
-	if _, err := r.j.db.Exec(channelIdentitySchema); err != nil {
+	if _, err := r.j.db.Exec(channelIdentitySchema + localRebindSchema); err != nil {
 		return err
 	}
 	if _, err := r.j.db.Exec("INSERT OR IGNORE INTO channel_store VALUES(1,1,?)", uuid.NewString()); err != nil {
@@ -252,6 +252,14 @@ func (r *channelRegistry) bind(name, db, instance, attempt string, file bool, no
 	if r.disabled(name) {
 		return channelBinding{}, "channel_obsolete"
 	}
+	if r.dvc != nil {
+		r.router.Lock()
+		_, held := r.dvc.reserved(key, now)
+		r.router.Unlock()
+		if held {
+			return channelBinding{}, "channel_busy"
+		}
+	}
 	if _, reserved := r.endpoints[key]; reserved && r.dvc == nil {
 		return channelBinding{}, "channel_conflict"
 	}
@@ -311,6 +319,11 @@ func (r *channelRegistry) bind(name, db, instance, attempt string, file bool, no
 	defer l.mutex.Unlock()
 	if !lease.commit() {
 		return b, "channel_conflict"
+	}
+	if r.dvc != nil {
+		// A live local owner supersedes a refused DVC attempt, even if it
+		// disconnects again before the operator opens the monitor.
+		delete(r.dvc.refusals, key)
 	}
 	l.parked = false
 	changedRoute := l.registration.route != lease.stamp()

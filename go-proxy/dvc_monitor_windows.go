@@ -20,10 +20,15 @@ func (h *dvcHub) connectMonitor(m *proxyMonitor) {
 		defer h.registry.mu.Unlock()
 	}
 	h.monitor = m
+	m.dvc = h
 	m.rdpJournal = h.j
 	for _, r := range h.routes {
 		m.includeDVC(r)
 	}
+}
+
+func dvcHistoryKey(profile, binding, principal, db, name string) string {
+	return fmt.Sprintf("dvc:%x", sha256.Sum256([]byte(profile+":"+binding+":"+principal+":"+db+":"+name)))
 }
 
 func (m *proxyMonitor) includeDVC(r *dvcRoute) {
@@ -33,7 +38,7 @@ func (m *proxyMonitor) includeDVC(r *dvcRoute) {
 	}
 	c.Connection, c.dvc = "rdp_dvc", r
 	// ':' cannot occur in a legacy channel name. No raw owner IDs in history.
-	c.historyKey = fmt.Sprintf("dvc:%x", sha256.Sum256([]byte(r.h.proxy+":"+r.binding+":"+r.principal+":"+r.db+":"+r.name)))
+	c.historyKey = dvcHistoryKey(r.h.proxy, r.binding, r.principal, r.db, r.name)
 	if !m.explicitScope && r.linkedLocalJournal() != nil {
 		c.linkedKey = r.name
 	}
@@ -68,6 +73,9 @@ func (r *dvcRoute) monitorSnapshot(detail bool) object {
 	}
 	row := object{"transport": "rdp_dvc", "registration": "bound", "version": 1, "link": r.linkLocked(),
 		"can_dispatch": r.ready, "stage": r.stage, "reason": r.reason, "action": action}
+	if r.protectedOnly {
+		row["rebound"] = true
+	}
 	r.readinessLocked(row, time.Now())
 	if r.active != nil {
 		registrationTime(row, r.active.registered, time.Now())

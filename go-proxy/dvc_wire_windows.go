@@ -316,7 +316,7 @@ func dvcShape(kind byte, raw []byte) bool {
 		var h struct {
 			Limits json.RawMessage `json:"limits"`
 		}
-		return dvcFields(raw, "minor caps required limits tools binding_id principal_id database_id channel session instance attempt resume") && json.Unmarshal(raw, &h) == nil && dvcFields(h.Limits, "fragment request result control credit")
+		return dvcFields(raw, "minor caps required limits tools binding_id principal_id database_id channel session instance attempt resume", "rebind") && json.Unmarshal(raw, &h) == nil && dvcFields(h.Limits, "fragment request result control credit")
 	case dBound:
 		var b struct {
 			Pending json.RawMessage `json:"pending"`

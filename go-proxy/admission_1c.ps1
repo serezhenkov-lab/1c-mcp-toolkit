@@ -1,5 +1,5 @@
 # Только тестовый терминал для TestAdmissionDVC1C. Один процесс на исполняющий объект.
-param([Parameter(Mandatory)][ValidateSet('qa1','qa2')][string]$Database)
+param([Parameter(Mandatory)][ValidateSet('qa1','qa2')][string]$Database, [switch]$Rebind)
 $ErrorActionPreference = 'Stop'
 [Console]::InputEncoding = [Text.UTF8Encoding]::new($false)
 [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
@@ -16,8 +16,14 @@ foreach ($key in 'qa1','qa2') {
     }
 }
 $epf = Join-Path $work 'MCPToolkit.epf'
-Copy-Item -LiteralPath "$root/task084/epf-verified/MCPToolkit.epf" -Destination $epf
-if ((Get-FileHash -LiteralPath $epf).Hash -ne 'd9d0a562281fcf71574fad83a2a85f43002a0257697dfd03c8827103fc0848e1') {
+$source = "$root/task084/epf-verified/MCPToolkit.epf"
+$expected = 'd9d0a562281fcf71574fad83a2a85f43002a0257697dfd03c8827103fc0848e1'
+if ($Rebind) {
+    $source = "$root/task116/after.epf"
+    $expected = $env:TOOLKIT_REBIND_EPF_SHA256
+}
+Copy-Item -LiteralPath $source -Destination $epf
+if ((Get-FileHash -LiteralPath $epf).Hash -ne $expected) {
     throw 'Unexpected test EPF'
 }
 . "$PSScriptRoot/channel_preflight.ps1" -Stand $work > $null
@@ -56,6 +62,12 @@ foreach ($slot in $keys.Keys) {
 }
 $reader = Open-AdmissionConnection
 $storage = Read-TestProperty $reader 'ХранилищеОбщихНастроек'
+if ($Rebind) {
+    # Одинаковое чтение в двух копиях. Маркер пишет независимое соединение стенда.
+    $marker = if ($Database -eq 'qa1') { 1161 } else { 1162 }
+    $null = Invoke-AdmissionMethod $storage 'Сохранить' @('QA116','Marker',$marker)
+    $scripts = @{read='Результат = ХранилищеОбщихНастроек.Загрузить("QA116", "Marker");'}
+}
 $counts = @{}
 Send-AdmissionEvent @{kind='ready'; database=$Database; scripts=$scripts}
 while ($null -ne ($line = [Console]::ReadLine())) {
@@ -70,7 +82,7 @@ while ($null -ne ($line = [Console]::ReadLine())) {
     $job = $line | ConvertFrom-Json -AsHashtable
     if ($job.id -notmatch '^[0-9a-f-]{36}$') { throw 'Invalid test command id' }
     if ($job.tool -ceq 'execute_code' -and $job.params.execution_context -ceq 'server') {
-        # Запускаются исключительно две собственные строки из этого файла.
+        # Разрешены только заранее определённые строки текущего сценария.
         $match = @($scripts.Values | Where-Object { [string]::Equals($_,$job.params.code,[StringComparison]::Ordinal) })
         if ($match.Count -ne 1) { throw 'Unexpected test code' }
         $job.params = @{code=$match[0]; execution_context='server'}

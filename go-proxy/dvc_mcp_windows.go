@@ -302,6 +302,9 @@ func (r *dvcRoute) directory() object {
 }
 
 func (r *dvcRoute) invokeOn(ctx context.Context, name string, args object, generation string) object {
+	if r.revoked.Load() {
+		return failure("consumer_changed")
+	}
 	if name == "list_channels" {
 		if len(args) != 0 {
 			return failure("invalid_params")

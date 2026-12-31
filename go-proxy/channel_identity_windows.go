@@ -116,40 +116,52 @@ func (r *channelRegistry) hasUnresolvedDelivery(name string) bool {
 
 // Caller holds registry.mu and router. A configured worker may exist without
 // owning the channel. Never substitute a different spelling or a different DB.
-func (h *dvcHub) admitEndpoint(m dvcHello) bool {
+func (h *dvcHub) endpointRefusal(m dvcHello) string {
 	reg := h.registry
 	if reg.disabled(m.Channel) {
-		return false
+		return "channel_obsolete"
 	}
 	if reg == nil {
-		return !h.conflict(m.Channel)
+		if h.conflict(m.Channel) {
+			return "channel_conflict"
+		}
+		return ""
 	}
 	key := strings.ToLower(m.Channel)
 	b, known := reg.bindings[key]
-	if known && (b.name != m.Channel || b.database != "" && b.database != m.DB) {
-		return false
+	if known && b.name != m.Channel {
+		return "channel_conflict"
+	}
+	if known && b.database != "" && b.database != m.DB {
+		return "database_mismatch"
 	}
 	var conflict bool
 	if err := reg.j.db.QueryRow(`SELECT EXISTS(SELECT 1 FROM channel_endpoint WHERE name=? AND
- (name<>? COLLATE BINARY OR database_id<>? OR profile<>? OR binding<>? OR principal<>?))`, m.Channel, m.Channel, m.DB, h.proxy, m.Binding, m.Principal).Scan(&conflict); err != nil || conflict {
-		return false
+ (name<>? COLLATE BINARY OR database_id<>? OR profile<>? OR binding<>? OR principal<>?))`, m.Channel, m.Channel, m.DB, h.proxy, m.Binding, m.Principal).Scan(&conflict); err != nil {
+		return "storage_unavailable"
+	}
+	if conflict {
+		return "peer_mismatch"
 	}
 	for name, l := range h.lanes {
 		if !strings.EqualFold(name, m.Channel) {
 			continue
 		}
 		if name != m.Channel {
-			return false
+			return "channel_conflict"
 		}
 		l.mutex.Lock()
 		l.expireFormsLocked(time.Now(), "", "")
 		busy := l.retired || l.resetting || l.host != nil || l.active != nil || l.control != nil || len(l.slot) > 0 || len(l.diag.waiters) > 0 || len(l.registration.forms) > 0 || l.restricted != "" || l.registration.database == "" && l.busyLocked(time.Now())
 		l.mutex.Unlock()
 		if busy {
-			return false
+			return "channel_busy"
 		}
 	}
-	return !reg.hasUnresolvedDelivery(m.Channel)
+	if reg.hasUnresolvedDelivery(m.Channel) {
+		return "reconciliation_required"
+	}
+	return ""
 }
 
 func (l *lane) expireFormsLocked(now time.Time, instance, attempt string) {
