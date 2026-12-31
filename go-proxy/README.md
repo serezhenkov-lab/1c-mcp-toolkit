@@ -4,9 +4,9 @@
 
 В комплект входит [агент сеанса RDP](RDP_AGENT.md) для изолированных испытаний. Установка агента, привязка и выдача прав выполняются отдельно. [Монитор и операции агента](RDP_MONITOR.md).
 
-Для виртуального канала RDP используйте [рабочий комплект Windows x64](../build/Toolkit-RDP-26.D28.S18-d669357e98eef4b5-win-x64.zip?raw=true) и [инструкцию](../native_components/MCPRdpPlugin/distribution/README.md). Плагин mstsc проверяет хеш EXE. Для режима «Канал RDP» запускайте GoProxy из того же архива, что и DLL.
+Для виртуального канала RDP используйте [рабочий комплект Windows x64](../build/Toolkit-RDP-26.D31.P00-1147fbdc1c8c4f4c-win-x64.zip?raw=true) и [инструкцию](../native_components/MCPRdpPlugin/distribution/README.md). Плагин mstsc проверяет хеш EXE. Для режима «Канал RDP» запускайте GoProxy из того же архива, что и DLL.
 
-[toolkit-proxy.exe](../build/toolkit-proxy.exe?raw=true) принимает MCP по Streamable HTTP и SSE. Один процесс обслуживает HTTP-подключения 1С и файловые каналы через перенаправленный диск RDP. Для исполнения нужны EXE, конфигурация каналов и открытая в базе [обработка 26.D28.S18](../build/MCPToolkit__26_D28_S18.epf?raw=true). Go, Python и отдельная SQLite DLL на машине пользователя не требуются.
+[toolkit-proxy.exe](../build/toolkit-proxy.exe?raw=true) принимает MCP по Streamable HTTP и SSE. Один процесс обслуживает HTTP-подключения 1С и файловые каналы через перенаправленный диск RDP. Для исполнения нужны EXE, конфигурация каналов и открытая в базе [обработка 26.D31.P00](../build/MCPToolkit__26_D31_P00.epf?raw=true). Go, Python и отдельная SQLite DLL на машине пользователя не требуются.
 
 ## Проверка версии 26.D17.L34
 
