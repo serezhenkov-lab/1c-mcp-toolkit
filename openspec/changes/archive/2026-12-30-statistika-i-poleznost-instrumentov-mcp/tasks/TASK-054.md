@@ -27,7 +27,7 @@
 
 [План](../tasks.md#task-054) · [Сценарии](../specs/mcp-usage-analytics/spec.md#daily) · [Решение](../design.md) · [Исследование](../research.md)
 
-[Протокол TASK-054](TASK-054/evidence/daily.md) · [TASK-053](TASK-053.md) · [Сверка с журналом](../../archive/2026-12-20-monitor-kanalov-i-zhurnal-mcp/tasks/TASK-045.md)
+[Протокол TASK-054](TASK-054/evidence/daily.md) · [TASK-053](TASK-053.md) · [Сверка с журналом](../../2026-12-20-monitor-kanalov-i-zhurnal-mcp/tasks/TASK-045.md)
 
 **BPM:** [1750836](https://infostart.ru/bpm/task/1750836/)
 <!-- openspec-bpm: {"parent_id": 1735221, "ticket_id": 1750836, "role": "primary", "first_message_id": 32708769, "synced_sha256": "1bb73e2e3525e3f78f4b46aa7837a75a90668efec43698db194801aab881203f"} -->

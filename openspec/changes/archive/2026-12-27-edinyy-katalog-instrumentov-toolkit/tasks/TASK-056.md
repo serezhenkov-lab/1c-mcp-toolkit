@@ -28,7 +28,7 @@
 
 [Протокол, матрица и снимок имён для TASK-053](TASK-056/evidence/catalog.md) · [Общая проверка RDP](TASK-057/evidence/rdp.md)
 
-[План](../tasks.md#task-056) · [Сценарии](../specs/toolkit-tool-catalog/spec.md#contract) · [AC-07](../specs/toolkit-tool-catalog/spec.md#extension) · [Решение](../design.md) · [Исследование](../research.md) · [Аудит](../../../../../docs/research/2026-12-26-toolkit-architecture.md#L115) · [Аналитика](../../../statistika-i-poleznost-instrumentov-mcp/tasks.md)
+[План](../tasks.md#task-056) · [Сценарии](../specs/toolkit-tool-catalog/spec.md#contract) · [AC-07](../specs/toolkit-tool-catalog/spec.md#extension) · [Решение](../design.md) · [Исследование](../research.md) · [Аудит](../../../../../docs/research/2026-12-26-toolkit-architecture.md#L115) · [Аналитика](../../2026-12-30-statistika-i-poleznost-instrumentov-mcp/tasks.md)
 
 **BPM:** [1750816](https://infostart.ru/bpm/task/1750816/)
 <!-- openspec-bpm: {"parent_id": 1735221, "ticket_id": 1750816, "role": "primary", "first_message_id": 32708386, "synced_sha256": "c7341fab4320ecbed2a996e88e8835453861d21c1ce23ad02dcfff764c0085b4"} -->

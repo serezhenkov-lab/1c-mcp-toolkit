@@ -25,7 +25,7 @@ DVC проверен на локальном стенде с имитацией 
 
 [План](../tasks.md#task-053) · [Сценарии](../specs/mcp-usage-analytics/spec.md#inventory) · [Решение](../design.md) · [Исследование](../research.md)
 
-[Протокол сверки](TASK-053/evidence/inventory.md) · [Снимки TASK-056](../../archive/2026-12-27-edinyy-katalog-instrumentov-toolkit/tasks/TASK-056/evidence/catalog.md) · [Журнал MCP](../../archive/2026-12-20-monitor-kanalov-i-zhurnal-mcp/tasks/TASK-043.md)
+[Протокол сверки](TASK-053/evidence/inventory.md) · [Снимки TASK-056](../../2026-12-27-edinyy-katalog-instrumentov-toolkit/tasks/TASK-056/evidence/catalog.md) · [Журнал MCP](../../2026-12-20-monitor-kanalov-i-zhurnal-mcp/tasks/TASK-043.md)
 
 **BPM:** [1750833](https://infostart.ru/bpm/task/1750833/)
 <!-- openspec-bpm: {"parent_id": 1735221, "ticket_id": 1750833, "role": "primary", "first_message_id": 32708738, "synced_sha256": "01dc4a7c789189ca79c52b45295ecd3366236b805e5b94a25882869ccab87437"} -->

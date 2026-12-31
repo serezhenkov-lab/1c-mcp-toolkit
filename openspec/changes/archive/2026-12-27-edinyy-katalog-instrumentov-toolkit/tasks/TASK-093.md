@@ -31,7 +31,7 @@
 
 [TASK-094](../../../upravlenie-seansom-i-otladka-po-transportam/tasks.md) · [Протокол реального RDP](TASK-093/evidence/rdp.md) · [Эксперимент TASK-058](TASK-058/evidence/comparison.md)
 
-[Локальный протокол](TASK-093/evidence/parity.md) · [Матрица по именам](TASK-093/evidence/matrix.md) · [План](../tasks.md#task-093) · [Сценарии](../specs/toolkit-tool-catalog/spec.md#transport-parity) · [Решение](../design.md#transport-parity) · [Исходная матрица](../research.md#transport-baseline) · [TASK-056](TASK-056.md) · [TASK-057](TASK-057.md) · [Статистика](../../../statistika-i-poleznost-instrumentov-mcp/tasks.md) · [TASK-058](TASK-058.md)
+[Локальный протокол](TASK-093/evidence/parity.md) · [Матрица по именам](TASK-093/evidence/matrix.md) · [План](../tasks.md#task-093) · [Сценарии](../specs/toolkit-tool-catalog/spec.md#transport-parity) · [Решение](../design.md#transport-parity) · [Исходная матрица](../research.md#transport-baseline) · [TASK-056](TASK-056.md) · [TASK-057](TASK-057.md) · [Статистика](../../2026-12-30-statistika-i-poleznost-instrumentov-mcp/tasks.md) · [TASK-058](TASK-058.md)
 
 **BPM:** [1750839](https://infostart.ru/bpm/task/1750839/)
 <!-- openspec-bpm: {"parent_id": 1735221, "ticket_id": 1750839, "role": "primary", "first_message_id": 32708791} -->

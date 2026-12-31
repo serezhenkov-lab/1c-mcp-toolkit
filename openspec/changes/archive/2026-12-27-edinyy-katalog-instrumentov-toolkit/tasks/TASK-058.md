@@ -23,4 +23,4 @@
 
 ## Связанные материалы
 
-[План](../tasks.md#task-058) · [Сценарии](../specs/toolkit-tool-catalog/spec.md#experiment) · [Решение](../design.md) · [Исследование](../research.md) · [TASK-056](TASK-056.md) · [TASK-057](TASK-057.md) · [TASK-093](TASK-093.md) · [Аналитика](../../../statistika-i-poleznost-instrumentov-mcp/tasks.md)
+[План](../tasks.md#task-058) · [Сценарии](../specs/toolkit-tool-catalog/spec.md#experiment) · [Решение](../design.md) · [Исследование](../research.md) · [TASK-056](TASK-056.md) · [TASK-057](TASK-057.md) · [TASK-093](TASK-093.md) · [Аналитика](../../2026-12-30-statistika-i-poleznost-instrumentov-mcp/tasks.md)
