@@ -127,6 +127,10 @@ func Run(ctx context.Context, onEvent func(Event), status func() string) error {
 
 // RunWithReview offers a local review action separate from the remote protocol.
 func RunWithReview(ctx context.Context, onEvent func(Event), status func() string, reviews func() ([]ReviewChoice, error)) error {
+	return RunWithDetails(ctx, onEvent, status, reviews, false)
+}
+
+func RunWithDetails(ctx context.Context, onEvent func(Event), status func() string, reviews func() ([]ReviewChoice, error), show bool) error {
 	if ctx.Err() != nil {
 		return nil
 	}
@@ -220,6 +224,9 @@ func RunWithReview(ctx context.Context, onEvent func(Event), status func() strin
 	active.Store(t)
 	defer active.Store(nil)
 	t.send(Ready)
+	if show {
+		showWindow.Call(t.window, windows.SW_SHOWNORMAL)
+	}
 	defer t.send(Exit)
 	var m message
 	for !t.stopped && ctx.Err() == nil {

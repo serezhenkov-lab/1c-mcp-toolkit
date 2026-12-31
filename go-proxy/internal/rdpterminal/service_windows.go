@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"sync/atomic"
 
@@ -47,6 +48,12 @@ func Open(p *rdplink.Profile, paused *atomic.Bool) (*Service, error) {
 	if e != nil {
 		return nil, e
 	}
+	if cfg.ConfirmedPair != "" {
+		peer, err := p.Peer("pc")
+		if err != nil || !cfg.Access.CheckRoots(peer, cfg.Roots) {
+			return nil, rdplink.ErrDenied
+		}
+	}
 	protected := []string{p.Dir, cfg.Launch.Toolkit.Path}
 	if d := cfg.Launch.Debug; d != nil && d.Server.Path != "" {
 		protected = append(protected, filepath.Dir(d.Server.Path))
@@ -63,7 +70,17 @@ func Open(p *rdplink.Profile, paused *atomic.Bool) (*Service, error) {
 		files.Close()
 		return nil, e
 	}
-	return &Service{initial: cfg, access: cfg.Access, profile: p, paused: paused, caps: append(caps, "screenshot"), files: files, log: db, runtime: newRuntime(cfg.Launch, db)}, nil
+	// Opening and migrating a profile share operations.lock. An installer
+	// may have finished between the first read and our lock acquisition.
+	var current Policy
+	if p.LoadPolicy(&current) != nil || !reflect.DeepEqual(cfg, current) {
+		db.Close()
+		files.Close()
+		return nil, rdplink.ErrDenied
+	}
+	launch := cfg.Launch
+	launch.Installed = cfg.ConfirmedPair != ""
+	return &Service{initial: cfg, access: cfg.Access, profile: p, paused: paused, caps: append(caps, "screenshot"), files: files, log: db, runtime: newRuntime(launch, db)}, nil
 }
 
 // InterruptScreens also invalidates a frame if the user resumes between two pulls.
@@ -131,7 +148,13 @@ func (s *Service) ConfirmReview(peer *rdplink.Peer, selected rdpops.Operation) e
 }
 
 func (s *Service) Serve(ctx context.Context, c net.Conn, peer *rdplink.Peer) error {
-	if !peer.Trusted() {
+	return s.ServeWithReady(ctx, c, peer, nil)
+}
+
+// ServeWithReady signals the tray on the first authenticated status or
+// command, after both sides have negotiated the same grant generation.
+func (s *Service) ServeWithReady(ctx context.Context, c net.Conn, peer *rdplink.Peer, ready func()) error {
+	if !s.access.Matches(peer) {
 		return rdplink.ErrDenied
 	}
 	generation := s.generation.Add(1)
@@ -152,6 +175,10 @@ func (s *Service) Serve(ctx context.Context, c net.Conn, peer *rdplink.Peer) err
 		if s.paused.Load() || !peer.Trusted() || generation != s.generation.Load() || !policyCurrent() {
 			stream.Close()
 			return "paused"
+		}
+		if ready != nil {
+			ready()
+			ready = nil
 		}
 		return "online"
 	}, func(ctx context.Context, m string, b json.RawMessage) (json.RawMessage, error) {
@@ -178,7 +205,7 @@ func (s *Service) Serve(ctx context.Context, c net.Conn, peer *rdplink.Peer) err
 				return nil, rdplink.ErrDenied
 			}
 			if action.Start.Debug && (!slices.Contains(s.caps, "debug_toolkit") ||
-				s.access.Mode != "development" || !s.access.Isolated || !s.samePolicy()) {
+				!s.access.WorkspaceEnabled() || !s.samePolicy()) {
 				return nil, rdplink.ErrDenied
 			}
 		}
@@ -220,15 +247,15 @@ func (s *Service) Serve(ctx context.Context, c net.Conn, peer *rdplink.Peer) err
 		}
 		switch m {
 		case "debug_toolkit":
-			if s.access.Mode != "development" || !s.access.Isolated || !slices.Contains(s.caps, "ensure_toolkit") {
+			if !s.access.WorkspaceEnabled() || !slices.Contains(s.caps, "ensure_toolkit") {
 				return nil, rdplink.ErrDenied
 			}
 			return s.runtime.debugIdentity(ctx, owner, b, func() bool { return live() && s.samePolicy() })
 		case "check_dbgs":
-			if (len(b) != 0 && string(b) != "{}") || s.access.Mode != "development" || !s.access.Isolated || !s.samePolicy() || !live() {
+			if (len(b) != 0 && string(b) != "{}") || !s.access.WorkspaceEnabled() || !s.samePolicy() || !live() {
 				return nil, rdplink.ErrDenied
 			}
-			result := s.initial.Launch.DebugPreflight()
+			result := s.runtime.cfg.DebugPreflight()
 			if !live() || !s.samePolicy() {
 				return nil, rdplink.ErrDenied
 			}
@@ -257,7 +284,7 @@ func (s *Service) Serve(ctx context.Context, c net.Conn, peer *rdplink.Peer) err
 			if e != nil || req.Op != m || req.ID != "" && !rdpops.ValidID(req.ID) {
 				return nil, rdplink.ErrDenied
 			}
-			guarded := rdpfiles.WithGuard(ctx, live)
+			guarded := rdpfiles.WithGuard(ctx, func() bool { return live() && policyCurrent() })
 			return s.files.Handle(guarded, owner, b)
 		}
 		// Recheck after resolving a registration or staging a built-in report,

@@ -3,6 +3,13 @@
 .channel-actions{display:flex;flex-wrap:wrap;gap:.5rem;margin-top:.6rem}
 dialog.management{width:min(34rem,95vw);border:1px solid var(--line);border-radius:14px;color:var(--ink);padding:1.4rem;overflow-wrap:anywhere}
 dialog.management::backdrop{background:rgba(15,32,48,.48)}
+dialog.pair-dialog{width:min(34rem,94vw);padding:1.4rem;border:1px solid var(--line);border-radius:14px;color:var(--ink);overflow-wrap:anywhere}
+dialog.pair-dialog::backdrop{background:rgba(15,32,48,.48)}
+.pair-body,.pair-row,.pair-row label{display:grid;gap:.65rem}
+.pair-row{padding:1rem 0;border-top:1px solid var(--line);justify-items:start}
+.pair-row h3{margin:0}
+.pair-row label{width:100%}
+.pair-row input{min-width:0;width:100%}
 dialog.management h2{margin-top:0}
 dialog.management .channel-actions{justify-content:flex-end}
 dialog.management .review-check{display:flex;align-items:baseline;gap:10px;margin:14px 0;color:var(--ink);font-size:15px}

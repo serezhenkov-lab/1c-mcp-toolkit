@@ -436,6 +436,7 @@ function terminalGroup(d,name) {
       card.append(el('div','agent-session',agentBadge(s.state),small(terminalModes[s.access_mode]||terminalModes.legacy),small(last),
         small(s.tools.length?s.tools.join(' · '):'Действия недоступны')));
     }
+    if(t.channels?.length)card.append(terminalChannels(t.channels));
     const job=t.jobs.find(j=>['running','starting','waiting_user','unknown'].includes(j.state))||t.jobs[0];
     if(!name && job){
       card.append(el('div','agent-session',jobLink(t.terminal,job.request_id,job.tool),agentBadge(job.state),
@@ -489,12 +490,120 @@ function terminalHistory(route,p,d) {
   }
   return section;
 }
+function terminalChannels(names,close) {
+  const links=el('div','agent-session',small('Каналы 1С'));
+  for(const name of names){
+    const a=link(name,'channels',{channel:name});
+    if(close)a.addEventListener('click',close);
+    links.append(a);
+  }
+  return links;
+}
+// Management credentials live only for this dialog. Never use the route,
+// the history or the read-only monitor token as the owner's grant.
+async function manageTerminals() {
+  const modal=el('dialog','pair-dialog'), status=el('p',''), body=el('div','pair-body');
+  const label=crypto.randomUUID().slice(0,8);
+  let owner='',busy=false;
+  const close=button('Закрыть',()=>modal.close());
+  const reason={invalid:'Неверный код. После трёх ошибок нужен новый код.',expired:'Приглашение истекло. Откройте мастер заново.',
+    busy:'Сначала завершите задания и сверьте неизвестные результаты, затем выйдите из прежнего агента через значок у часов.',
+    storage:'Не удалось сохранить решение на ПК. Проверьте доступ к профилю и обновите список.',
+    conflict:'Не удалось сохранить пару. Проверьте имя и существующие привязки.',pending:'Доступ приостановлен. Повторите сохранение отзыва.',
+    unknown:'Нет подтверждения. Обновите список и сверьте состояние агента.',denied:'Управление не разрешено или срок доступа истёк. Откройте окно заново.'};
+  modal.append(heading('Терминалы RDP',close),status,body);
+  document.body.append(modal);
+  const abort=new AbortController();
+  modal.onclose=()=>{abort.abort();owner='';body.replaceChildren();modal.remove();render()};
+  modal.showModal();
+  const request=async payload=>{
+    const headers={'Content-Type':'application/json','X-Toolkit-Action':'pair'};
+    if(owner)headers['X-Toolkit-Owner']=owner;
+    if(sessionStorage.monitorToken)headers.Authorization='Bearer '+sessionStorage.monitorToken;
+    const r=await fetch('/ui/pair',{method:'POST',headers,body:JSON.stringify(payload),cache:'no-store',
+      signal:AbortSignal.any([abort.signal,AbortSignal.timeout(65000)])});
+    if(r.status===403)throw Error('denied');
+    const result=await r.json();
+    if(!r.ok)throw Error(result.error||'unknown');
+    return result;
+  };
+  const act=async task=>{
+    if(busy)return;
+    busy=true;body.inert=true;
+    try{await task()}catch(e){status.className='warn';status.textContent=reason[e.message]||reason.unknown}
+    finally{busy=false;body.inert=false}
+  };
+  const list=async notice=>{
+    const data=await request({Action:'list'});
+    status.className='';status.textContent=notice||(data.invitations.length?'Выберите метку, которую показывает агент на терминале.':'');
+    body.replaceChildren(button('Обновить список',()=>act(()=>list())));
+    if(!data.invitations.length&&!data.terminals?.length)body.append(el('p','empty','Нет приглашений. Откройте мастер на терминале.'));
+    for(const i of data.invitations){
+      const name=el('input',''),code=el('input','');
+      name.placeholder='Например, support';name.maxLength=48;name.autocomplete='off';
+      code.type='password';code.inputMode='numeric';code.autocomplete='one-time-code';code.maxLength=6;
+      const connect=button('Подключить',()=>act(async()=>{
+        if(!/^[A-Za-z0-9_-]{1,48}$/.test(name.value)||!/^\d{6}$/.test(code.value)){
+          status.textContent='Укажите имя латиницей без пробелов и шесть цифр кода.';return;
+        }
+        const value=code.value;code.value='';
+        status.textContent='Проверяю код…';
+        await request({Action:'pair',ID:i.id,Name:name.value,Code:value});
+        await list('Привязка сохранена. Проверьте связь после подключения агента.');
+      }));
+      body.append(el('section','pair-row',el('h3','','Метка '+i.label),small('До '+new Date(i.expires_ms).toLocaleTimeString('ru')),
+        el('label','','Имя терминала',name),el('label','','Код агента',code),
+        small('После подключения агент сможет передавать файлы в папках обмена, запускать 1С и доверенные задания, управлять своими процессами и делать снимки экрана.'),connect));
+    }
+    for(const t of data.terminals||[]){
+      const state=t.pending?'Отзыв не сохранён':t.sessions?'На связи':'Нет связи';
+      const revoke=button(t.pending?'Сохранить отзыв':'Отозвать доверие',()=>{
+        const confirm=button('Подтверждаю отзыв',()=>act(async()=>{
+          await request({Action:'revoke',Name:t.name,Confirm:t.name});
+          await list('Доверие отозвано.');
+        }));
+        body.replaceChildren(el('p','','Отключить терминал «'+t.name+'»? Агент потеряет доступ. Проверьте уже начатые задания отдельно. Каналы 1С сохранятся.'),
+          confirm,button('Отмена',()=>act(()=>list())));
+      });
+      const row=el('section','pair-row',el('h3','',t.name));
+      if(t.pending)row.append(el('p','warn',state));
+      else {
+        row.append(small('Протокол '+t.protocol));
+        if(!t.sessions)row.append(badge('offline'));
+        for(const s of t.details||[]){
+          row.append(el('div','agent-session',agentBadge(s.state),
+            small(s.last_seen_ms?'Контакт '+new Date(s.last_seen_ms).toLocaleTimeString('ru'):'Нет времени контакта'),
+            small(s.tools.length?s.tools.join(' · '):'Действия недоступны')));
+        }
+        row.append(t.channels?.length?terminalChannels(t.channels,()=>modal.close()):small('Нет подтверждённых каналов 1С'));
+      }
+      if(t.legacy){
+        row.append(small('Действуют прежние ограничения.'),button('Перейти на полный набор',()=>{
+          const confirm=button('Подтверждаю переход',()=>act(async()=>{
+            await request({Action:'upgrade',Name:t.name,ID:t.pair_id,Confirm:t.name});
+            await list('Согласие на ПК сохранено. Теперь запустите мастер на терминале и подтвердите переход. До этого связь с прежним агентом приостановлена.');
+          }));
+          body.replaceChildren(el('p','','Перевести терминал «'+t.name+'» на полный набор?'),
+            el('p','','Откроются обмен файлами в отдельных папках, запуск 1С и доверенных заданий, управление своими процессами и снимки экрана. Права на базы проверяются отдельно.'),
+            el('p','','Завершите задания, затем выйдите из прежнего агента через значок у часов. После согласия на ПК старый агент не подключится до подтверждения в мастере терминала.'),
+            confirm,button('Отмена',()=>act(()=>list())));
+        }));
+      }
+      if(t.legacy===false&&!t.pending)row.append(small('База определяется при запуске 1С. Повторно подключать терминал для другой базы не нужно.'));
+      row.append(revoke);
+      body.append(row);
+    }
+  };
+  status.textContent='Сверьте метку страницы '+label+' в окне GoProxy на этом ПК. Подтвердите управление на 5 минут.';
+  await act(async()=>{owner=(await request({Action:'open',Label:label})).owner;await list()});
+}
 function channels(d,p) {
   if(p.terminal)return terminalGroup(d,p.terminal);
   const type=[...kinds,'other'].includes(p.type)?p.type:'';
   const rows=d.channels.filter(c=>p.channel||!type||kindOf(c)===type).sort((a,b)=>a.name.localeCompare(b.name));
   const result=el('section','',heading('Каналы',el('span','count',rows.length),p.channel?null:typeFilter(type),button('Обновить',()=>render())));
   result.append(small('Прокси · '+proxyBuild(d)+' · обновлено '+date(d.now)+' UTC · каждые 5 с'));
+  if(!p.channel && !type && d.pairing)result.append(button('Подключить терминал',manageTerminals));
   if(!p.channel && !type && d.terminals?.length)result.append(terminalGroup(d));
   if(!p.channel && type && type!=='bound' && d.channels.some(c=>c.can_reconcile)){
     result.append(el('p','policy',link('Показать каналы RDP, ожидающие сверки','channels',{type:'bound'})));

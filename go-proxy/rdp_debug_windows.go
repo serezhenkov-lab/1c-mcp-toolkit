@@ -21,7 +21,7 @@ type agentDebugProof struct {
 
 func (p *agentDebugProof) connected() bool {
 	return p != nil && p.terminal.current(p.session.link.ID(), "debug_toolkit") == p.session &&
-		p.terminal.hub.cfg.AgentTerminals[p.terminal.name].Access.Negotiated(p.session.link) == "development"
+		p.terminal.options().Access.AllowsDebug(p.session.link)
 }
 
 // Use the last receipt, never a synchronous query to a potentially stopped
@@ -67,7 +67,7 @@ func (t *agentTerminal) bindDebug(ctx context.Context, s *agentSession, launch s
 		return
 	}
 	current := func() bool {
-		if !proof.connected() || t.current(job.session, "ensure_toolkit") != s {
+		if !proof.connected() || t.current(job.session, "ensure_toolkit") != s || !job.projectCurrent() {
 			return false
 		}
 		route, gen, status := t.route(s, job)

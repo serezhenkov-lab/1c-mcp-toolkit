@@ -6,14 +6,28 @@ from pathlib import Path
 import re
 import struct
 import zipfile
-from tempfile import NamedTemporaryFile
+from tempfile import NamedTemporaryFile, TemporaryDirectory
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[2]
+STANDARD_PINS = (ROOT / "go-proxy/internal/rdplaunch/standard_release.json").read_text(encoding="ascii").strip()
+STANDARD = json.loads(STANDARD_PINS)
 
 
 def digest(data):
     return hashlib.sha256(data).hexdigest()
+
+
+def check_standard_bundle(version, agent, epf, transport_sha256):
+    """Only the reviewed Standard agent, EPF and Designer export belong together."""
+    if version != STANDARD["epf_version"] or digest(epf) != STANDARD["epf_sha256"]:
+        raise ValueError("Unexpected Standard EPF version or SHA-256")
+    if transport_sha256 != STANDARD["embedded_transport_sha256"]:
+        raise ValueError("Unexpected Standard transport SHA-256")
+    # go:embed preserves the checkout's line endings. Reject a stale binary
+    # even if it otherwise supports the same pairing and transport protocols.
+    if not any(pins.encode("ascii") in agent for pins in (STANDARD_PINS, STANDARD_PINS.replace("\n", "\r\n"))):
+        raise ValueError("Rebuild the agent with the current Standard release pins")
 
 
 def x64(data):
@@ -38,7 +52,7 @@ def check_agent_kit(proxy, dll, agent, dev=False):
         raise ValueError("Expected the release plugin with connection tags")
 
 
-def package(pair, epf, dump, output, agent=None, dev=False):
+def package(pair, epf, dump, output, agent=None, dev=False, wizard=False):
     version, = re.findall(r'Сведения\.Вставить\("Версия", "(\d{2}\.[A-Z]\d{2}\.[A-Z]\d{2})"\)',
                           (dump/"MCPToolkit/Ext/ObjectModule.bsl").read_text(encoding="utf-8-sig"))
     if epf.name != "MCPToolkit__" + version.replace(".", "_") + ".epf":
@@ -85,6 +99,9 @@ def package(pair, epf, dump, output, agent=None, dev=False):
              "VERSION.txt": (release + "\nEmbedded MCPHttpTransport.dll SHA256 " + digest(native) + "\n").encode()}
     template = (HERE/"Setup.ps1").read_text(encoding="utf-8")
     if binary:
+        if not dev:
+            files["Connect-Agent.ps1"] = (HERE/"Connect-Agent.ps1").read_bytes()
+            files["CONNECT.md"] = (HERE/"CONNECT.md").read_bytes()
         files["RDP_AGENT.md"] = (ROOT/"go-proxy/RDP_AGENT.md").read_bytes()
         files["RDP_MONITOR.md"] = (ROOT/"go-proxy/RDP_MONITOR.md").read_bytes()
     for side, payload in payloads.items():
@@ -100,6 +117,20 @@ def package(pair, epf, dump, output, agent=None, dev=False):
     else:
         files["PC/config.example.json"] = (HERE/"config.example.json").read_bytes()
         files["PC/config.channels.example.json"] = (HERE/"config.channels.example.json").read_bytes()
+    # Do not silently ship a new Standard pairing agent without its owner UI.
+    if wizard or (not dev and b"rdp-pair-v1" in binary):
+        from build_agent_setup import compile_installer
+        if b"rdp-pair-v1" not in binary or (not dev and b"MCPDVC1" not in binary):
+            raise ValueError("The setup wizard requires the pairing agent")
+        if not dev:
+            check_standard_bundle(version, binary, body, digest(native))
+        output.mkdir(parents=True, exist_ok=True)
+        # Keep Agent/ compatible with Sync-WorkingAgent.ps1. The wizard embeds
+        # the agent script which pins manifest.json, so its own hash belongs in SHA256SUMS.
+        with TemporaryDirectory(dir=output) as stage:
+            installer = compile_installer(release, dev, binary, files["Agent/Setup.ps1"], body, Path(stage))
+            files[installer.name] = installer.read_bytes()
+        files["AGENT_SETUP.md"] = (HERE/"AGENT_SETUP.md").read_bytes()
     files["SHA256SUMS"] = "".join(f"{digest(data)}  {name}\n" for name,data in files.items()).encode()
     output.mkdir(parents=True, exist_ok=True)
     prefix = "Toolkit-RDP-Dev" if dev else "Toolkit-RDP"
@@ -129,5 +160,6 @@ if __name__ == "__main__":
     parser.add_argument("--out", type=Path, default=ROOT/"build")
     parser.add_argument("--agent", type=Path, help="Optional Windows x64 toolkit-agent.exe")
     parser.add_argument("--dev", action="store_true", help="Require the isolated MCPDEV1 kit")
+    parser.add_argument("--wizard", action="store_true", help="Include the per-user x64 agent installer")
     args = parser.parse_args()
-    package(args.pair, args.epf, args.dump, args.out, args.agent, args.dev)
+    package(args.pair, args.epf, args.dump, args.out, args.agent, args.dev, args.wizard)

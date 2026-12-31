@@ -18,6 +18,7 @@ import (
 )
 
 type desktop struct {
+	pairing  bool
 	profile  *rdplink.Profile
 	dial     func(context.Context) (net.Conn, error)
 	mu       sync.Mutex
@@ -38,17 +39,17 @@ const trayHint = "Ищите значок агента у часов или по
 	"Доверенный ПК может запросить разовый снимок, в том числе всего рабочего стола RDP. Пауза останавливает доступ.\n" +
 	"Пока агент работает, оставьте это окно открытым."
 
-func runDesktop(parent context.Context, p *rdplink.Profile, showHint bool) error {
+func runDesktop(parent context.Context, p *rdplink.Profile, showHint, pair bool) error {
 	ctx, cancel := context.WithCancel(parent)
-	d := &desktop{profile: p, dial: rdpdesktop.Dial}
+	d := &desktop{profile: p, dial: rdpdesktop.Dial, pairing: pair}
 	d.info.Store("Ожидание запуска")
-	err := rdpdesktop.RunWithReview(ctx, func(e rdpdesktop.Event) {
+	err := rdpdesktop.RunWithDetails(ctx, func(e rdpdesktop.Event) {
 		var mode uint32
 		if showHint && e == rdpdesktop.Ready && windows.GetConsoleMode(windows.Handle(os.Stdout.Fd()), &mode) == nil {
 			fmt.Println(trayHint)
 		}
 		d.event(ctx, e)
-	}, d.status, d.reviews)
+	}, d.status, d.reviews, pair)
 	cancel()
 	d.wg.Wait()
 	if d.service != nil {
@@ -100,6 +101,12 @@ func (d *desktop) event(ctx context.Context, e rdpdesktop.Event) {
 	defer d.mu.Unlock()
 	switch e {
 	case rdpdesktop.Ready:
+		if d.pairing {
+			var pairing context.Context
+			pairing, d.stop = context.WithCancel(ctx)
+			d.wg.Go(func() { d.streamMu.Lock(); defer d.streamMu.Unlock(); d.beginPair(pairing) })
+			return
+		}
 		// The tray owns the per-logon mutex before recovery starts.
 		s, err := rdpterminal.Open(d.profile, &d.paused)
 		if err != nil {
@@ -123,6 +130,9 @@ func (d *desktop) event(ctx context.Context, e rdpdesktop.Event) {
 			d.loop(connection)
 		})
 	case rdpdesktop.Pause, rdpdesktop.Resume:
+		if d.pairing && e == rdpdesktop.Pause && d.stop != nil {
+			d.stop()
+		}
 		d.paused.Store(d.revoked || e == rdpdesktop.Pause)
 		if e == rdpdesktop.Pause && d.service != nil {
 			d.service.InterruptScreens()
@@ -134,7 +144,7 @@ func (d *desktop) event(ctx context.Context, e rdpdesktop.Event) {
 		if e == rdpdesktop.Revoke {
 			d.revoked = true
 			d.paused.Store(true)
-			if d.profile.Revoke("pc") != nil {
+			if revokeLocal(d.profile) != nil {
 				d.info.Store("Проверьте отзыв доверия. Приём запрещён.")
 			} else {
 				d.info.Store("Доверие отозвано. После новой привязки перезапустите агент.")
@@ -183,7 +193,7 @@ func (d *desktop) connect(ctx context.Context, p *rdplink.Peer) {
 		return
 	}
 	cancel()
-	d.active.Store(true)
+	d.info.Store("Сверяю доступ с GoProxy…")
 	defer d.active.Store(false)
 	// Enforce a local revocation even if the proxy stops sending traffic.
 	watch, end := context.WithCancel(ctx)
@@ -202,11 +212,21 @@ func (d *desktop) connect(ctx context.Context, p *rdplink.Peer) {
 					raw.Close()
 					return
 				}
-				d.info.Store(d.service.Details(p))
+				if d.active.Load() {
+					d.info.Store(d.service.Details(p))
+				}
 			}
 		}
 	}()
-	if err := d.service.Serve(ctx, secure, p); err != nil && ctx.Err() == nil {
-		d.info.Store(fmt.Sprintf("Связь прервана. ПК %s", p.Fingerprint[:12]))
+	ready := func() {
+		d.active.Store(true)
+		d.info.Store(d.service.Details(p))
+	}
+	if err := d.service.ServeWithReady(ctx, secure, p, ready); err != nil && ctx.Err() == nil {
+		if !d.active.Load() {
+			d.info.Store("Доступ не подтверждён. Проверьте связь, версии и согласие на переход в мастере и в GoProxy.")
+		} else {
+			d.info.Store(fmt.Sprintf("Связь прервана. ПК %s", p.Fingerprint[:12]))
+		}
 	}
 }

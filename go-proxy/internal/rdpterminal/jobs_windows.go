@@ -169,6 +169,9 @@ func (a Action) identity(m string) (string, string, error) {
 		// A second registration or another account cannot bypass an outstanding
 		// launch on this same test database. Passwords are never fingerprinted.
 		fp := rdpops.Hash(m, a.SelectVersion, q.ID, q.Target, q.Client, q.Version, q.Mode, q.Toolkit, q.Channel, q.Auth, q.User)
+		if q.Image != "" {
+			fp = rdpops.Hash(fp, q.Image)
+		}
 		if q.Debug {
 			fp = rdpops.Hash(fp, "debug_toolkit")
 		}

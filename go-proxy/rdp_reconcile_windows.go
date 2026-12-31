@@ -20,7 +20,7 @@ func (h *agentHub) reconcile() {
 			return
 		case <-tick.C:
 		}
-		for _, t := range h.terminals {
+		for _, t := range h.routes() {
 			if h.ctx.Err() != nil {
 				return
 			}

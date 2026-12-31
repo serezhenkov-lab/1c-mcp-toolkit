@@ -34,6 +34,9 @@ func writeJSON(w http.ResponseWriter, status int, body object) {
 }
 
 func run() error {
+	if len(os.Args) > 1 && os.Args[1] == "-rdp-project" {
+		return localProject(os.Args[2:], os.Stdout)
+	}
 	cfg, err := readSettings()
 	if err != nil {
 		return err
@@ -187,16 +190,15 @@ func run() error {
 		}
 		defer dvc.j.close()
 		dvc.connectMonitor(monitor)
-		if len(cfg.AgentTerminals) > 0 {
-			agents, e := openAgents(ctx, cfg, dvc)
-			if e != nil {
-				log.Print("RDP agent disabled: check local identity, trust, journal and policy")
-			} else {
-				defer agents.close()
-				monitor.connectAgents(agents)
-				dvc.agentStream = agents.accept
-				mux.Handle("/mcp/rdp", agents)
-			}
+		// A prepared PC must receive the first invitation before it has any terminals.
+		agents, e := openAgents(ctx, cfg, dvc)
+		if e != nil {
+			log.Print("RDP agent disabled: check local identity, trust, journal and policy")
+		} else {
+			defer agents.close()
+			monitor.connectAgents(agents)
+			dvc.agentStream = agents.accept
+			mux.Handle("/mcp/rdp", agents)
 		}
 		listener, e := newDVCListener()
 		if e != nil {

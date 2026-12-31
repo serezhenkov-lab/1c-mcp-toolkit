@@ -9,7 +9,11 @@ import (
 	"golang.org/x/sys/windows"
 )
 
-// DebugRegistration is supplied only by the terminal owner.
+// The new bundle uses one loopback port. It never searches for a service
+// on another port or attaches to a process started by someone else.
+const installedDebugPort = 18081
+
+// DebugRegistration is supplied by the terminal owner or the signed installation.
 type DebugRegistration struct {
 	Server  Artifact `json:"server"`
 	Version string   `json:"version"`
@@ -21,7 +25,12 @@ type DebugRegistration struct {
 // of a listener does not reserve the port or authorize a later launch.
 func (c Config) DebugPreflight() string {
 	d := c.Debug
-	if !c.TestOnly || d == nil || d.Port < 1024 || (d.Client != "1cv8" && d.Client != "1cv8c") {
+	if c.Installed && d == nil {
+		// With no launch target yet, report only the availability of the port.
+		// The selected client's signed dbgs is checked again at start.
+		return string(loopbackListener(installedDebugPort, 0))
+	}
+	if (!c.TestOnly && !c.Installed) || d == nil || (c.Installed && d.Port != installedDebugPort) || d.Port < 1024 || (d.Client != "1cv8" && d.Client != "1cv8c") {
 		return "not_configured"
 	}
 	var client Artifact

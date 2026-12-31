@@ -18,7 +18,7 @@ func (t *agentTerminal) formAction(ctx context.Context, s *agentSession, m strin
 	if !q.Valid(m) {
 		return failure("user_required")
 	}
-	if t.hub.cfg.AgentTerminals[t.name].Access.Negotiated(s.link) != "development" || !t.accessNow(ctx, s, m) {
+	if t.options().Access.Negotiated(s.link) != "development" || !t.accessNow(ctx, s, m) {
 		return failure("not_allowed")
 	}
 	owner := t.peer.PairID()

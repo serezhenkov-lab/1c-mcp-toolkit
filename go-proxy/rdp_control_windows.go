@@ -28,13 +28,30 @@ func (t *agentTerminal) discover(ctx context.Context, s *agentSession) (rdplaunc
 	}
 	return c, nil
 }
-func (t *agentTerminal) resolve(ctx context.Context, s *agentSession, method string, a agentArgs) (rdplaunch.Request, string, error) {
+func (t *agentTerminal) resolve(ctx context.Context, s *agentSession, method string, a agentArgs, chosen *ownerSelection) (rdplaunch.Request, string, error) {
 	var zero rdplaunch.Request
-	cfg := t.hub.cfg.AgentTerminals[t.name]
+	cfg := t.options()
 	var registry rdpproject.Registry
 	var e error
 	branch := ""
-	if a.Project != "" {
+	if chosen != nil {
+		registry, e = chosen.read(a)
+		if e != nil {
+			return zero, "", e
+		}
+		a.Database = chosen.record
+		if method == "ensure_toolkit" {
+			db, err := registry.Select(chosen.record, "")
+			if err != nil || db.Toolkit.Mode != "dvc" || db.Toolkit.Terminal != t.name {
+				return zero, "", rdpproject.ErrRoute
+			}
+			chosen.channel = db.Toolkit.Channel
+			if chosen.channel == "" || a.Channel != "" && a.Channel != chosen.channel {
+				return zero, "", rdpproject.ErrRoute
+			}
+			a.Channel = chosen.channel
+		}
+	} else if a.Project != "" {
 		dir := cfg.Projects[a.Project]
 		if dir == "" {
 			return zero, "", rdpproject.ErrUnavailable
@@ -52,7 +69,26 @@ func (t *agentTerminal) resolve(ctx context.Context, s *agentSession, method str
 		return zero, "", e
 	}
 	selection := rdpproject.Selection{Terminal: t.name, Database: a.Database, Branch: branch, Registration: a.Registration, Version: a.Version, Client: a.Client, Mode: a.Mode, Channel: a.Channel, Ensure: method == "ensure_toolkit", Windows: cfg.WindowsLogin, SecretNames: cfg.SecretNames}
-	return registry.Resolve(selection, c)
+	if chosen != nil {
+		projectClient(&selection, c)
+	}
+	q, v, e := registry.Resolve(selection, c)
+	if e != nil {
+		return zero, "", e
+	}
+	if chosen != nil {
+		if e := t.matchProject(s, chosen, registry, c, q); e != nil {
+			return zero, "", e
+		}
+	}
+	return q, v, nil
+}
+
+func selectedLogin(user string) string {
+	if user == "" {
+		return ""
+	}
+	return rdplink.Fingerprint([]byte(user))
 }
 
 func (t *agentTerminal) control(ctx context.Context, s *agentSession, m string, a agentArgs) object {
@@ -61,6 +97,9 @@ func (t *agentTerminal) control(ctx context.Context, s *agentSession, m string, 
 		c, e := t.discover(ctx, s)
 		if e != nil {
 			return failure("catalog_unavailable")
+		}
+		for i := range c.Databases {
+			c.Databases[i].Location = ""
 		}
 		return object{"success": true, "data": c}
 	case "list_processes":
@@ -86,11 +125,18 @@ func (t *agentTerminal) control(ctx context.Context, s *agentSession, m string, 
 		target = rdpops.Hash(owner, "prepare", strings.ToLower(a.Target))
 		fp = preparation.Fingerprint()
 	case "start_1c", "ensure_toolkit":
-		if a.Debug && (m != "ensure_toolkit" || a.Project == "" || a.Database == "" ||
-			t.current(a.Session, "debug_toolkit") != s || t.hub.cfg.AgentTerminals[t.name].Access.Negotiated(s.link) != "development") {
+		if strings.HasPrefix(a.Project, harnessPrefix) {
+			p, err := t.launchProject(a)
+			if err != nil {
+				return failure(err.Error())
+			}
+			job.selection = p
+		}
+		if a.Debug && (m != "ensure_toolkit" || a.Project == "" || (a.Database == "" && job.selection == nil) ||
+			t.current(a.Session, "debug_toolkit") != s || !t.options().Access.AllowsDebug(s.link)) {
 			return failure("not_allowed")
 		}
-		q, version, e := t.resolve(ctx, s, m, a)
+		q, version, e := t.resolve(ctx, s, m, a, job.selection)
 		if e != nil {
 			return failure(e.Error())
 		}
@@ -98,9 +144,7 @@ func (t *agentTerminal) control(ctx context.Context, s *agentSession, m string, 
 			return failure("invalid_channel")
 		}
 		job.channel, job.target = q.Channel, q.Target
-		if q.User != "" {
-			job.loginHash = rdplink.Fingerprint([]byte(q.User))
-		}
+		job.loginHash = selectedLogin(q.User)
 		if q.Channel != "" {
 			job.ready = "unverified"
 		}
@@ -114,7 +158,12 @@ func (t *agentTerminal) control(ctx context.Context, s *agentSession, m string, 
 		}
 		action.Start = &q
 		action.SelectVersion = version
-		fp = rdpops.Hash(m, a.Project, version, a.Registration)
+		projectKey := a.Project
+		if p := job.selection; p != nil {
+			// A renewed local reference must not create a second launch.
+			projectKey = rdpops.Hash("harness", p.dir, p.record)
+		}
+		fp = rdpops.Hash(m, projectKey, version, a.Registration)
 		target = rdpops.Hash(owner, "base", q.Target, q.Mode)
 	case "run_task":
 		if a.Task != "demo_bat" && a.Task != "demo_powershell" {
@@ -205,6 +254,11 @@ func (t *agentTerminal) control(ctx context.Context, s *agentSession, m string, 
 		data, e := s.link.CallChecked(t.hub.ctx, m, payload, false, func() bool {
 			if t.current(a.Session, m) != s {
 				return false
+			}
+			if p := job.selection; p != nil {
+				if _, err := p.read(a); err != nil {
+					return false
+				}
 			}
 			if job.channel != "" {
 				_, _, state := t.route(s, job)
@@ -384,7 +438,17 @@ func (t *agentTerminal) route(s *agentSession, j agentJob) (*dvcRoute, string, s
 	if h.removed[key] || h.owners.localActive(j.channel) {
 		return nil, "", "conflict"
 	}
-	expected, allowed := t.hub.cfg.AgentTerminals[t.name].Probes[j.channel]
+	expected, allowed := t.options().Probes[j.channel]
+	if p := j.selection; p != nil {
+		if p.session != j.session || p.channel != j.channel ||
+			p.grant.Target != j.target || p.grant.LoginHash != j.loginHash {
+			return nil, "", "no_delegation"
+		}
+		if p.route != nil && (r != p.route || p.location == "" || p.grant.LoginHash == "") {
+			return nil, "", "conflict"
+		}
+		expected, allowed = p.grant, p.route != nil
+	}
 	if allowed && (expected.Target != j.target || expected.LoginHash != j.loginHash) {
 		return nil, "", "conflict"
 	}
@@ -408,14 +472,38 @@ func (t *agentTerminal) route(s *agentSession, j agentJob) (*dvcRoute, string, s
 	if r.active.plugin != s.tag {
 		return nil, "", "wrong_connection"
 	}
+	if p := j.selection; p != nil && (p.location != r.active.location) {
+		return nil, "", "conflict"
+	}
 	if !r.ready {
 		return r, r.active.generation(), "connected"
 	}
 	return r, r.active.generation(), "ready_for_probe"
 }
+func (j agentJob) projectCurrent() bool {
+	if p := j.selection; p != nil {
+		_, err := p.read(agentArgs{Session: j.session, Project: p.handle})
+		return err == nil
+	}
+	return true
+}
+
 func (t *agentTerminal) probe(ctx context.Context, s *agentSession, job *agentJob) string {
+	// The first form may finish its own DVC binding after the launch.
+	// Adopt it only once, on this job, after the same checks as on replay.
+	if p := job.selection; p != nil && p.route == nil && t.hub.dvc != nil && t.hub.dvc.monitor != nil {
+		next := *p
+		route, grant, err := t.hub.dvc.monitor.selectedChannel(t, s, p)
+		if err != nil {
+			return "conflict"
+		}
+		if route != nil {
+			next.route, next.grant = route, grant
+			job.selection = &next
+		}
+	}
 	j := *job
-	if t.current(j.session, "ensure_toolkit") != s {
+	if t.current(j.session, "ensure_toolkit") != s || !j.projectCurrent() {
 		return "unverified"
 	}
 	route, generation, state := t.route(s, j)
@@ -427,7 +515,7 @@ func (t *agentTerminal) probe(ctx context.Context, s *agentSession, job *agentJo
 	v := route.invokeOn(verify, "execute_query", object{"query": "ВЫБРАТЬ 42 КАК Ответ"}, generation)
 	// The channel may momentarily be waiting for READY after the response.
 	current, after, state := t.route(s, j)
-	if t.current(j.session, "ensure_toolkit") != s || current != route || after != generation || (state != "ready_for_probe" && state != "connected") {
+	if t.current(j.session, "ensure_toolkit") != s || current != route || after != generation || (state != "ready_for_probe" && state != "connected") || !j.projectCurrent() {
 		return "unverified"
 	}
 	if !validProbeResult(v) {
@@ -442,6 +530,11 @@ func (t *agentTerminal) readiness(job agentJob) string {
 	}
 	if job.busy || job.generation == "" {
 		return "unverified"
+	}
+	if p := job.selection; p != nil {
+		if _, err := p.read(agentArgs{Session: job.session, Project: p.handle}); err != nil {
+			return "unverified"
+		}
 	}
 	s := t.current(job.session, "ensure_toolkit")
 	if s == nil {

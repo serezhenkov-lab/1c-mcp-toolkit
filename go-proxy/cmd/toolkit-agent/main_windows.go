@@ -15,6 +15,7 @@ import (
 	"toolkit-proxy/internal/rdplaunch"
 	"toolkit-proxy/internal/rdplink"
 	"toolkit-proxy/internal/rdpops"
+	"toolkit-proxy/internal/rdpterminal"
 )
 
 func main() {
@@ -39,9 +40,31 @@ func run() error {
 	review := flag.String("review", "", "снять блокировку после ручной сверки конкретного неизвестного исхода")
 	confirmed := flag.Bool("confirmed", false, "оператор сверил эффект и состояние задания")
 	tray := flag.Bool("tray", false, "открыть видимый агент в сеансе Windows")
+	pair := flag.Bool("pair", false, "rdp-pair-v1: показать код подключения к GoProxy")
+	upgrade := flag.String("upgrade-pair", "", "rdp-upgrade-v1: подтвердить переход существующей пары из мастера")
+	rollback := flag.String("rollback-pair", "", "отменить переход при ошибке запуска из мастера")
+	policy := flag.String("upgrade-policy", "", "отпечаток прежних настроек или absent")
+	terminal := flag.String("upgrade-terminal", "", "отпечаток открытого сертификата терминала")
 	flag.Parse()
+	// Only the three explicit setup arguments form an upgrade. Never
+	// combine migration with --tray, --pc or a trust management action.
+	changing := false
+	flag.Visit(func(f *flag.Flag) {
+		if strings.HasPrefix(f.Name, "upgrade-") || f.Name == "rollback-pair" {
+			changing = true
+		}
+	})
+	if changing {
+		if flag.NFlag() != 3 || flag.NArg() != 0 || (*upgrade == "") == (*rollback == "") || *policy == "" || *terminal == "" {
+			return rdplink.ErrDenied
+		}
+		if *rollback != "" {
+			return rdpterminal.ChangeLegacyPolicy(*rollback, *policy, *terminal, true)
+		}
+		return rdpterminal.ChangeLegacyPolicy(*upgrade, *policy, *terminal, false)
+	}
 	n := 0
-	for _, set := range []bool{*listLocal, *initProfile, *show, *check, *trust != "", *revoke, *review != "", *tray} {
+	for _, set := range []bool{*listLocal, *initProfile, *show, *check, *trust != "", *revoke, *review != "", *tray, *pair} {
 		if set {
 			n++
 		}
@@ -74,7 +97,10 @@ func run() error {
 	if !*pc {
 		*peer = "pc"
 	}
-	p, e := rdplink.OpenProfile(*pc, *initProfile)
+	if *pair && *pc {
+		return rdplink.ErrDenied
+	}
+	p, e := rdplink.OpenProfile(*pc, *initProfile || *pair)
 	if e != nil {
 		return e
 	}
@@ -85,6 +111,9 @@ func run() error {
 	case *trust != "":
 		return p.Trust(*peer, *trust, strings.ToLower(*fingerprint))
 	case *revoke:
+		if !*pc {
+			return revokeLocal(p)
+		}
 		return p.Revoke(*peer)
 	case *review != "":
 		partner, e := p.Peer(*peer)
@@ -95,7 +124,7 @@ func run() error {
 	case *pc:
 		return rdplink.ErrDenied
 	default:
-		return runDesktop(context.Background(), p, *tray)
+		return runDesktop(context.Background(), p, *tray, *pair || hasPending(p))
 	}
 	return nil
 }

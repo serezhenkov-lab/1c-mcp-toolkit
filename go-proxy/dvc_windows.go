@@ -74,6 +74,7 @@ type dvcRoute struct {
 }
 type dvcSession struct {
 	challenge     string
+	location      string // v2 address admitted with this exact form
 	plugin        pluginTag
 	debug         *dvcDebugger
 	recovery      bool
@@ -562,6 +563,7 @@ func (h *dvcHub) attach(m dvcHello, s *dvcSession) string {
 		return "access_denied"
 	}
 	m.DB = id.id
+	s.location = id.location
 	if h.registry != nil {
 		h.registry.mu.Lock()
 		defer h.registry.mu.Unlock()

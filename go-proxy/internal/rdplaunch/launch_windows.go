@@ -2,7 +2,10 @@ package rdplaunch
 
 import (
 	"context"
+	_ "embed"
+	"encoding/json"
 	"net/url"
+	"os"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -10,6 +13,8 @@ import (
 	"strings"
 	"unicode"
 	"unicode/utf8"
+
+	"toolkit-proxy/internal/rdpenv"
 )
 
 // Request is a single launch over an authenticated connection. Do not copy
@@ -20,6 +25,7 @@ type Request struct {
 	Target   string `json:"target"`
 	Version  string `json:"version"`
 	Client   string `json:"client"`
+	Image    string `json:"image,omitempty"`
 	Mode     string `json:"mode"`
 	Auth     string `json:"auth"`
 	User     string `json:"user,omitempty"`
@@ -110,19 +116,43 @@ type launcher struct {
 	registrations func() ([]registration, error)
 	version       func(string) string
 	spawn         func(string, []string) (*Process, error)
+	installed     func() ([]installation, error)
 }
 
 // Start revalidates the selected registration and files immediately before
 // creation. Cancellation never terminates an already created process.
 func Start(ctx context.Context, cfg Config, r Request) (*Process, error) {
-	return (launcher{currentRegistrations, platformVersion, spawn}).start(ctx, cfg, r)
+	return (launcher{currentRegistrations, platformVersion, spawn, installedPlatforms}).start(ctx, cfg, r)
 }
 
 func (l launcher) start(ctx context.Context, cfg Config, r Request) (*Process, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	if !cfg.TestOnly || r.ID == "" || r.Target == "" || !slices.Contains(cfg.Targets, r.Target) {
+	if r.ID == "" || r.Target == "" {
+		return nil, ErrDenied
+	}
+	var set string
+	if cfg.Installed {
+		if r.Image == "" || l.installed == nil || cfg.Guard == nil || !cfg.Guard() {
+			return nil, ErrDenied
+		}
+		images, err := l.installed()
+		if err != nil {
+			return nil, err
+		}
+		set = installationSet(images)
+		cfg.Platforms = nil
+		for _, image := range images {
+			if image.Version != r.Version || image.Client != r.Client {
+				continue
+			}
+			if image.Image != r.Image || len(cfg.Platforms) > 0 {
+				return nil, ErrPlatform
+			}
+			cfg.Platforms = []Artifact{image.Artifact}
+		}
+	} else if !cfg.TestOnly || r.Image != "" || !slices.Contains(cfg.Targets, r.Target) {
 		return nil, ErrDenied
 	}
 	var files heldFiles
@@ -145,6 +175,15 @@ func (l launcher) start(ctx context.Context, cfg Config, r Request) (*Process, e
 	if exe == "" {
 		return nil, ErrPlatform
 	}
+	if cfg.Installed && r.Toolkit != "" {
+		// The terminal never trusts an EPF from an upload, a request or a
+		// different DVC environment. A bare client needs no EPF at all.
+		agent, err := os.Executable()
+		if err != nil || rdpenv.Dev {
+			return nil, ErrToolkit
+		}
+		cfg.Toolkit = bundledToolkit(agent)
+	}
 	if r.Toolkit != "" && (!strings.EqualFold(filepath.Ext(cfg.Toolkit.Path), ".epf") || !files.verify(cfg.Toolkit)) {
 		return nil, ErrToolkit
 	}
@@ -155,6 +194,9 @@ func (l launcher) start(ctx context.Context, cfg Config, r Request) (*Process, e
 	}
 	var db registration
 	for _, e := range entries {
+		if cfg.Installed {
+			e.ID = installedID(e.Database, set)
+		}
 		if e.ID == r.ID && e.Target == r.Target {
 			if db.ID != "" {
 				return nil, ErrTarget
@@ -177,6 +219,13 @@ func (l launcher) start(ctx context.Context, cfg Config, r Request) (*Process, e
 	defer func() { clear(args) }()
 	var debug *debugSession
 	if r.Debug {
+		if cfg.Installed {
+			server, ok := installedArtifact(filepath.Join(filepath.Dir(exe), "dbgs.exe"), r.Version, platformVersion, signedImage)
+			if !ok {
+				return nil, ErrPlatform
+			}
+			cfg.Debug = &DebugRegistration{Server: server, Client: r.Client, Version: r.Version, Port: installedDebugPort}
+		}
 		d := cfg.Debug
 		if d == nil || r.Toolkit == "" || r.Mode != "enterprise" || r.Auth != "password" ||
 			r.Version != d.Version || r.Client != d.Client || d.Port < 1024 || int(d.Port) == r.Port ||
@@ -227,4 +276,28 @@ func (l launcher) start(ctx context.Context, cfg Config, r Request) (*Process, e
 	proc.debug, debug = debug, nil
 	files = nil
 	return proc, nil
+}
+
+// The packager checks the same pins in the compiled agent. Never read a
+// replacement manifest from the terminal or accept one from the caller.
+//
+//go:embed standard_release.json
+var standardRelease []byte
+
+var standardVersion = regexp.MustCompile(`^[0-9]{2}\.[A-Z][0-9]{2}\.([A-Z][0-9]{2})$`)
+
+func bundledToolkit(agent string) Artifact {
+	var release struct {
+		Version string `json:"epf_version"`
+		SHA256  string `json:"epf_sha256"`
+	}
+	if json.Unmarshal(standardRelease, &release) != nil {
+		return Artifact{}
+	}
+	match := standardVersion.FindStringSubmatch(release.Version)
+	if match == nil {
+		return Artifact{}
+	}
+	name := "Toolkit-" + match[1] + ".epf"
+	return Artifact{Path: filepath.Join(filepath.Dir(agent), name), SHA256: release.SHA256}
 }

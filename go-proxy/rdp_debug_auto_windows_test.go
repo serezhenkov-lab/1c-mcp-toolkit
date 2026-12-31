@@ -40,8 +40,8 @@ func checkAgentDebugRebind(t *testing.T, alias string) {
 	}
 	cfg := dvcDebugConfig{Binding: m.Binding, DatabaseID: m.DB, Port: 1550, AutoInfobaseID: true}
 	h.debugConfig = map[string]dvcDebugConfig{m.Channel: cfg}
-	grant := agentProbe{Binding: m.Binding, Database: m.DB, Principal: m.Principal, Target: rdpops.Hash("fixture"), LoginHash: rdplink.Fingerprint([]byte("Tester"))}
-	opt := rig.h.cfg.AgentTerminals["lab"]
+	grant := agentProbe{Binding: m.Binding, Database: m.DB, Principal: m.Principal, Target: rdpops.Hash("fixture"), LoginHash: selectedLogin("Tester")}
+	opt := term.options()
 	opt.Probes = map[string]agentProbe{m.Channel: grant}
 	rig.h.cfg.AgentTerminals["lab"] = opt
 

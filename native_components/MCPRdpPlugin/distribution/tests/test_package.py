@@ -11,6 +11,7 @@ from zipfile import ZipFile
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import package as kit
+import build_agent_setup as builder
 
 
 def pe(suffix=b""):
@@ -64,6 +65,8 @@ class PackageTests(unittest.TestCase):
                 manifest = json.loads(archive.read("manifest.json"))
                 self.assertEqual("Agent/toolkit-agent.exe" in archive.namelist(), enabled)
                 self.assertEqual("Agent/Setup.ps1" in archive.namelist(), enabled)
+                self.assertEqual("Connect-Agent.ps1" in archive.namelist(), enabled)
+                self.assertEqual("CONNECT.md" in archive.namelist(), enabled)
                 self.assertEqual("RDP_AGENT.md" in archive.namelist(), enabled)
                 self.assertEqual("RDP_MONITOR.md" in archive.namelist(), enabled)
                 self.assertEqual(len(manifest["sha256"]), 4 if enabled else 3)
@@ -91,6 +94,36 @@ class PackageTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "release plugin"):
             self.build(self.agent)
 
+    def test_pairing_agent_is_bound_to_one_standard_release(self):
+        pins = {"epf_version": "26.D26.P06", "epf_sha256": kit.digest(self.epf.read_bytes()),
+                "embedded_transport_sha256": kit.digest(pe())}
+        source = json.dumps(pins, indent=2)
+        binary = self.agent.read_bytes() + b"MCPDVC1 rdp-pair-v1"
+
+        def wizard(release, dev, agent, setup, epf, out):
+            target = out / f"Toolkit-Agent-{release}-Setup.exe"
+            target.write_bytes(b"fixture")
+            return target
+
+        with patch.dict(kit.STANDARD, pins), patch.object(kit, "STANDARD_PINS", source), \
+                patch.object(builder, "compile_installer", side_effect=wizard) as compile_installer:
+            self.agent.write_bytes(binary)
+            with self.assertRaisesRegex(ValueError, "Rebuild the agent"):
+                self.build(self.agent)
+            self.agent.write_bytes(binary + source.replace("\n", "\r\n").encode())
+            for field in pins:
+                with patch.dict(kit.STANDARD, {field: "26.D26.P07" if field == "epf_version" else "0" * 64}):
+                    with self.subTest(field=field), self.assertRaisesRegex(ValueError, "Unexpected Standard"):
+                        self.build(self.agent)
+            compile_installer.assert_not_called()
+            archive = self.build(self.agent)
+            compile_installer.assert_called_once()
+            expected = kit.digest(archive.read_bytes())
+            self.assertEqual(builder.collect(archive, expected)[4], self.epf.read_bytes())
+            with patch.dict(kit.STANDARD, {"embedded_transport_sha256": "0" * 64}):
+                with self.assertRaisesRegex(ValueError, "Standard transport"):
+                    builder.collect(archive, expected)
+
     def test_dev_is_separate_and_cannot_mix(self):
         native = self.dump/"MCPToolkit/Templates/MCPHttpTransport/Ext/Template.bin"
         files = (self.proxy, self.plugin, self.agent, native)
@@ -107,6 +140,7 @@ class PackageTests(unittest.TestCase):
             self.assertEqual(json.loads(archive.read("PC/config.example.json"))["port"], 49371)
             self.assertNotIn("PC/config.channels.example.json", archive.namelist())
             self.assertIn(b"$dev='dev'", archive.read("PC/Setup.ps1"))
+            self.assertNotIn("Connect-Agent.ps1", archive.namelist())
         with self.assertRaises(ValueError):
             self.build(self.agent)
         for path, old in zip(files, original):

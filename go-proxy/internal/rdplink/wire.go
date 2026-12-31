@@ -18,12 +18,13 @@ import (
 )
 
 const (
-	Preface  = "MCPA\x01\x01\x00\x00" // protocol 1, terminal role, reserved
-	Version  = 1
-	MaxFrame = 256 << 10
-	MinFrame = 4096
-	Slots    = 8
-	frameTTL = 15 * time.Second
+	confirmedBundle = "confirmed_pair_v1"
+	Preface         = "MCPA\x01\x01\x00\x00" // protocol 1, terminal role, reserved
+	Version         = 1
+	MaxFrame        = 256 << 10
+	MinFrame        = 4096
+	Slots           = 8
+	frameTTL        = 15 * time.Second
 )
 
 var (
@@ -130,7 +131,8 @@ func Serve(ctx context.Context, c net.Conn, caps []string, status func() string,
 	if e := receive(c, &welcome, MinFrame); e != nil {
 		return e
 	}
-	if !validHello(welcome) || welcome.Role != "proxy" || !validID(welcome.Session) {
+	if !validHello(welcome) || welcome.Role != "proxy" || !validID(welcome.Session) ||
+		slices.Contains(welcome.Caps, confirmedBundle) != slices.Contains(caps, confirmedBundle) {
 		return ErrProtocol
 	}
 	for _, m := range welcome.Caps {
@@ -224,6 +226,9 @@ func Accept(ctx context.Context, c net.Conn, allowed []string) (*Link, error) {
 	}
 	if !validHello(h) || h.Role != "terminal" || h.Session != "" {
 		return nil, ErrProtocol
+	}
+	if slices.Contains(h.Caps, confirmedBundle) != slices.Contains(allowed, confirmedBundle) {
+		return nil, ErrDenied
 	}
 	h.Session = uuid.NewString()
 	h.Role = "proxy"

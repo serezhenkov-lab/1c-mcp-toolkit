@@ -1,12 +1,14 @@
-// Package rdplaunch launches only an explicitly selected test database on an
-// owner-pinned platform. The caller owns authorization, pairing and deduplication.
+// Package rdplaunch launches a selected registration on a verified platform.
+// The caller owns authorization, pairing and deduplication.
 package rdplaunch
 
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"io"
+	"os"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -28,6 +30,9 @@ var (
 
 // Config belongs to the terminal owner. Never accept it from a launch request.
 type Config struct {
+	// Installed is enabled only by a mutually confirmed terminal policy.
+	// It is never accepted from the wire or a local launch declaration.
+	Installed bool `json:"-"`
 	// Guard is a live local authorization check, never part of policy JSON.
 	Guard     func() bool        `json:"-"`
 	Debug     *DebugRegistration `json:"debug,omitempty"`
@@ -48,19 +53,54 @@ type Catalog struct {
 }
 
 type Database struct {
-	ID     string `json:"id"`
-	Name   string `json:"name"`
-	Target string `json:"target"`
+	ID       string `json:"id"`
+	Name     string `json:"name"`
+	Target   string `json:"target"`
+	Location string `json:"location,omitempty"`
 }
 
 type Platform struct {
 	Version string `json:"version"`
 	Client  string `json:"client"`
+	Image   string `json:"image,omitempty"`
 }
 
 type registration struct {
 	Database
 	path, server, ref string
+}
+
+// Match the v2 address component from КомпонентыАдресаБазы in the S18 EPF.
+// No address, host or login is sent in clear text. A mapped drive cannot be
+// compared as a local disk. An unknown location never authorizes a probe.
+func (r registration) location() string {
+	var fields []any
+	if r.path != "" {
+		root, err := windows.UTF16PtrFromString(filepath.VolumeName(r.path) + "\\")
+		host, hostErr := os.Hostname()
+		if err != nil || hostErr != nil || host == "" || windows.GetDriveType(root) != windows.DRIVE_FIXED {
+			return ""
+		}
+		fields = []any{"v1", "local", strings.ToLower(host), strings.ToLower(r.path)}
+	} else if r.server != "" && r.ref != "" {
+		server, raw, explicit := strings.Cut(r.server, ":")
+		port := 1541
+		if explicit {
+			var err error
+			if port, err = strconv.Atoi(raw); err != nil || port < 1 || port > 65535 {
+				return ""
+			}
+		}
+		fields = []any{"v1", "server", strings.ToLower(server), port, strings.ToLower(r.ref)}
+	} else {
+		return ""
+	}
+	data, err := json.Marshal(fields)
+	if err != nil {
+		return ""
+	}
+	sum := sha256.Sum256(data)
+	return hex.EncodeToString(sum[:])
 }
 
 var (
@@ -167,6 +207,9 @@ func currentRegistrations() ([]registration, error) {
 		return nil, ErrRegistry
 	}
 	path := filepath.Join(root, "1C", "1CEStart", "ibases.v8i")
+	if _, e := os.Lstat(path); errors.Is(e, os.ErrNotExist) {
+		return nil, nil
+	}
 	var files heldFiles
 	defer files.close()
 	file, err := files.open(path, false)
@@ -182,8 +225,7 @@ func currentRegistrations() ([]registration, error) {
 	return registrations(data)
 }
 
-// LocalTargets is for the local owner's setup CLI only. Never expose the
-// unfiltered list to the peer. Neither paths nor connection strings are returned.
+// LocalTargets exposes only names and identifiers to the local setup CLI.
 func LocalTargets() ([]Database, error) {
 	entries, err := currentRegistrations()
 	if err != nil {
@@ -197,18 +239,39 @@ func LocalTargets() ([]Database, error) {
 }
 
 func Discover(cfg Config) (Catalog, error) {
-	if !cfg.TestOnly {
+	return discover(cfg, currentRegistrations, installedPlatforms)
+}
+
+func discover(cfg Config, registrations func() ([]registration, error), installed func() ([]installation, error)) (Catalog, error) {
+	if !cfg.TestOnly && !cfg.Installed {
 		return Catalog{}, ErrDenied
 	}
-	entries, err := LocalTargets()
+	entries, err := registrations()
 	if err != nil {
 		return Catalog{}, err
 	}
 	out := Catalog{Databases: []Database{}, Platforms: []Platform{}}
 	for _, e := range entries {
-		if slices.Contains(cfg.Targets, e.Target) {
-			out.Databases = append(out.Databases, e)
+		if cfg.Installed || slices.Contains(cfg.Targets, e.Target) {
+			if cfg.Installed {
+				e.Location = e.location()
+			}
+			out.Databases = append(out.Databases, e.Database)
 		}
+	}
+	if cfg.Installed {
+		images, err := installed()
+		if err != nil {
+			return Catalog{}, err
+		}
+		set := installationSet(images)
+		for i, db := range out.Databases {
+			out.Databases[i].ID = installedID(db, set)
+		}
+		for _, image := range images {
+			out.Platforms = append(out.Platforms, image.Platform)
+		}
+		return out, nil
 	}
 	seen := map[Platform]bool{}
 	for _, a := range cfg.Platforms {

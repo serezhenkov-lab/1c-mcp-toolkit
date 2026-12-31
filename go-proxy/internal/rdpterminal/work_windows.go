@@ -19,7 +19,7 @@ func (s *Service) workStatus(owner string, op rdpops.Operation) (json.RawMessage
 	return json.Marshal(r)
 }
 func (s *Service) work(ctx context.Context, owner, m string, b json.RawMessage, live func() bool) (json.RawMessage, error) {
-	guard := func() bool { return s.access.Mode == "development" && s.access.Isolated && live() && s.samePolicy() }
+	guard := func() bool { return s.access.WorkspaceEnabled() && live() && s.samePolicy() }
 	if !guard() {
 		return nil, rdplink.ErrDenied
 	}

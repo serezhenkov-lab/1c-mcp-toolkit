@@ -17,7 +17,7 @@ import (
 const terminalCallLimit = 256
 const terminalPageSize = 50
 
-// Startup fixes the set of sources. No database channel is created for a
+// Startup fixes the viewer allowlist. No database channel is created for a
 // terminal. A bounded, per-terminal history keeps its calls out of 1C totals.
 type monitorAgents struct {
 	names   []string
@@ -51,24 +51,33 @@ func validMonitorTerminals(names []string) bool {
 }
 
 func (m *proxyMonitor) connectAgents(h *agentHub) {
-	if m == nil || h == nil || len(m.agents.names) == 0 {
+	if m == nil || h == nil {
+		return
+	}
+	m.agentHub = h
+	if len(m.agents.names) == 0 {
 		return
 	}
 	a := &m.agents
 	a.sources = map[string]func() object{}
 	a.history = map[string][]terminalCall{}
 	for _, name := range a.names {
-		if t := h.terminals[name]; t != nil {
-			a.sources[name] = func() object {
-				if !h.life.TryRLock() {
-					return nil
-				}
-				defer h.life.RUnlock()
-				if !t.authorized() {
-					return nil
-				}
-				return t.monitorSnapshot()
+		// Resolve on each read from the same immutable map as the MCP and TLS routes.
+		a.sources[name] = func() object {
+			if !h.life.TryRLock() {
+				return nil
 			}
+			defer h.life.RUnlock()
+			t := h.routes()[name]
+			if t == nil || !t.authorized() {
+				return nil
+			}
+			row := t.monitorSnapshot()
+			row["channels"] = m.pairChannels(t)
+			if !t.authorized() {
+				return nil
+			}
+			return row
 		}
 	}
 	if len(a.sources) > 0 {
@@ -199,7 +208,14 @@ func (m *proxyMonitor) terminalSnapshots(filter string) []object {
 			}
 			jobs = append(jobs, job)
 		}
-		out = append(out, object{"terminal": name, "protocol": protocol, "sessions": sessions, "jobs": jobs})
+		links, _ := raw["channels"].([]string)
+		visibleLinks := []string{}
+		for _, ch := range links {
+			if c, ok := channels[ch]; ok && !c.obsolete && validChannel.MatchString(ch) {
+				visibleLinks = append(visibleLinks, ch)
+			}
+		}
+		out = append(out, object{"terminal": name, "protocol": protocol, "sessions": sessions, "jobs": jobs, "channels": visibleLinks})
 	}
 	return out
 }

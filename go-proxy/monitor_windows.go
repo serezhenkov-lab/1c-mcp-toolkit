@@ -52,6 +52,8 @@ type channelInfo struct {
 
 type proxyMonitor struct {
 	dvc            *dvcHub
+	pairOwner      pairOwner
+	agentHub       *agentHub
 	agents         monitorAgents
 	mainJournal    *journal
 	rdpJournal     *journal
@@ -300,6 +302,10 @@ func (m *proxyMonitor) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(403)
 		return
 	}
+	if r.URL.Path == "/ui/pair" {
+		m.managePair(w, r)
+		return
+	}
 	if r.URL.Path == "/ui/agent/summary" || r.URL.Path == "/ui/agent/feedback" {
 		m.agentReport(w, r)
 		return
@@ -465,6 +471,9 @@ func (m *proxyMonitor) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		out := object{"channels": rows, "version": proxyVersion, "now": now.UTC(), "gap": m.history.gapTime(), "policy": policy}
+		if m.agentHub != nil {
+			out["pairing"] = true
+		}
 		if q.Get("channel") == "" {
 			if terminals := m.terminalSnapshots(""); len(terminals) > 0 {
 				out["terminals"] = terminals

@@ -31,6 +31,37 @@ func testProjects(t *testing.T) (Registry, rdplaunch.Catalog) {
 	}
 	return r, c
 }
+func TestInstalledProjectAndRegistration(t *testing.T) {
+	r, c := testProjects(t)
+	t.Setenv("AGENT_FIXTURE", "demo-pass")
+	for _, mode := range []string{"enterprise", "designer"} {
+		p := &c.Platforms[1]
+		p.Image = strings.Repeat("a", 64)
+		s := Selection{Terminal: "lab", Database: "remote", SecretNames: []string{"AGENT_FIXTURE"}, Mode: mode}
+		q, v, err := r.Resolve(s, c)
+		if err != nil || q.ID != "rdp" || q.Image != p.Image || q.Mode != mode || q.Auth != "password" || q.User != "Tester" || q.Password != "demo-pass" || q.Toolkit != "" {
+			t.Fatal("project selection", mode, err)
+		}
+		raw, err := json.Marshal(q)
+		if err != nil || !strings.Contains(string(raw), "demo-pass") {
+			t.Fatal("missing selected login")
+		}
+		for _, bad := range []string{"Builder", "only_local", "AGENT_FIXTURE", "Other", "branches", "aliases", "sample"} {
+			if strings.Contains(string(raw), bad) {
+				t.Fatal("unexpected data in launch request")
+			}
+		}
+		p.Image = strings.Repeat("b", 64)
+		if _, changed, err := r.Resolve(s, c); err != nil || changed == v {
+			t.Fatal("platform change not reflected in selection")
+		}
+		q, _, err = (Registry{}).Resolve(Selection{Registration: "rdp", Mode: mode}, c)
+		if err != nil || q.Image != p.Image || q.ID != "rdp" || q.Mode != mode || q.Auth != "interactive" || q.User != "" || q.Password != "" || q.Toolkit != "" {
+			t.Fatal("one-time selection", mode, err)
+		}
+	}
+}
+
 func TestProjectSelection(t *testing.T) {
 	r, c := testProjects(t)
 	for _, x := range []struct{ id, branch, want string }{

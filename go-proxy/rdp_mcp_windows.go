@@ -28,16 +28,16 @@ var agentTools = map[string]agentTool{
 	"select_test_item": {"rdp_select_test_item", "Выбрать второй пункт только в списке тестовой формы агента. При unknown проверить статус по ID, не повторять действие.", "session request_id launch_id target expected", ""},
 	"fill_test_field":  {"rdp_fill_test_field", "Установить фиксированный образец только в пустом тестовом поле агента. При unknown проверить статус по ID, не повторять действие.", "session request_id launch_id target expected", ""},
 	"screenshot":       {"rdp_screenshot", "Один PNG без переключения окон. window и dialog требуют launch_id запуска 1С агентом. desktop передаёт всё видимое содержимое рабочего стола RDP, включая другие приложения. Повтор ID возвращает только состояние.", "session request_id mode", "launch_id"},
-	"check_dbgs":       {"rdp_check_dbgs", "Стенд разработки. Сверить два файла платформы и порт dbgs из настроек владельца. absent означает отсутствие слушателя IPv4 в момент проверки. Программы не запускаются.", "session", ""},
-	"workspace_status": {"rdp_workspace_status", "Стенд разработки. Доступное место в байтах для приёма и выдачи файлов. При complete=false одно из измерений недоступно.", "session", ""},
-	"find_files":       {"rdp_find_files", "Стенд разработки. Найти тестовые XML, CSV и ZIP в receive с SHA-256. Вложенные папки разделяются /. Проверьте complete.", "session", "folder contains"},
-	"copy_file":        {"rdp_copy_file", "Стенд разработки. Скопировать один проверенный файл из receive в send без замены. В files передайте name и sha256 из поиска.", "session request_id files target", ""},
-	"move_file":        {"rdp_move_file", "Стенд разработки. Перенести один проверенный файл из receive в send. При copy_only сохранены обе копии.", "session request_id files target", ""},
-	"archive_files":    {"rdp_archive_files", "Стенд разработки. Получить ZIP в send из явного списка файлов receive с SHA-256. Сохраняет вложенные имена.", "session request_id files target", ""},
+	"check_dbgs":       {"rdp_check_dbgs", "Сверить два файла платформы и порт dbgs из настроек владельца. absent означает отсутствие слушателя IPv4 в момент проверки. Программы не запускаются.", "session", ""},
+	"workspace_status": {"rdp_workspace_status", "Доступное место в байтах для приёма и выдачи файлов. При complete=false одно из измерений недоступно.", "session", ""},
+	"find_files":       {"rdp_find_files", "Найти XML, CSV и ZIP в receive с SHA-256. Вложенные папки разделяются /. Проверьте complete.", "session", "folder contains"},
+	"copy_file":        {"rdp_copy_file", "Скопировать один проверенный файл из receive в send без замены. В files передайте name и sha256 из поиска.", "session request_id files target", ""},
+	"move_file":        {"rdp_move_file", "Перенести один проверенный файл из receive в send. При copy_only сохранены обе копии.", "session request_id files target", ""},
+	"archive_files":    {"rdp_archive_files", "Получить ZIP в send из явного списка файлов receive с SHA-256. Сохраняет вложенные имена.", "session request_id files target", ""},
 	"status":           {"rdp_status", "Состояние доверенного терминала, доступные сеансы и новый ключ запроса UUIDv7. Используйте явный session в каждом действии.", "", ""},
 	"task_status":      {"rdp_task_status", "С актуальным session сверить исход без повтора. Для запуска 1С или встроенного отчёта wait_ms (1–5000) ограничивает ожидание окна, диалога, готовности Toolkit или завершения. Истечение срока не останавливает процесс.", "request_id", "session wait_ms"},
-	"list_1c":          {"rdp_list_1c", "Разрешённые базы и версии платформы на выбранном терминале.", "session", ""},
-	"start_1c":         {"rdp_start_1c", "Открыть разрешённую тестовую базу в Предприятии или Конфигураторе. Выберите project и database из Harness либо registration для разового входа.", "session request_id mode", "project database registration version client"},
+	"list_1c":          {"rdp_list_1c", "Зарегистрированные базы и версии платформы терминала. Для разового запуска используйте registration.", "session", ""},
+	"start_1c":         {"rdp_start_1c", "Открыть Предприятие или Конфигуратор. Передайте registration либо project из локального запуска toolkit-proxy -rdp-project в каталоге Harness. Прежние имена проектов поддерживаются.", "session request_id mode", "project database registration version client"},
 	"ensure_toolkit":   {"rdp_ensure_toolkit", "Проверить привязку Toolkit или открыть доверенную EPF и дождаться проверки. Без выполнения произвольного кода.", "session request_id", "project database registration version client channel"},
 	"list_tasks":       {"rdp_list_tasks", "Получить доступные версии и поля отчётов. Обязательны поля без default. Условия запуска зависят от сеанса.", "session", ""},
 	"run_task":         {"rdp_run_task", "Для встроенного отчёта передайте task и count. Для зарегистрированного — task, version и parameters из rdp_list_tasks. Результат проверяйте через rdp_task_status.", "session request_id task", "count version parameters"},
@@ -79,6 +79,8 @@ func (def agentTool) schema() object {
 			props[name] = object{"type": "integer", "minimum": 0}
 		case "root":
 			props[name] = object{"type": "string", "enum": []string{"send", "receive", "logs"}}
+		case "project":
+			props[name] = object{"type": "string", "minLength": 1, "maxLength": harnessLimit}
 		case "request_id", "session":
 			props[name] = object{"type": "string", "format": "uuid"}
 		default:
@@ -114,7 +116,7 @@ func (t *agentTerminal) server() *mcp.Server {
 		schema := def.schema()
 		if method == "ensure_toolkit" && t.has("debug_toolkit") {
 			schema["properties"].(object)["dbgs"] = object{"type": "boolean"}
-			def.description += " На изолированном стенде dbgs=true запускает собственный сервер отладки для записи проекта."
+			def.description += " Параметр dbgs=true запускает собственный сервер отладки для записи проекта."
 		}
 		if method == "run_task" && !t.has("run_report") {
 			// A peer without registered actions must not advertise that call form.
@@ -233,6 +235,8 @@ func (t *agentTerminal) invoke(ctx context.Context, method string, raw json.RawM
 func (t *agentTerminal) invokeWithImage(ctx context.Context, method string, raw json.RawMessage, image *[]byte) (out object) {
 	t.hub.life.RLock()
 	defer t.hub.life.RUnlock()
+	t.calls.RLock()
+	defer t.calls.RUnlock()
 	if !t.authorized() {
 		return failure("access_denied")
 	}

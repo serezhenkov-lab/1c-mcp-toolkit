@@ -14,7 +14,7 @@ import (
 	"golang.org/x/sys/windows"
 )
 
-// Development-only workspace. The caller chooses a bounded set of test
+// Dedicated workspace. The caller chooses a bounded set of checked
 // artifacts, not a DOS path, executable, glob or arbitrary download source.
 const (
 	maxWorkBytes = 8 << 20

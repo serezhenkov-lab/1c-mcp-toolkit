@@ -46,13 +46,21 @@ func splitDVC(ctx context.Context, p dvcStream, tag pluginTag, receive agentRece
 	switch string(h[:4]) {
 	case "MCPD":
 		return &prefixedDVC{p, io.MultiReader(bytes.NewReader(h[:4]), p)}
-	case "MCPA":
+	case "MCPA", "MCPJ":
 		if receive == nil || tag == (pluginTag{}) {
 			return nil
 		}
-		if _, err := io.ReadFull(p, h[4:]); err == nil && string(h[:]) == rdplink.Preface {
-			receive(ctx, &prefixedDVC{p, p}, tag)
+		if _, err := io.ReadFull(p, h[4:]); err != nil {
+			return nil
 		}
+		switch string(h[:]) {
+		case rdplink.PairPreface:
+			ctx = context.WithValue(ctx, invitationKey{}, true)
+		case rdplink.Preface:
+		default:
+			return nil
+		}
+		receive(ctx, &prefixedDVC{p, p}, tag)
 	}
 	return nil
 }

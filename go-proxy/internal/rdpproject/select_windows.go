@@ -5,6 +5,7 @@ package rdpproject
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -47,7 +48,15 @@ type Registry struct {
 	Default, V8Path   string
 	SecureCommandLine bool
 	version, dir      string
+	stamp             [32]byte
 }
+
+// Compare the exact local snapshot chosen by the owner, even if the size and
+// timestamp were preserved. The stamp never enters a launch or the ledger.
+func (r Registry) Snapshot() [32]byte { return r.stamp }
+func (Registry) String() string       { return "[local registry]" }
+func (Registry) GoString() string     { return "[local registry]" }
+
 type Selection struct {
 	Database, Branch, Terminal, Registration, Version, Client, Mode, Channel string
 	Ensure, Local                                                            bool
@@ -94,6 +103,7 @@ func reparse(info os.FileInfo) bool {
 func Read(dir string) (Registry, error) {
 	var r Registry
 	b, v, e := readLocal(dir, ".v8-project.json", 1<<20)
+	defer clear(b)
 	if e != nil || json.Unmarshal(b, &r) != nil || len(r.Databases) == 0 {
 		return Registry{}, ErrUnavailable
 	}
@@ -101,6 +111,7 @@ func Read(dir string) (Registry, error) {
 		return Registry{}, ErrChoose
 	}
 	r.version, r.dir = v, dir
+	r.stamp = sha256.Sum256(b)
 	return r, nil
 }
 func Branch(dir string) string {
@@ -227,7 +238,7 @@ func (r Registry) Resolve(s Selection, c rdplaunch.Catalog) (rdplaunch.Request, 
 		return zero, "", e
 	}
 	p := c.Platforms[i]
-	q := rdplaunch.Request{ID: reg.ID, Target: reg.Target, Version: p.Version, Client: p.Client, Mode: first(s.Mode, "enterprise"), Auth: "interactive"}
+	q := rdplaunch.Request{ID: reg.ID, Target: reg.Target, Version: p.Version, Client: p.Client, Image: p.Image, Mode: first(s.Mode, "enterprise"), Auth: "interactive"}
 	if q.Mode != "enterprise" && q.Mode != "designer" || q.Mode == "designer" && (s.Ensure || q.Client != "1cv8") {
 		return zero, "", ErrPlatform
 	}
@@ -272,5 +283,9 @@ func (r Registry) Resolve(s Selection, c rdplaunch.Catalog) (rdplaunch.Request, 
 	} else if db.Password != "" {
 		return zero, "", ErrAuth
 	}
-	return q, rdpops.Hash(r.version, db.ID, q.User, q.Auth, q.Target, q.ID, q.Version, q.Client, q.Mode, q.Toolkit, q.Channel), nil
+	version := rdpops.Hash(r.version, db.ID, q.User, q.Auth, q.Target, q.ID, q.Version, q.Client, q.Mode, q.Toolkit, q.Channel)
+	if q.Image != "" {
+		version = rdpops.Hash(version, q.Image)
+	}
+	return q, version, nil
 }
